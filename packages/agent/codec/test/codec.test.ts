@@ -118,6 +118,24 @@ test('19.3: an integer stays an integer through the schema, and a fraction does 
   assert.deepEqual(conformsTo(codec.shape, '{"count":1.5,"ratio":1}'), { ok: false, error: { path: '$.count', expected: 'an integer', found: 'number 1.5' } });
 });
 
+test('19.3, MA9: a required field that its schema lets be null conforms when null, and a field the value only inherits is not there', () => {
+  // As a Python server's `Optional[str]` without a default is written: required, and any of a string or null.
+  const parsed = parseJsonSchema(
+    '{"type":"object","properties":{"note":{"anyOf":[{"type":"string"},{"type":"null"}]},"name":{"type":"string"},"constructor":{"type":"string"}},"required":["note","name"]}',
+  );
+  assert.ok(parsed.ok);
+  assert.ok(conformsTo(parsed.value, '{"note":null,"name":"a"}').ok);
+  assert.ok(conformsTo(parsed.value, '{"note":"n","name":"a","constructor":"c"}').ok);
+  // A required field whose shape does not take null does not conform with null, nor with nothing.
+  assert.deepEqual(conformsTo(parsed.value, '{"note":null,"name":null}'), { ok: false, error: { path: '$.name', expected: 'text', found: 'null' } });
+  assert.deepEqual(conformsTo(parsed.value, '{"note":null}'), { ok: false, error: { path: '$.name', expected: 'a value', found: 'nothing' } });
+  // An optional field may be null, and one the object only inherits (`constructor`) is absent, not a function.
+  assert.ok(conformsTo(parsed.value, '{"note":"n","name":"a"}').ok);
+  const required = parseJsonSchema('{"type":"object","properties":{"toString":{"type":"string"}},"required":["toString"]}');
+  assert.ok(required.ok);
+  assert.deepEqual(conformsTo(required.value, '{}'), { ok: false, error: { path: '$.toString', expected: 'a value', found: 'nothing' } });
+});
+
 test('third-party schema constructs outside the closed union become Unknown', () => {
   const parsed = parseJsonSchema('{"type":"object","properties":{"x":{"$ref":"#/defs/x"},"y":{"type":["string","null"]}}}');
   assert.ok(parsed.ok);

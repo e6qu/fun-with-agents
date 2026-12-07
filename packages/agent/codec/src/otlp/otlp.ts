@@ -12,7 +12,7 @@
 // `signal` is the same signal flat, as the client protocol and the command line
 // carry it.
 
-import { CORRELATION, LOG_LEVELS, SIGNAL_COMPONENTS, SpanId, TraceId, err, ok } from '@fwa/core';
+import { LOG_LEVELS, SIGNAL_COMPONENTS, SpanId, TraceId, err, ok } from '@fwa/core';
 import type { BrandError, LogLevel, NonEmptyArray, MetricPoint, MetricTotal, Option, Result, Signal, SignalAttribute, SignalComponent, SignalKind, SignalQuery, SignalValue, SpanKind, SpanStatus, TraceContext } from '@fwa/core';
 import { boolean, deferred, fields, integer, list, nonEmptyList, number, oneOf, optional, parseError, parseJson, refine, string, tagged } from '../combinators/codec.ts';
 import type { Codec, ParseError } from '../combinators/codec.ts';
@@ -45,7 +45,8 @@ const int64: Codec<number> = {
 const nanos: Codec<number> = {
   shape: { kind: 'String' },
   read: (input, path) => {
-    if (typeof input !== 'string' || !/^[0-9]{1,25}$/.test(input)) return err(parseError(path, 'nanoseconds as decimal text', input));
+    // A fixed64 has at most 20 digits, so the milliseconds have at most 14 and are held exactly.
+    if (typeof input !== 'string' || !/^[0-9]{1,20}$/.test(input)) return err(parseError(path, 'nanoseconds as decimal text', input));
     return ok(input.length <= 6 ? 0 : Number(input.slice(0, -6)));
   },
   encode: (ms) => {
@@ -626,6 +627,3 @@ export const metricTotal: Codec<MetricTotal> = fields<MetricTotal>({
   sum: number,
   last: number,
 });
-
-/** The names of the correlation attributes, for a reader that shows them (OB1). */
-export const CORRELATION_ATTRIBUTES: readonly string[] = Object.values(CORRELATION);

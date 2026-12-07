@@ -52,8 +52,6 @@ export type FactEvent =
       readonly author: Author;
     };
 
-export type FactEventKind = FactEvent['kind'];
-
 /** The event in the author's own conversation that an author acted from. */
 export function authorEvent(author: Author): EventRef {
   return { actor: author.conversation, seq: author.event };

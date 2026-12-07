@@ -112,6 +112,15 @@ test('a line this harness did not write in this form is refused with where it is
   }
 });
 
+test('a time of more digits than a fixed64 holds is refused, and one of 20 is read (OB4)', () => {
+  const line = otlp.otlpLine('Log', SOURCE, LOGS);
+  const time = /"timeUnixNano":"([0-9]+)"/.exec(line)?.[1];
+  assert.ok(time !== undefined);
+  assert.ok(otlp.readOtlpLine(line).ok);
+  for (const wrong of ['9'.repeat(25), '18446744073709551615000']) assert.equal(otlp.readOtlpLine(line.replace(`"timeUnixNano":"${time}"`, `"timeUnixNano":"${wrong}"`)).ok, false, wrong);
+  assert.equal(otlp.readOtlpLine(line.replace(`"timeUnixNano":"${time}"`, '"timeUnixNano":"18446744073709551615"')).ok, true, 'the largest fixed64');
+});
+
 test('the W3C traceparent is written in version 00 and read back; what is not one starts a new trace (OB2)', () => {
   const text = formatTraceparent(CONTEXT);
   assert.equal(text, '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01');

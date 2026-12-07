@@ -68,6 +68,10 @@ test('a step out of order is refused: no code before the regression case, no pus
   assert.equal(refuses(pushed.slice(0, 5), change), true);
   assert.equal(refuses(pushed, change), true);
   assert.equal(refuses(pushed.slice(0, 6), { kind: 'FindingRecorded', finding: finding('f1', 'note') }), true);
+  // A finding is resolved only once it is recorded: a resolution ahead of it would let it through the gate (X14).
+  const resolution: ProposalEvent = { kind: 'FindingResolved', resolution: { finding: 'f1', by: actor('main.1'), reason: 'r' } };
+  assert.equal(refuses(reviewed, resolution), true);
+  assert.equal(refuses([...reviewed, { kind: 'FindingRecorded', finding: finding('f1', 'blocking') }], resolution), false);
   assert.equal(refuses(reviewed, { kind: 'PullRequestRequested', title: 't' }), true);
   assert.equal(refuses([...reviewed, { kind: 'EvaluationRead', verdict: { kind: 'Failed', message: 'm' } }], { kind: 'PullRequestRequested', title: 't' }), true);
   assert.equal(refuses(reviewed, { kind: 'PullRequestOpened', number: 1, url: 'u' }), true);

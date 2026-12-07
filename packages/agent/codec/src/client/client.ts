@@ -105,10 +105,6 @@ export const conversationEvent: Codec<ConversationEvent> = tagged<ConversationEv
   Directory: { event: directoryEvent },
 });
 
-export function conversationEventSeq(entry: ConversationEvent): EventSeq {
-  return entry.event.seq;
-}
-
 /**
  * Which sandbox the session's programs run in (section 28): its own, made and
  * ended with it, or a named one that other sessions may share.
