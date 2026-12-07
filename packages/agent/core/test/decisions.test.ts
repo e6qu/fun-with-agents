@@ -5,7 +5,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  ANY_FILTER,
   AGREEMENT_GRID,
+  Count,
+  budgetedMode,
+  probeStep,
   CONFIGURED_DECISIONS,
   FIT_FEWEST_CHECKS,
   DecisionServiceName,
@@ -145,6 +149,7 @@ function record(outcome: DecisionOutcome, mode: DecisionMode, overrides: Partial
     usage: { inputTokens: tokens(400), outputTokens: tokens(1) },
     cost: usd(17),
     elapsedMs: 80,
+    budget: 'Within',
     ...overrides,
   };
 }
@@ -201,7 +206,7 @@ function event(seq: number, body: AgentEvent extends infer E ? (E extends { read
 
 test('27.6: the report counts each point by mode, says what shadow answers would have done, and compares shadow answers with the judge', () => {
   const gate = hook('destructive-command');
-  const hookUse = { kind: 'Hook', hook: gate, point: 'BeforeToolCall', onYes: 'Deny' } as const;
+  const hookUse = { kind: 'Hook', hook: gate, point: 'BeforeToolCall', onYes: 'Deny', probe: none } as const;
   const judgeReply = (passed: boolean) => ({ role: 'Assistant', parts: [{ kind: 'Text', text: passed ? 'VERDICT: PASS\nfine' : 'VERDICT: FAIL\nno' }], stop: 'EndTurn' });
   const events: AgentEvent[] = [
     event(1, { kind: 'decision', effect: 'e1', record: record(outcomeOf(p(0.97), T), SHADOW, { use: hookUse }) } as never),
@@ -229,7 +234,7 @@ test('27.6: the report counts each point by mode, says what shadow answers would
 });
 
 test('27.7: the hooks an agent runs are the configuration\'s less those turned off, each changed one in its place, then those the user wrote', () => {
-  const filter = { tools: { kind: 'Any' }, roles: { kind: 'Any' }, hosts: { kind: 'Any' } } as const;
+  const filter = ANY_FILTER;
   const program = { name: hook('format'), kind: 'Program', points: ['AfterToolCall'], filter } as const;
   const gate = { name: hook('gate'), kind: 'Decision', points: ['BeforeToolCall'], filter } as const;
   const screen = { name: hook('screen'), kind: 'Decision', points: ['AfterToolCall'], filter } as const;
@@ -242,6 +247,9 @@ test('27.7: the hooks an agent runs are the configuration\'s less those turned o
     onYes: DENY,
     thresholds: T,
     mode: SHADOW,
+    probes: [],
+    rule: 'AllYes',
+    budget: { kind: 'Unlimited' },
   });
   const configured = [program, gate, screen];
   assert.deepEqual(effectiveHooks(configured, CONFIGURED_DECISIONS), configured, 'nothing changed: the configuration\'s, in order');
@@ -281,4 +289,43 @@ test('27.6: the judge\'s thresholds are fitted to the shadow answers: rows of se
   assert.match(describeJudgeFit(few), new RegExp(`a guess: fewer than ${FIT_FEWEST_CHECKS} checks compared`));
   assert.deepEqual(fitJudgeThresholds([row(0.9, 0.1, 10, 5)], 10), { kind: 'NoneAgrees', compared: 10, agreement: 0.95 });
   assert.deepEqual(fitJudgeThresholds([], 0), { kind: 'NoEvidence' });
+});
+
+test('27.4: several questions make one answer by a rule in code; the first answer that settles it settles it, and an unavailable one comes before an undecided one', () => {
+  const yes = outcomeOf(p(0.97), T);
+  const no = outcomeOf(p(0.02), T);
+  const between = outcomeOf(p(0.5), T);
+  assert.deepEqual(probeStep('AllYes', [no], 3), { kind: 'Settled', outcome: no }, 'one no settles "every one yes"');
+  assert.deepEqual(probeStep('AllYes', [yes], 2), { kind: 'AskNext' });
+  assert.deepEqual(probeStep('AllYes', [yes, yes], 2), { kind: 'Settled', outcome: yes });
+  assert.deepEqual(probeStep('AllYes', [between, UNAVAILABLE], 2), { kind: 'Settled', outcome: UNAVAILABLE });
+  assert.deepEqual(probeStep('AllYes', [between, yes], 2), { kind: 'Settled', outcome: between });
+  assert.deepEqual(probeStep('AnyYes', [no, yes], 3), { kind: 'Settled', outcome: yes }, 'one yes settles "any one yes"');
+  assert.deepEqual(probeStep('AnyYes', [no, no], 2), { kind: 'Settled', outcome: no });
+  assert.deepEqual(probeStep('AnyYes', [no, between], 2), { kind: 'Settled', outcome: between });
+  // What the rule settles is what the hook does, through the same function as a hook with one question.
+  assert.deepEqual(decisionHookAnswer(ACT_GO_ON, (probeStep('AnyYes', [no, yes], 2) as { outcome: DecisionOutcome }).outcome, DENY), { kind: 'Verdict', verdict: { kind: 'Deny', reason: DENY.reason } });
+});
+
+test('27.4: a hook in Act mode is asked in shadow once it has acted as often as its budget allows in the user turn', () => {
+  const spec = (mode: DecisionMode, budget: DecisionHookSpec['budget']): DecisionHookSpec => ({
+    name: hook('gate'),
+    points: ['BeforeToolCall'],
+    filter: ANY_FILTER,
+    question: { instructions: 'Q?', yes: 'Y.', no: 'N.' },
+    service: serviceName('jev'),
+    onYes: DENY,
+    thresholds: T,
+    mode,
+    probes: [],
+    rule: 'AllYes',
+    budget,
+  });
+  const parsed = Count.parse(2);
+  if (!parsed.ok) throw new Error('not a count');
+  const two = { kind: 'PerUserTurn', acts: parsed.value } as const;
+  assert.deepEqual(budgetedMode(spec(ACT_GO_ON, two), 1), { mode: ACT_GO_ON, budget: 'Within' });
+  assert.deepEqual(budgetedMode(spec(ACT_GO_ON, two), 2), { mode: SHADOW, budget: 'Spent' });
+  assert.deepEqual(budgetedMode(spec(ACT_GO_ON, { kind: 'Unlimited' }), 99), { mode: ACT_GO_ON, budget: 'Within' });
+  assert.deepEqual(budgetedMode(spec(SHADOW, two), 5), { mode: SHADOW, budget: 'Within' }, 'a hook in shadow spends nothing');
 });

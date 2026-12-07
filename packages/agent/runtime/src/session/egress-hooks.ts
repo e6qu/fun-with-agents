@@ -60,7 +60,7 @@ export function egressHookGate(deps: EgressHookDeps): EgressGate {
   return async (request) => {
     const index = made;
     made += 1;
-    const subject: HookSubject = { role: request.role, tool: deps.tool, host: { kind: 'Host', name: request.url.host } };
+    const subject: HookSubject = { role: request.role, tool: deps.tool, host: { kind: 'Host', name: request.url.host }, stop: { kind: 'NoStop' }, written: [], firstPrompt: false };
     const about = { agent: deps.agent, role: request.role, method: request.method, host: request.url.host, path: request.url.path };
     for (const ref of hooksAt(deps.definitions, 'BeforeEgress', subject)) {
       const judged = judgeHookAnswer(ref.point, await ask(index, ref, { point: 'BeforeEgress', ...about }));

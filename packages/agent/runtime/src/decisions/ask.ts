@@ -21,6 +21,8 @@ export interface YesNoAsk {
   readonly question: { readonly instructions: string; readonly yes: string; readonly no: string };
   /** The whole state. It is sent whole or not at all. */
   readonly state: string;
+  /** Whether a hook's budget for the user turn was spent, which made `mode` shadow (27.4). */
+  readonly budget: 'Within' | 'Spent';
 }
 
 export interface AskDeps {
@@ -58,6 +60,7 @@ export async function askYesNo(deps: AskDeps, ask: YesNoAsk, context: DecisionCa
     // Only an answer is priced: a state not sent, or a request with no usable answer, records nothing spent.
     cost: microUsd(outcome.kind === 'Unavailable' || (outcome.kind === 'Undecided' && outcome.why.kind === 'StateTooLarge') ? 0 : decisionCost(usage, service.pricing)),
     elapsedMs,
+    budget: ask.budget,
   });
 
   // DM6: a state over the limit is not cut. A cut state is another state, and nothing is sent.

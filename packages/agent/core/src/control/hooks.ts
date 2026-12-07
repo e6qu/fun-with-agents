@@ -106,12 +106,34 @@ export function commandHookAllowedAt(point: HookPoint): boolean {
 
 export type Scope<T> = { readonly kind: 'Any' } | { readonly kind: 'Only'; readonly values: NonEmptyArray<T> };
 
+/** Which of an agent's messages a hook at `UserPromptSubmit` is asked about: all, or the one that opens the session (27.4). */
+export type PromptScope = 'All' | 'First';
+
+export const PROMPT_SCOPES: NonEmptyArray<PromptScope> = ['All', 'First'];
+
 export interface HookFilter {
   /** Exact names or globs, as other harnesses' matchers name tools (26.4). */
   readonly tools: Scope<ToolPattern>;
   readonly roles: Scope<RoleName>;
   readonly hosts: Scope<HostName>;
+  /**
+   * At `BeforeStop`, the kinds of stop the hook is asked about: a completed
+   * end and a blocked one ask different things (25.4). `Only` keeps the hook
+   * from every other point, where there is no stop.
+   */
+  readonly stops: Scope<StopKind>;
+  /**
+   * Globs over the workspace paths a file tool writes, `*` crossing `/`: the
+   * hook is asked about a call that writes at least one path that matches.
+   * `Only` keeps it from every call that writes no file (27.4).
+   */
+  readonly paths: Scope<string>;
+  /** `First`: only the message that opens the session, before the task is set; at no other point. */
+  readonly prompts: PromptScope;
 }
+
+/** A filter that lets every call through: what a hook with no filter has. */
+export const ANY_FILTER: HookFilter = { tools: { kind: 'Any' }, roles: { kind: 'Any' }, hosts: { kind: 'Any' }, stops: { kind: 'Any' }, paths: { kind: 'Any' }, prompts: 'All' };
 
 export interface HookDefinition {
   readonly name: HookName;
@@ -311,10 +333,35 @@ export function globMatches(pattern: string, name: string): boolean {
   return p === pattern.length;
 }
 
+/**
+ * What is wrong with a filter at the points a hook attaches to: a filter that
+ * names what no point it is at has would keep the hook from ever running
+ * there. A stop is only at `BeforeStop`, a path a call writes only at the
+ * tool-call points, and a session's opening message only at `UserPromptSubmit`.
+ */
+export function hookFilterProblems(points: readonly HookPoint[], filter: HookFilter): readonly string[] {
+  const problems: string[] = [];
+  const outside = (allowed: readonly HookPoint[]): HookPoint[] => points.filter((point) => !allowed.includes(point));
+  const stops = outside(['BeforeStop']);
+  if (filter.stops.kind === 'Only' && stops.length > 0) problems.push(`filter.stops names kinds of stop, and only BeforeStop has a stop; not ${stops.join(', ')}`);
+  const paths = outside(['BeforeToolCall', 'AfterToolCall']);
+  if (filter.paths.kind === 'Only' && paths.length > 0) problems.push(`filter.paths names paths a call writes, and only BeforeToolCall and AfterToolCall have a call; not ${paths.join(', ')}`);
+  if (filter.paths.kind === 'Only' && filter.paths.values.some((pattern) => pattern.trim() === '')) problems.push('filter.paths has an empty pattern');
+  const prompts = outside(['UserPromptSubmit']);
+  if (filter.prompts === 'First' && prompts.length > 0) problems.push(`filter.prompts is "First", the message that opens the session, and only UserPromptSubmit has a message; not ${prompts.join(', ')}`);
+  return problems;
+}
+
 export interface HookSubject {
   readonly role: RoleName;
   readonly tool: { readonly kind: 'NoTool' } | { readonly kind: 'Tool'; readonly name: string };
   readonly host: { readonly kind: 'NoHost' } | { readonly kind: 'Host'; readonly name: string };
+  /** The stop a stopping hook is asked about. */
+  readonly stop: { readonly kind: 'NoStop' } | { readonly kind: 'Stop'; readonly reason: StopKind };
+  /** The paths the call writes: none for a call that writes no file. */
+  readonly written: readonly string[];
+  /** Whether this is the message that opens the session. */
+  readonly firstPrompt: boolean;
 }
 
 /** The hooks that run at `point` for `subject`, in declared order (26.3). */
@@ -333,6 +380,14 @@ export function hooksAt(hooks: readonly HookDefinition[], point: HookPoint, subj
       const name = subject.host.name;
       if (!hook.filter.hosts.values.some((h) => h === name)) continue;
     }
+    if (hook.filter.stops.kind === 'Only') {
+      if (subject.stop.kind === 'NoStop' || !hook.filter.stops.values.includes(subject.stop.reason)) continue;
+    }
+    if (hook.filter.paths.kind === 'Only') {
+      const patterns = hook.filter.paths.values;
+      if (!subject.written.some((path) => patterns.some((pattern) => globMatches(pattern, path)))) continue;
+    }
+    if (hook.filter.prompts === 'First' && !subject.firstPrompt) continue;
     out.push({ point, hook: hook.name });
   }
   return out;

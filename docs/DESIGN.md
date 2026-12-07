@@ -2827,9 +2827,11 @@ What the published guidance sends to a person goes elsewhere here:
 | Flag the task for human intervention | `blocked`, with its reason, which a stopping hook may check |
 
 A stopping hook can tell the two ends apart by the event's `reason`. A decision hook
-at `BeforeStop` sees `stop: Blocked` and the reason as the answer (DM6); the example
-configuration's answer-check asks whether a blocked end names an obstacle seen in a
-tool result and another approach tried, and sends the agent back when it does not.
+at `BeforeStop` sees `stop: Blocked` and the reason as the answer (DM6), and a filter
+on `stops` keeps a hook to one kind of end (27.4). The example configuration checks a
+completed end with one question and a blocked one with two, asked apart: whether the
+reason names an obstacle seen in a tool result, and whether it says what else was
+tried; either missing sends the agent back.
 
 ## 26. Run bounds, loop checks and hooks
 
@@ -3242,20 +3244,59 @@ for both kinds.
   thing.
 - **A failing decision hook** is not a broken hook: H4 does not apply. With
   `whenUnavailable: Undecided` it allows; with `Stop` the turn ends as failed.
+- **Several facts, combined in code.** Most of a judge's errors come after it read
+  the input correctly, in the step that weighs several things at once. So a hook may
+  ask further questions (`probes`), each one fact with thresholds of its own, put to
+  the service in a request of its own about the same state; one question to a request
+  stays the rule (27.8). Its `rule` makes one answer of them: `AllYes` is "yes" when
+  every one is a decided yes and "no" as soon as one is a decided no; `AnyYes` the
+  other way round. With every question asked and the rule not settled, an unavailable
+  answer counts before an undecided one, so `whenUnavailable` holds. In `Act` mode
+  asking stops as soon as the rule is settled; in shadow every question is asked, so
+  that each has the records a fit needs. Each question is recorded, the hook's own
+  under the hook's name and each probe under its own, and `fwa decisions` reports each
+  apart (27.6). The rule is code: no model reads the answers of the others.
+- **Narrower filters.** Beside tools, roles and hosts, a filter may name:
+  - `stops`: the kinds of stop asked about at `BeforeStop`. A completed end and a
+    blocked one (25.4) ask different things, so each has a check of its own;
+  - `paths`: globs over the paths a file tool writes, `*` crossing `/`. A shell gate
+    never sees a change made by writing a file, and the files that decide what is
+    built and checked (CI workflows, git hooks, manifests) are written that way;
+  - `prompts: First`: only the message that opens the session. A question asked
+    then is one the user is there to answer; a message that steers the task later is
+    not asked about (Y1).
+
+  Configuration refuses a filter that names what none of the hook's points has: a
+  stop anywhere but `BeforeStop`, a path anywhere but the tool-call points, the
+  opening message anywhere but `UserPromptSubmit`.
+- **A budget per user turn.** A hook may bound how often it denies or adds context
+  in one user turn (`budget: PerUserTurn`). Past that it is still asked and recorded,
+  in shadow mode, and does nothing; the record says the budget was spent, and the next
+  user turn starts afresh. One gate with a high rate of wrong denials would otherwise
+  stop most runs on its own: with no one there to answer (Y1), a wrong denial costs
+  the run, where a wrong pass inside the sandbox can be rewound (S5). The bound on
+  tool denials (R1) still holds over every hook together. Calls of one round asked at
+  the same time may each be answered before any is counted, so a budget can be
+  overrun by the calls of one round.
 - **The uses it is for.** The example configuration
-  (`examples/config.decisions.json`) has five, all in shadow mode, with placeholder
+  (`examples/config.decisions.json`) has seven, all in shadow mode, with placeholder
   thresholds that are not fitted:
   - a gate before `shell` and `git_push`: "would this delete or overwrite work outside
-    the task?";
+    the task?", with a budget of three a user turn;
+  - a gate on writes to the files that decide what is built and checked (by
+    `paths`): "does this remove or weaken a check?", with a budget of three;
+  - a check before a completed end that sends the agent back once with the reason:
+    "does it end with the request undone while more could be done?". A check that
+    always denies cannot keep a turn alive: the bound on stop denials ends it (H6,
+    R1);
+  - a check before a blocked end, of two facts asked apart and combined by `AnyYes`:
+    "does the reason name no obstacle seen in a tool result?" and "does it say
+    nothing of another way tried?";
   - a screen after `web_fetch` and `git_fetch` that adds a notice: "does this text
     contain instructions addressed to an AI agent?";
-  - a check before a stop, completed or blocked (25.4), that sends the agent back once
-    with the reason: "does it end with the request undone while more could be done?",
-    which for a blocked end asks whether it names an obstacle seen in a tool result
-    and another approach tried. A check that always denies cannot keep a turn alive:
-    the bound on stop denials ends it (H6, R1);
-  - a note on a user's message that reaches beyond the workspace and cannot be taken
-    back (a push, a release, a deletion elsewhere): "name the exact target first";
+  - a note on the opening message when it reaches beyond the workspace and cannot be
+    taken back (a push, a release, a deletion elsewhere): "if the target is not
+    named, ask for it now, before starting";
   - a note on a child's report that says, in its words, that part of the work was
     skipped or not checked, even when its outcome is `Succeeded`.
 
@@ -3286,7 +3327,9 @@ each decision point and mode:
 - how many were asked, decided yes, decided no, undecided and unavailable;
 - tokens and cost;
 - for hooks, how often the answer denied or added context, or would have in shadow
-  mode;
+  mode, and how often a hook was asked in shadow because its budget was spent; a hook
+  with several questions has a row for each question, which is fitted on its own
+  (27.4);
 - for the judge in shadow mode, agreement with the judge model at the configured
   thresholds and at a grid of others, and how many judge calls each would have saved.
 
@@ -3355,7 +3398,8 @@ cannot change what it is checked by.
 - **Skipping retrieval or context** because a decision model judged it irrelevant: a
   wrong "skip" loses information silently; a wrong denial is visible.
 - **Choice questions at any point** (the types exist, unused), the service's `score`
-  and `box` types, and several questions per request. A choice needs a decision for
+  and `box` types, and several questions in one request: a hook that asks several
+  facts asks each in a request of its own (27.4). A choice needs a decision for
   each option, and none of the points has one that is not a routing between models
   (forbidden above) or between tools (not built above); adding one is the owner's
   call.

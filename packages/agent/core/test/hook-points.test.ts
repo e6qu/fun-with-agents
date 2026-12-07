@@ -4,9 +4,9 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { HostName, ToolPattern, commandVerdict, globMatches, hooksAt, judgeHookAnswer, textPayload } from '../src/index.ts';
+import { ANY_FILTER, HostName, ToolPattern, commandVerdict, globMatches, hooksAt, judgeHookAnswer, textPayload } from '../src/index.ts';
 import type { HookAnswer, HookDefinition, HookPoint } from '../src/index.ts';
-import { Driver, hook, hookAt, must, parameters, read, roleName, text, use, write } from './support.ts';
+import { Driver, hook, hookAt, must, parameters, path, read, roleName, text, use, write } from './support.ts';
 
 test('26.4: a tool glob matches a whole name, * any run of characters and ? one character', () => {
   const cases: readonly (readonly [string, string, boolean])[] = [
@@ -29,9 +29,9 @@ test('26.4: a tool glob matches a whole name, * any run of characters and ? one 
 test('26.4: the core picks the hooks of a point by tool glob, role and host, in declared order', () => {
   const any = { kind: 'Any' } as const;
   const hooks: HookDefinition[] = [
-    { name: hook('writes'), kind: 'Program', points: ['BeforeToolCall'], filter: { tools: { kind: 'Only', values: [must(ToolPattern.parse('write_*'))] }, roles: any, hosts: any } },
-    { name: hook('implementers'), kind: 'Program', points: ['BeforeToolCall'], filter: { tools: any, roles: { kind: 'Only', values: [roleName('implementer')] }, hosts: any } },
-    { name: hook('one-host'), kind: 'Command', points: ['BeforeToolCall'], filter: { tools: any, roles: any, hosts: { kind: 'Only', values: [must(HostName.parse('blocked.example'))] } } },
+    { name: hook('writes'), kind: 'Program', points: ['BeforeToolCall'], filter: { tools: { kind: 'Only', values: [must(ToolPattern.parse('write_*'))] }, roles: any, hosts: any, stops: any, paths: any, prompts: 'All' } },
+    { name: hook('implementers'), kind: 'Program', points: ['BeforeToolCall'], filter: { tools: any, roles: { kind: 'Only', values: [roleName('implementer')] }, hosts: any, stops: any, paths: any, prompts: 'All' } },
+    { name: hook('one-host'), kind: 'Command', points: ['BeforeToolCall'], filter: { tools: any, roles: any, hosts: { kind: 'Only', values: [must(HostName.parse('blocked.example'))] }, stops: any, paths: any, prompts: 'All' } },
     hookAt('every', 'BeforeToolCall', 'UserPromptSubmit'),
   ];
   const names = (point: HookPoint, role: string, toolName: string | undefined, host: string | undefined): string[] =>
@@ -39,6 +39,9 @@ test('26.4: the core picks the hooks of a point by tool glob, role and host, in 
       role: roleName(role),
       tool: toolName === undefined ? { kind: 'NoTool' } : { kind: 'Tool', name: toolName },
       host: host === undefined ? { kind: 'NoHost' } : { kind: 'Host', name: host },
+      stop: { kind: 'NoStop' },
+      written: [],
+      firstPrompt: false,
     }).map((ref) => ref.hook);
   assert.deepEqual(names('BeforeToolCall', 'lead', 'write_file', undefined), ['writes', 'every']);
   assert.deepEqual(names('BeforeToolCall', 'implementer', 'read_file', undefined), ['implementers', 'every']);
@@ -46,6 +49,58 @@ test('26.4: the core picks the hooks of a point by tool glob, role and host, in 
   assert.deepEqual(names('BeforeToolCall', 'lead', 'web_fetch', 'open.example'), ['every']);
   // A point with no tool is reached only by hooks that name none.
   assert.deepEqual(names('UserPromptSubmit', 'lead', undefined, undefined), ['every']);
+});
+
+test('27.4: a hook may be kept to a kind of stop, to calls that write a path matching a glob, or to the message that opens the session', () => {
+  const hooks: HookDefinition[] = [
+    { name: hook('blocked-check'), kind: 'Decision', points: ['BeforeStop'], filter: { ...ANY_FILTER, stops: { kind: 'Only', values: ['Blocked'] } } },
+    { name: hook('answer-check'), kind: 'Decision', points: ['BeforeStop'], filter: { ...ANY_FILTER, stops: { kind: 'Only', values: ['Completed'] } } },
+    { name: hook('ci-files'), kind: 'Decision', points: ['BeforeToolCall'], filter: { ...ANY_FILTER, paths: { kind: 'Only', values: ['/workspace/.github/*', '*/package.json'] } } },
+    { name: hook('reach'), kind: 'Decision', points: ['UserPromptSubmit'], filter: { ...ANY_FILTER, prompts: 'First' } },
+    hookAt('every', 'BeforeStop', 'BeforeToolCall', 'UserPromptSubmit'),
+  ];
+  const at = (point: HookPoint, about: { stop?: 'Completed' | 'Blocked'; written?: string[]; firstPrompt?: boolean }): string[] =>
+    hooksAt(hooks, point, {
+      role: roleName('lead'),
+      tool: point === 'BeforeToolCall' ? { kind: 'Tool', name: 'write_file' } : { kind: 'NoTool' },
+      host: { kind: 'NoHost' },
+      stop: about.stop === undefined ? { kind: 'NoStop' } : { kind: 'Stop', reason: about.stop },
+      written: about.written ?? [],
+      firstPrompt: about.firstPrompt ?? false,
+    }).map((ref) => ref.hook);
+  assert.deepEqual(at('BeforeStop', { stop: 'Blocked' }), ['blocked-check', 'every']);
+  assert.deepEqual(at('BeforeStop', { stop: 'Completed' }), ['answer-check', 'every']);
+  // `*` crosses `/`: a file deep under .github matches.
+  assert.deepEqual(at('BeforeToolCall', { written: ['/workspace/.github/workflows/ci.yml'] }), ['ci-files', 'every']);
+  assert.deepEqual(at('BeforeToolCall', { written: ['/workspace/packages/a/package.json', '/workspace/notes.md'] }), ['ci-files', 'every']);
+  assert.deepEqual(at('BeforeToolCall', { written: ['/workspace/src/main.ts'] }), ['every']);
+  assert.deepEqual(at('BeforeToolCall', {}), ['every'], 'a call that writes no file is not one a path filter is asked about');
+  assert.deepEqual(at('UserPromptSubmit', { firstPrompt: true }), ['reach', 'every']);
+  assert.deepEqual(at('UserPromptSubmit', { firstPrompt: false }), ['every'], 'a message that steers a task already set is not asked about');
+});
+
+test('27.4: the core tells the hooks which stop it is, which paths a call writes, and whether a message opens the session', () => {
+  const hooks: HookDefinition[] = [
+    { name: hook('blocked-check'), kind: 'Decision', points: ['BeforeStop'], filter: { ...ANY_FILTER, stops: { kind: 'Only', values: ['Blocked'] } } },
+    { name: hook('ci-files'), kind: 'Decision', points: ['BeforeToolCall'], filter: { ...ANY_FILTER, paths: { kind: 'Only', values: ['*/.github/*'] } } },
+    { name: hook('reach'), kind: 'Decision', points: ['UserPromptSubmit'], filter: { ...ANY_FILTER, prompts: 'First' } },
+  ];
+  const driver = new Driver(parameters({ hooks }));
+  const first = driver.user('fix the build');
+  assert.ok(first.events.some((e) => e.kind === 'hook_call' && e.hook.hook === 'reach'), 'the opening message is asked about');
+  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } }, decision: { kind: 'NoDecision' }, egress: [] });
+  const notes = driver.reply([use('w1', write('/workspace/notes.md', 'x'))]);
+  assert.equal(notes.events.some((e) => e.kind === 'hook_call'), false, 'a write elsewhere is not asked about');
+  driver.fs(driver.last('WorkspaceOp').id, { kind: 'Written', change: { kind: 'DirectoryAdded', path: path('/workspace/notes') } });
+  const ci = driver.reply([use('w2', write('/workspace/.github/workflows/ci.yml', 'x'))]);
+  assert.ok(ci.events.some((e) => e.kind === 'hook_call' && e.hook.hook === 'ci-files'));
+  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } }, decision: { kind: 'NoDecision' }, egress: [] });
+  driver.fs(driver.last('WorkspaceOp').id, { kind: 'Written', change: { kind: 'DirectoryAdded', path: path('/workspace/.github/workflows') } });
+  const done = driver.reply([text('Done.')]);
+  assert.equal(done.events.some((e) => e.kind === 'hook_call'), false, 'a completed end is not what the blocked check is asked about');
+  assert.equal(driver.state.phase.kind === 'Stopped' && driver.state.phase.reason.kind, 'Completed');
+  const steer = driver.user('also update the docs');
+  assert.equal(steer.events.some((e) => e.kind === 'hook_call' && e.hook.hook === 'reach'), false, 'a later message is not');
 });
 
 test('D52, H4: a command hook\'s exit status is its verdict: 0 allows with its output as context, 2 denies with its stderr, anything else is a failure', () => {

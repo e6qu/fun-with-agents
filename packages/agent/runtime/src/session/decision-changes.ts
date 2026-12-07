@@ -89,8 +89,8 @@ export function applyDecisionChange(config: Config, settings: DecisionSettings, 
 
 function sameAsConfigured(configured: DecisionHookSpec, spec: DecisionHookSpec): boolean {
   // The configuration's own hook object has `kind` beside the spec; compare the spec's fields only.
-  const { name, points, filter, question, service, onYes, thresholds, mode } = configured;
-  return sameDecisionHook({ name, points, filter, question, service, onYes, thresholds, mode }, spec);
+  const { name, points, filter, question, service, onYes, thresholds, mode, probes, rule, budget } = configured;
+  return sameDecisionHook({ name, points, filter, question, service, onYes, thresholds, mode, probes, rule, budget }, spec);
 }
 
 /** What the user sees of a session's decisions, with the settings it has now. */

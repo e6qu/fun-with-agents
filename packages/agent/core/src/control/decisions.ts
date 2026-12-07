@@ -254,7 +254,12 @@ export function decisionEffectAt(point: HookPoint): 'Deny' | 'AddContext' | 'Not
 
 /** Where a decision was asked for. */
 export type DecisionUse =
-  | { readonly kind: 'Hook'; readonly hook: HookName; readonly point: HookPoint; readonly onYes: 'Deny' | 'AddContext' }
+  /**
+   * `probe`: which of the hook's questions this was, when it has further ones
+   * (27.4): a probe's name, or the hook's own for its own question. None for a
+   * hook with one question.
+   */
+  | { readonly kind: 'Hook'; readonly hook: HookName; readonly point: HookPoint; readonly onYes: 'Deny' | 'AddContext'; readonly probe: Option<string> }
   /** A model-judged acceptance check, put to the decision model before the judge (27.5). */
   | { readonly kind: 'Judge'; readonly check: string };
 
@@ -281,6 +286,8 @@ export interface DecisionRecord {
   readonly usage: DecisionUsage;
   readonly cost: MicroUsd;
   readonly elapsedMs: number;
+  /** `Spent`: the hook had denied or added context as often as its budget allows in this user turn, so it was asked in shadow (27.4). */
+  readonly budget: 'Within' | 'Spent';
 }
 
 export function outcomeOf(yes: Probability, thresholds: YesNoThresholds): DecisionOutcome {
@@ -345,4 +352,51 @@ export function judgeStep(record: DecisionRecord): JudgeStep {
 }
 
 /** Whether a decision was asked for alongside an effect, and what came of it. */
-export type DecisionReport = { readonly kind: 'NoDecision' } | { readonly kind: 'Asked'; readonly record: DecisionRecord };
+export type DecisionReport =
+  | { readonly kind: 'NoDecision' }
+  | { readonly kind: 'Asked'; readonly record: DecisionRecord }
+  /**
+   * A hook with further questions (27.4): one record for each question asked,
+   * in the order asked, and the outcome the hook's rule makes of them, which is
+   * that of the question that settled it.
+   */
+  | { readonly kind: 'Probed'; readonly records: NonEmptyArray<DecisionRecord>; readonly outcome: DecisionOutcome };
+
+// --- several questions, combined in code ------------------------------------------------
+
+/**
+ * How a hook's questions make one answer (27.4). `AllYes`: "yes" when every
+ * question is a decided yes, "no" as soon as one is a decided no. `AnyYes`:
+ * the other way round. Each question asks one fact; the rule that combines
+ * them is code, not a model's reading of several at once.
+ */
+export type ProbeRule = 'AllYes' | 'AnyYes';
+
+export const PROBE_RULES: NonEmptyArray<ProbeRule> = ['AllYes', 'AnyYes'];
+
+export type ProbeStep = { readonly kind: 'Settled'; readonly outcome: DecisionOutcome } | { readonly kind: 'AskNext' };
+
+function isAnswer(outcome: DecisionOutcome, answer: 'Yes' | 'No'): boolean {
+  return outcome.kind === 'Decided' && outcome.answer === answer;
+}
+
+/**
+ * What the outcomes of the questions asked so far, of `total`, make under
+ * `rule`. An answer that settles the rule settles it at once, so the rest need
+ * not be asked. With every question asked and none settling it, an
+ * unavailable answer comes first, so that the hook's `whenUnavailable` holds,
+ * then an undecided one.
+ */
+export function probeStep(rule: ProbeRule, outcomes: readonly DecisionOutcome[], total: number): ProbeStep {
+  const [settles, all] = rule === 'AllYes' ? (['No', 'Yes'] as const) : (['Yes', 'No'] as const);
+  const settling = outcomes.find((outcome) => isAnswer(outcome, settles));
+  if (settling !== undefined) return { kind: 'Settled', outcome: settling };
+  if (outcomes.length < total) return { kind: 'AskNext' };
+  const last = outcomes[outcomes.length - 1];
+  if (last !== undefined && outcomes.every((outcome) => isAnswer(outcome, all))) return { kind: 'Settled', outcome: last };
+  const unavailable = outcomes.find((outcome) => outcome.kind === 'Unavailable');
+  if (unavailable !== undefined) return { kind: 'Settled', outcome: unavailable };
+  const undecided = outcomes.find((outcome) => outcome.kind === 'Undecided');
+  if (undecided !== undefined) return { kind: 'Settled', outcome: undecided };
+  throw new Error('probeStep: no question was asked');
+}

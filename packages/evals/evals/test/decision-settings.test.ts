@@ -180,7 +180,7 @@ test('27.7: a question the user writes is asked of the agents, a child spawned a
     const told = toolResults(scripted.requestsOf('main.1')[1]!.items);
     assert.match(told[0]!, /The user asked that no file be written in this session/);
     const asked = decisions([...opened.session.read('main.1' as never, 0, Number.MAX_SAFE_INTEGER)]);
-    assert.deepEqual(asked.map((record) => [record.use, record.service]), [[{ kind: 'Hook', hook: 'no-writes', point: 'BeforeToolCall', onYes: 'Deny' }, HOSTED_DECISION_SERVICE.name]]);
+    assert.deepEqual(asked.map((record) => [record.use, record.service]), [[{ kind: 'Hook', hook: 'no-writes', point: 'BeforeToolCall', onYes: 'Deny', probe: { kind: 'None' } }, HOSTED_DECISION_SERVICE.name]]);
     // Removed, it is asked no more, and every agent has the change.
     const removed = changed(opened, { kind: 'Remove', hook: written.value.name });
     assert.deepEqual(removed.hooks, []);

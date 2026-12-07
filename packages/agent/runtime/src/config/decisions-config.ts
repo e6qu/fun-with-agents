@@ -4,7 +4,7 @@
 // from being more than it is: each service is reached by a role that holds no
 // tools, at one exact path, and a "yes" can only deny or add context.
 
-import { DECISION_HOOK_POINTS, HOOK_POINTS, decisionEffectAt, yesNoThresholdsProblem } from '@fwa/core';
+import { DECISION_HOOK_POINTS, HOOK_POINTS, PROBE_RULES, decisionEffectAt, hookFilterProblems, yesNoThresholdsProblem } from '@fwa/core';
 import type {
   Count,
   DecideFirst,
@@ -21,7 +21,7 @@ import type {
   RoleName,
   YesNoThresholds,
 } from '@fwa/core';
-import { fields, nonEmptyList, oneOf, string, tagged, wire } from '@fwa/codec';
+import { fields, list, nonEmptyList, oneOf, string, tagged, wire, withDefault } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { Config } from './config.ts';
 import { commandTimeout } from './hooks-config.ts';
@@ -165,6 +165,9 @@ export function hookConfigCodec(filter: Codec<HookFilter>): Codec<HookConfig> {
       onYes,
       thresholds: wire.yesNoThresholds,
       mode: wire.decisionMode,
+      probes: withDefault(list(wire.decisionProbe), []),
+      rule: withDefault(oneOf(PROBE_RULES), 'AllYes'),
+      budget: withDefault(wire.decisionBudget, { kind: 'Unlimited' }),
     },
   });
 }
@@ -188,6 +191,7 @@ export function checkDecisionHook(decisions: DecisionsConfig, hook: DecisionHook
       problems.push(`${at}: at ${point} a "yes" can only be "${effect}", and onYes is "${hook.onYes.kind}"`);
     }
   }
+  for (const problem of hookFilterProblems(hook.points, hook.filter)) problems.push(`${at}: ${problem}`);
   for (const [key, text] of [['instructions', hook.question.instructions], ['yes', hook.question.yes], ['no', hook.question.no]] as const) {
     if (text.trim() === '') problems.push(`${at}: question.${key} is empty; a question states its instructions and both meanings in words`);
   }
@@ -198,6 +202,23 @@ export function checkDecisionHook(decisions: DecisionsConfig, hook: DecisionHook
   }
   const thresholds = yesNoThresholdsProblem(hook.thresholds);
   if (thresholds.kind === 'Some') problems.push(`${at}: thresholds: ${thresholds.value}`);
+  if (hook.budget.kind === 'PerUserTurn' && hook.budget.acts < 1) problems.push(`${at}: budget.acts must be at least 1; a hook that may never act is one in shadow mode`);
+  const names = new Set<string>();
+  for (const probe of hook.probes) {
+    const where = `${at}: probe "${probe.name}"`;
+    if (probe.name.trim() === '') problems.push(`${at}: a probe has no name; each is fitted and reported under its own`);
+    else if (names.has(probe.name)) problems.push(`${where} is named twice`);
+    else if (probe.name === hook.name) problems.push(`${where} has the hook's name, which its own question is recorded under`);
+    names.add(probe.name);
+    for (const [key, text] of [['instructions', probe.question.instructions], ['yes', probe.question.yes], ['no', probe.question.no]] as const) {
+      if (text.trim() === '') problems.push(`${where}: question.${key} is empty`);
+    }
+    if (decisionService(decisions, hook.service)?.api === 'ZeroShotClassification' && probe.question.yes.trim() === probe.question.no.trim()) {
+      problems.push(`${where}: question.yes and question.no are the same text, and the zero-shot classifier "${hook.service}" scores the state against each of them`);
+    }
+    const own = yesNoThresholdsProblem(probe.thresholds);
+    if (own.kind === 'Some') problems.push(`${where}: thresholds: ${own.value}`);
+  }
   return problems;
 }
 

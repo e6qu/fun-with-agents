@@ -5,10 +5,10 @@
 // tool reaches them, and nothing here can make a decision more than it is:
 // a hook the user writes is checked as the configuration's are (27.4).
 
-import type { DecisionServiceName, HookName } from '../base/brand.ts';
+import type { Count, DecisionServiceName, HookName } from '../base/brand.ts';
 import { none } from '../base/result.ts';
 import type { NonEmptyArray, Option } from '../base/result.ts';
-import type { DecisionHookEffect, DecisionMode, Probability, YesNoThresholds } from './decisions.ts';
+import type { DecisionHookEffect, DecisionMode, Probability, ProbeRule, YesNoThresholds } from './decisions.ts';
 import type { HookDefinition, HookFilter, HookPoint, Scope } from './hooks.ts';
 
 /** A yes/no question with both meanings in words (27.4). */
@@ -16,6 +16,13 @@ export interface YesNoQuestion {
   readonly instructions: string;
   readonly yes: string;
   readonly no: string;
+}
+
+/** One of a hook's further questions (27.4): a fact of its own, with thresholds of its own, fitted on its own records. */
+export interface DecisionProbe {
+  readonly name: string;
+  readonly question: YesNoQuestion;
+  readonly thresholds: YesNoThresholds;
 }
 
 /** A decision hook whole: where it is asked, what, of which service, and what a "yes" does (27.4). */
@@ -29,6 +36,28 @@ export interface DecisionHookSpec {
   readonly onYes: DecisionHookEffect;
   readonly thresholds: YesNoThresholds;
   readonly mode: DecisionMode;
+  /**
+   * Further questions, each put to the service in a request of its own after
+   * `question`. None: `question` alone decides. With some, `rule` makes one
+   * answer of them all.
+   */
+  readonly probes: readonly DecisionProbe[];
+  readonly rule: ProbeRule;
+  /** How many times the hook may deny or add context in one user turn before it is asked in shadow for the rest of it. */
+  readonly budget: DecisionBudget;
+}
+
+/**
+ * A bound on what one hook does in a user turn (27.4). Past it, the hook is
+ * still asked and its answers recorded, as in shadow mode, and they do
+ * nothing: one hook that denies too often cannot spend the turn on its own.
+ */
+export type DecisionBudget = { readonly kind: 'Unlimited' } | { readonly kind: 'PerUserTurn'; readonly acts: Count };
+
+/** The mode a hook is asked in now: its own, or shadow once its budget for the user turn is spent. */
+export function budgetedMode(spec: DecisionHookSpec, actedThisUserTurn: number): { readonly mode: DecisionMode; readonly budget: 'Within' | 'Spent' } {
+  const spent = spec.mode.kind === 'Act' && spec.budget.kind === 'PerUserTurn' && actedThisUserTurn >= spec.budget.acts;
+  return spent ? { mode: { kind: 'Shadow' }, budget: 'Spent' } : { mode: spec.mode, budget: 'Within' };
 }
 
 /** Whether a judged acceptance check is put to a decision model before the judge model (27.5), and to which. */
@@ -103,6 +132,9 @@ export function sameDecisionHook(a: DecisionHookSpec, b: DecisionHookSpec): bool
     sameScope(a.filter.tools, b.filter.tools) &&
     sameScope(a.filter.roles, b.filter.roles) &&
     sameScope(a.filter.hosts, b.filter.hosts) &&
+    sameScope(a.filter.stops, b.filter.stops) &&
+    sameScope(a.filter.paths, b.filter.paths) &&
+    a.filter.prompts === b.filter.prompts &&
     a.question.instructions === b.question.instructions &&
     a.question.yes === b.question.yes &&
     a.question.no === b.question.no &&
@@ -110,7 +142,10 @@ export function sameDecisionHook(a: DecisionHookSpec, b: DecisionHookSpec): bool
     effect &&
     a.thresholds.yesAtLeast === b.thresholds.yesAtLeast &&
     a.thresholds.noAtMost === b.thresholds.noAtMost &&
-    sameMode(a.mode, b.mode)
+    sameMode(a.mode, b.mode) &&
+    a.rule === b.rule &&
+    (a.budget.kind === 'Unlimited' ? b.budget.kind === 'Unlimited' : b.budget.kind === 'PerUserTurn' && a.budget.acts === b.budget.acts) &&
+    sameList(a.probes, b.probes, (x, y) => x.name === y.name && x.question.instructions === y.question.instructions && x.question.yes === y.question.yes && x.question.no === y.question.no && x.thresholds.yesAtLeast === y.thresholds.yesAtLeast && x.thresholds.noAtMost === y.thresholds.noAtMost)
   );
 }
 

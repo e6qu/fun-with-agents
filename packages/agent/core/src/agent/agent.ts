@@ -16,14 +16,14 @@ import { judgeStep, stopsForLackOfAnswer } from '../control/decisions.ts';
 import { effectiveHooks, sameDecisionSettings } from '../control/decision-settings.ts';
 import type { JudgeStep } from '../control/decisions.ts';
 import { hooksAt, judgeHookAnswer, pointCanDeny } from '../control/hooks.ts';
-import type { HookAnswer, HookDefinition, HookEvent, HookJudgement, HookPoint, HookRef, HookSubject } from '../control/hooks.ts';
+import type { HookAnswer, HookDefinition, HookEvent, HookJudgement, HookPoint, HookRef, HookSubject, StopKind } from '../control/hooks.ts';
 import { judgeLoops } from '../control/loops.ts';
 import type { AgentParameters, BoundName, LoopPattern } from '../domain/params.ts';
 import { memoryIndexPath, planFilePath } from '../domain/params.ts';
 import { hashText, jsonPayload, payloadHash, payloadSize, textPayload } from '../base/payload.ts';
 import type { Payload } from '../base/payload.ts';
 import { childParameters, findRole, turnSnapshotDue } from '../domain/params.ts';
-import { authorize, invocationAccess, mayWrite, programAccess } from '../control/policy.ts';
+import { authorize, invocationAccess, mayWrite, pathsOf, programAccess } from '../control/policy.ts';
 import { protectedZones } from '../control/protected-zones.ts';
 import { scopeAllows } from '../domain/project.ts';
 import { describeDenial } from '../control/policy-types.ts';
@@ -130,11 +130,14 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     fail(tx, { kind: 'UnexpectedMessage', message: message.kind, phase: tx.state.phase.kind, detail });
   }
 
-  function subject(invocation: ToolInvocation | undefined): HookSubject {
+  function subject(invocation: ToolInvocation | undefined, about: { readonly stop?: StopKind; readonly firstPrompt?: boolean } = {}): HookSubject {
     return {
       role: role.name,
       tool: invocation === undefined ? { kind: 'NoTool' } : { kind: 'Tool', name: invocation.tool },
       host: invocation !== undefined && invocation.kind === 'Fetch' ? { kind: 'Host', name: invocation.url.host } : { kind: 'NoHost' },
+      stop: about.stop === undefined ? { kind: 'NoStop' } : { kind: 'Stop', reason: about.stop },
+      written: invocation !== undefined && invocation.kind === 'File' ? pathsOf(invocation.op).filter((use) => use.access === 'Write').map((use) => use.path) : [],
+      firstPrompt: about.firstPrompt ?? false,
     };
   }
 
@@ -181,7 +184,9 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   /** Starts the hooks of `point` beside the main line (26.4). */
   function startAside(tx: Tx, point: HookPoint, event: HookEvent, then: AsideThen): boolean {
-    return startGate(tx, hooksAt(hooksOf(tx.state), point, subject(undefined)), { kind: 'Aside', then }, () => event);
+    // The message that opens the session is the one a reach check before the task is set is asked about (27.4).
+    const firstPrompt = event.point === 'UserPromptSubmit' && tx.state.counters.userTurns === 0;
+    return startGate(tx, hooksAt(hooksOf(tx.state), point, subject(undefined, { firstPrompt })), { kind: 'Aside', then }, () => event);
   }
 
   /** Re-targets a gate's hook event at the next hook's point, keeping its data. */
@@ -292,7 +297,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   /** The turn would end as completed or blocked: the stopping hooks may deny it (H6); otherwise it ends. */
   function gateStop(tx: Tx, reason: Extract<StopReason, { kind: 'Completed' | 'Blocked' }>, passed: readonly string[]): void {
-    const chain = hooksAt(hooksOf(tx.state), 'BeforeStop', subject(undefined));
+    const chain = hooksAt(hooksOf(tx.state), 'BeforeStop', subject(undefined, { stop: reason.kind }));
     const started = startGate(tx, chain, { kind: 'Hold', then: { kind: 'Stop', reason } }, () => ({
       point: 'BeforeStop',
       agent: self,
@@ -1992,12 +1997,16 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   function recordDecision(tx: Tx, message: Extract<AgentMessage, { kind: 'HookVerdict' | 'JudgeResult' }>): void {
     // E8: what was sent through the egress proxy to get the answer, the decision's request and the judge's alike.
     for (const record of message.egress) emit(tx, { kind: 'egress_request', record });
-    if (message.decision.kind !== 'Asked') return;
-    const record = message.decision.record;
-    emit(tx, { kind: 'decision', effect: message.effect, record });
-    if (record.outcome.kind === 'Unavailable') {
-      const then = stopsForLackOfAnswer(record.mode, record.outcome) ? 'Stopped' : 'WentOn';
-      fail(tx, { kind: 'DecisionFailed', effect: message.effect, failure: record.outcome.failure, retried: record.outcome.retried, then });
+    if (message.decision.kind === 'NoDecision') return;
+    // A hook's several questions each have a record (27.4); what followed a failure is what the hook's rule made of them all.
+    const records = message.decision.kind === 'Asked' ? [message.decision.record] : message.decision.records;
+    const combined = message.decision.kind === 'Asked' ? message.decision.record.outcome : message.decision.outcome;
+    for (const record of records) {
+      emit(tx, { kind: 'decision', effect: message.effect, record });
+      if (record.outcome.kind === 'Unavailable') {
+        const then = stopsForLackOfAnswer(record.mode, combined) ? 'Stopped' : 'WentOn';
+        fail(tx, { kind: 'DecisionFailed', effect: message.effect, failure: record.outcome.failure, retried: record.outcome.retried, then });
+      }
     }
   }
 

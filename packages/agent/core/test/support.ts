@@ -1,6 +1,7 @@
 // Builders for core tests. No host, no mocks: values in, values out (design 13).
 
 import {
+  ANY_FILTER,
   CONFIGURED_DECISIONS,
   ActorId,
   CallId,
@@ -180,7 +181,7 @@ export function hookAt(name: string, ...points: HookPoint[]): HookDefinition {
     name: hook(name),
     kind: 'Program',
     points: [first, ...rest],
-    filter: { tools: { kind: 'Any' }, roles: { kind: 'Any' }, hosts: { kind: 'Any' } },
+    filter: ANY_FILTER,
   };
 }
 

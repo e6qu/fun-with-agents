@@ -3,7 +3,7 @@
 
 import { EventSeq, MicroUsd, TokenCount } from '../base/brand.ts';
 import { shareOf } from '../delegation/plan.ts';
-import type { Millis } from '../base/brand.ts';
+import type { HookName, Millis } from '../base/brand.ts';
 import type { AgentEvent } from './events.ts';
 import { assistantText } from './context.ts';
 import { closeRound, emptyLoopState, recordCall, recordEdit } from '../control/loops.ts';
@@ -19,7 +19,7 @@ import type { CallRef } from './protocol.ts';
 import { briefHash, invocationHash } from './render.ts';
 import { isNonEmpty, none, some } from '../base/result.ts';
 import type { NonEmptyArray } from '../base/result.ts';
-import type { AgentState, ChildRecord, Counters, Fingerprint, LoopState, Phase, Slot, SlotOutcome, SlotStage } from './state.ts';
+import type { AgentState, ChildRecord, Counters, HookActs, Fingerprint, LoopState, Phase, Slot, SlotOutcome, SlotStage } from './state.ts';
 import type { ToolInvocation } from '../domain/tools.ts';
 import type { FileChange } from '../domain/workspace.ts';
 import { recordFiles } from '../control/read-before-write.ts';
@@ -49,6 +49,7 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
       spawns: 0,
       stopDenialsThisUserTurn: 0,
       toolDenialsThisUserTurn: 0,
+      hookActsThisUserTurn: [],
       userTurnStartedAt: zero,
       sessionStartedAt: zero,
       eventsSinceCheckpoint: 0,
@@ -160,6 +161,10 @@ export function slotGateJudgement(parameters: AgentParameters, hook: HookRef, re
   return allowed.ok ? judged : { kind: 'Deny', reason: `the rewritten call is not allowed: ${describeDenial(allowed.error)}` };
 }
 
+function countedAct(acts: readonly HookActs[], hook: HookName): readonly HookActs[] {
+  return acts.some((entry) => entry.hook === hook) ? acts.map((entry) => (entry.hook === hook ? { hook, acts: entry.acts + 1 } : entry)) : [...acts, { hook, acts: 1 }];
+}
+
 function startUserTurn(counters: Counters, at: Millis): Counters {
   return {
     ...counters,
@@ -167,6 +172,7 @@ function startUserTurn(counters: Counters, at: Millis): Counters {
     modelTurnsThisUserTurn: 0,
     stopDenialsThisUserTurn: 0,
     toolDenialsThisUserTurn: 0,
+    hookActsThisUserTurn: [],
     filesChangedThisUserTurn: 0,
     userTurnStartedAt: at,
     sessionStartedAt: counters.userTurns === 0 ? at : counters.sessionStartedAt,
@@ -409,10 +415,13 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       const denied = event.hook.point === 'BeforeStop' && judgeHookAnswer(event.hook.point, event.answer).kind !== 'Pass';
       // D52: what a command hook changed in the agent's layer is the agent's change.
       const changed = event.answer.kind === 'Ran' ? event.answer.changes.length : 0;
+      // 27.4: a hook's denials and added context are what its budget is counted against.
+      const acted = event.answer.kind === 'Verdict' && (event.answer.verdict.kind === 'Deny' || event.answer.verdict.kind === 'AddContext');
       const counters: Counters = {
         ...next.counters,
         stopDenialsThisUserTurn: next.counters.stopDenialsThisUserTurn + (denied ? 1 : 0),
         filesChangedThisUserTurn: next.counters.filesChangedThisUserTurn + changed,
+        hookActsThisUserTurn: acted ? countedAct(next.counters.hookActsThisUserTurn, event.hook.hook) : next.counters.hookActsThisUserTurn,
       };
       if (state.hold.kind === 'Held' && state.hold.gate.effect === event.effect) {
         // A denied blocked end sends the agent back (H6): the round that said so is over, and the next one starts.

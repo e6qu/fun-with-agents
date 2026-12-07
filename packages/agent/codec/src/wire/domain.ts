@@ -15,6 +15,8 @@ import {
   EffectId,
   EventSeq,
   HOOK_POINTS,
+  PROMPT_SCOPES,
+  PROBE_RULES,
   HTTP_METHODS,
   DecisionServiceName,
   HookName,
@@ -80,10 +82,13 @@ import type {
   ChildRecord,
   Continuation,
   Counters,
+  HookActs,
   DecisionFailure,
   DecideFirst,
   DecisionHookEffect,
   DecisionHookSpec,
+  DecisionProbe,
+  DecisionBudget,
   DecisionMode,
   DecisionSettings,
   HookFilter,
@@ -831,7 +836,7 @@ export const decisionFailure: Codec<DecisionFailure> = tagged<DecisionFailure, '
 });
 
 const decisionUse: Codec<DecisionUse> = tagged<DecisionUse, 'kind'>('kind', {
-  Hook: { hook: hookName, point: hookPoint, onYes: oneOf(['Deny', 'AddContext']) },
+  Hook: { hook: hookName, point: hookPoint, onYes: oneOf(['Deny', 'AddContext']), probe: optional(string) },
   Judge: { check: string },
 });
 
@@ -855,6 +860,7 @@ export const decisionRecord: Codec<DecisionRecord> = fields<DecisionRecord>({
   usage: decisionUsage,
   cost: microUsd,
   elapsedMs: integer,
+  budget: withDefault(oneOf(['Within', 'Spent']), 'Within'),
 });
 
 function scope<T>(item: Codec<T>): Codec<Scope<T>> {
@@ -866,9 +872,19 @@ export const hookFilter: Codec<HookFilter> = fields<HookFilter>({
   tools: scope(toolPattern),
   roles: scope(roleName),
   hosts: scope(hostName),
+  // Added after hooks were stored and configured: a filter without them lets every stop, path and message through.
+  stops: withDefault(scope(stopKind), { kind: 'Any' }),
+  paths: withDefault(scope(string), { kind: 'Any' }),
+  prompts: withDefault(oneOf(PROMPT_SCOPES), 'All'),
 });
 
 export const decisionHookEffect: Codec<DecisionHookEffect> = tagged<DecisionHookEffect, 'kind'>('kind', { Deny: { reason: string }, AddContext: { text: string } });
+
+export const decisionBudget: Codec<DecisionBudget> = tagged<DecisionBudget, 'kind'>('kind', { Unlimited: {}, PerUserTurn: { acts: count } });
+
+const yesNoQuestion = fields({ instructions: string, yes: string, no: string });
+
+export const decisionProbe: Codec<DecisionProbe> = fields<DecisionProbe>({ name: string, question: yesNoQuestion, thresholds: yesNoThresholds });
 
 /** A decision hook whole (27.4), as the configuration states one or the user writes one in a session (27.7). */
 export const decisionHookSpec: Codec<DecisionHookSpec> = fields<DecisionHookSpec>({
@@ -880,6 +896,10 @@ export const decisionHookSpec: Codec<DecisionHookSpec> = fields<DecisionHookSpec
   onYes: decisionHookEffect,
   thresholds: yesNoThresholds,
   mode: decisionMode,
+  // Added after hooks were stored: a hook without them has its one question.
+  probes: withDefault(list(decisionProbe), []),
+  rule: withDefault(oneOf(PROBE_RULES), 'AllYes'),
+  budget: withDefault(decisionBudget, { kind: 'Unlimited' }),
 });
 
 export const decideFirst: Codec<DecideFirst> = tagged<DecideFirst, 'kind'>('kind', {
@@ -892,6 +912,7 @@ export const decisionSettings: Codec<DecisionSettings> = fields<DecisionSettings
 const decisionReport: Codec<DecisionReport> = tagged<DecisionReport, 'kind'>('kind', {
   NoDecision: {},
   Asked: { record: decisionRecord },
+  Probed: { records: nonEmptyList(decisionRecord), outcome: decisionOutcome },
 });
 
 // --- policy -----------------------------------------------------------------------------------
@@ -1265,6 +1286,7 @@ const counters: Codec<Counters> = fields<Counters>({
   decisions: integer,
   decisionTokens: integer,
   decisionSpend: integer,
+  hookActsThisUserTurn: withDefault(list(fields<HookActs>({ hook: hookName, acts: integer })), []),
 });
 
 const fingerprint: Codec<Fingerprint> = fields<Fingerprint>({ tool: string, args: sha256, result: sha256, ok: boolean, polling: boolean });
