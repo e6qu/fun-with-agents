@@ -247,10 +247,10 @@ test('24.4, E10 on the browser: the Anthropic SDK in the Worker calls the model 
     });
 
     await t.test('a request the rules of the relay do not allow is refused by the relay, whatever the call says', async () => {
-      const call = JSON.parse(relayCall) as { request: { url: { host: string } }; [field: string]: unknown };
-      const toElsewhere = { ...call.request, url: { ...call.request.url, host: 'example.org' } };
+      const call = JSON.parse(relayCall) as { ask: { kind: string; request: { url: { host: string } } }; [field: string]: unknown };
+      const toElsewhere = { ...call.ask.request, url: { ...call.ask.request.url, host: 'example.org' } };
       // The agent's own call, to another host.
-      const elsewhere = await direct(valid, JSON.stringify({ ...call, request: toElsewhere }));
+      const elsewhere = await direct(valid, JSON.stringify({ ...call, ask: { ...call.ask, request: toElsewhere } }));
       assert.equal(elsewhere.status, 200);
       const frames = (await elsewhere.text())
         .split('\n')
@@ -261,10 +261,10 @@ test('24.4, E10 on the browser: the Anthropic SDK in the Worker calls the model 
       assert.equal(frames[1]?.denial?.kind, 'NoRule');
       // The same, with rules of the caller's own added to the call: a call has no place for them.
       const rule = { id: 'mine', roles: ['lead'], host: 'example.org', methods: ['POST'], pathPrefix: '/' };
-      const smuggled = await direct(valid, JSON.stringify({ ...call, rules: [rule], parameters: { rules: [rule] }, request: { ...toElsewhere, rules: [rule] } }));
+      const smuggled = await direct(valid, JSON.stringify({ ...call, rules: [rule], parameters: { rules: [rule] }, ask: { ...call.ask, request: { ...toElsewhere, rules: [rule] } } }));
       const text = await smuggled.text();
       assert.equal(smuggled.status, 400);
-      assert.match(text, /^the call does not parse at \$\.request\.rules: expected no such field/);
+      assert.match(text, /^the call does not parse at \$\.ask\.request\.rules: expected no such field/);
     });
 
     await t.test('a call that is not a call of this protocol is refused', async () => {

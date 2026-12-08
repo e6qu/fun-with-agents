@@ -2704,7 +2704,10 @@ refused, whatever its host. A caller is never given a stored secret, so a reques
 holds one is sending back what a response or a file showed it, to the host the secret
 is bound to as much as to any other. Responses are scanned and redacted, and a `206`
 answer to a request that carried a secret is refused (`PartialResponse`): a reflected
-secret cut into ranges is one the redactor cannot recognise.
+secret cut into ranges is one the redactor cannot recognise. The proxy drops a
+caller's `Range` and `If-Range` headers from a request it attaches a secret to.
+The methods a rule may name are GET, HEAD, POST, PUT, PATCH and DELETE: TRACE and
+TRACK, whose answers echo the request's headers, cannot be allowed at all.
 
 **Minted credentials.** `egress.credentials` lists credentials whose tokens the proxy
 obtains itself, from secrets of the store only it reads, and renews. A binding names a
