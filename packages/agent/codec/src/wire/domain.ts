@@ -3,7 +3,7 @@
 // These are the wire shapes of the event log, the durable mailbox and outbox,
 // and the workspace channel.
 
-import { addHookAsks, addImagesAndReads, addMessageImages, addWriteGuards } from './upgrades.ts';
+import { addHookAsks, addImagesAndReads, addMessageImages, addModelCalls, addWriteGuards } from './upgrades.ts';
 import {
   ActorId,
   IMAGE_MEDIA_TYPES,
@@ -70,6 +70,7 @@ import type {
   AgentEvent,
   AgentMessage,
   AgentState,
+  OpenModelCall,
   AsideThen,
   AssistantMessage,
   AssistantPart,
@@ -1355,6 +1356,7 @@ export const agentState: Codec<AgentState> = fields<AgentState>({
   asides: list(fields({ gate, then: asideThen })),
   epoch,
   model: modelRef,
+  modelCalls: list(fields<OpenModelCall>({ effect: effectId, model: modelRef })),
   layer: layerId,
   counters,
   loop: loopState,
@@ -1428,7 +1430,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
 });
 
 /** The version of the event wire shape (X16). Older logs load through `EVENT_UPGRADES`. */
-export const EVENT_SCHEMA_VERSION = 9;
+export const EVENT_SCHEMA_VERSION = 10;
 
 /**
  * Version 2 adds `skills` to the agent state a checkpoint holds (30.2). A
@@ -1551,6 +1553,7 @@ export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [
   addProtectedZones,
   addDecisionService,
   addHookAsks,
+  addModelCalls,
 ];
 
 /**
@@ -1559,14 +1562,14 @@ export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [
  * program's access, a write, a move and a removal their read-only zones; the
  * other steps leave an effect as it is.
  */
-export const EFFECT_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addWriteGuards, unchanged, addProtectedZones, unchanged, unchanged];
+export const EFFECT_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addWriteGuards, unchanged, addProtectedZones, unchanged, unchanged, unchanged];
 
 /**
  * The same for agent messages, which share the version number. Version 5
  * changed one (a user message carries images), and version 8 the decision
  * record an answer carries; the other steps leave them as they are.
  */
-export const MESSAGE_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addMessageImages, unchanged, unchanged, addDecisionService, unchanged];
+export const MESSAGE_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addMessageImages, unchanged, unchanged, addDecisionService, unchanged, unchanged];
 
 function unchanged(text: string): string {
   return text;

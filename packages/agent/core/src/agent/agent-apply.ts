@@ -3,11 +3,12 @@
 
 import { EventSeq, MicroUsd, TokenCount } from '../base/brand.ts';
 import { shareOf } from '../delegation/plan.ts';
-import type { HookName, Millis } from '../base/brand.ts';
+import type { EffectId, HookName, Millis } from '../base/brand.ts';
 import type { AgentEvent } from './events.ts';
 import { assistantText } from './context.ts';
 import { closeRound, emptyLoopState, recordCall, recordEdit } from '../control/loops.ts';
 import { usageCost, usageTotal } from './model.ts';
+import type { ModelRef } from './model.ts';
 import type { AgentParameters } from '../domain/params.ts';
 import { hashText, payloadHash } from '../base/payload.ts';
 import { describeDenial } from '../control/policy-types.ts';
@@ -19,7 +20,7 @@ import type { CallRef } from './protocol.ts';
 import { briefHash, invocationHash } from './render.ts';
 import { isNonEmpty, none, some } from '../base/result.ts';
 import type { NonEmptyArray } from '../base/result.ts';
-import type { AgentState, ChildRecord, Counters, HookActs, Fingerprint, LoopState, Phase, Slot, SlotOutcome, SlotStage } from './state.ts';
+import type { AgentState, ChildRecord, Counters, HookActs, Fingerprint, LoopState, OpenModelCall, Phase, Slot, SlotOutcome, SlotStage } from './state.ts';
 import type { ToolInvocation } from '../domain/tools.ts';
 import type { FileChange } from '../domain/workspace.ts';
 import { recordFiles } from '../control/read-before-write.ts';
@@ -31,6 +32,19 @@ export function seqOf(value: number): EventSeq {
   throw new Error(`not an event sequence number: ${value}`);
 }
 
+/**
+ * The model a call was sent to. A call answered again after a restart is re-sent to the agent's model
+ * (8.5); a checkpoint an older build wrote may not have recorded the call, and that is the model it
+ * was sent to.
+ */
+function calledModel(state: AgentState, effect: EffectId): ModelRef {
+  return state.modelCalls.find((open) => open.effect === effect)?.model ?? state.model;
+}
+
+function answered(state: AgentState, effect: EffectId): readonly OpenModelCall[] {
+  return state.modelCalls.filter((open) => open.effect !== effect);
+}
+
 export function initialState(parameters: AgentParameters, zero: Millis): AgentState {
   return {
     seq: seqOf(0),
@@ -39,6 +53,7 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
     asides: [],
     epoch: { index: 0, fromSeq: seqOf(0), summary: { kind: 'NoSummary' } },
     model: parameters.role.model,
+    modelCalls: [],
     layer: parameters.layer,
     counters: {
       userTurns: 0,
@@ -352,15 +367,17 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
     }
 
     case 'model_call': {
+      const modelCalls = [...state.modelCalls.filter((open) => open.effect !== event.effect), { effect: event.effect, model: event.model }];
       if (event.purpose === 'Summary') {
         // What the summary may fold away is still unseen: only a turn request shows input to the model as it was sent.
-        return { ...next, completion: 'Open', phase: { kind: 'Compacting', effect: event.effect, fromSeq: event.fromSeq, switchTo: event.switchTo } };
+        return { ...next, modelCalls, completion: 'Open', phase: { kind: 'Compacting', effect: event.effect, fromSeq: event.fromSeq, switchTo: event.switchTo } };
       }
       // A handoff keeps no rounds: the next epoch starts from the plan file alone.
       const keep = parameters.compaction.mode === 'Handoff' ? 0 : parameters.compaction.keepRecentRounds;
       const recentRounds = keep === 0 ? [] : [...state.recentRounds, event.seq].slice(-keep);
       return {
         ...next,
+        modelCalls,
         phase: { kind: 'AwaitingModel', effect: event.effect, fromSeq: event.fromSeq },
         steering: 'None',
         unseen: noneUnseen,
@@ -375,9 +392,10 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       const counters: Counters = {
         ...next.counters,
         tokens: next.counters.tokens + usageTotal(usage),
-        spend: next.counters.spend + usageCost(usage, state.model.pricing),
+        spend: next.counters.spend + usageCost(usage, calledModel(state, event.effect).pricing),
       };
-      if (state.phase.kind === 'Compacting') return { ...next, counters };
+      const modelCalls = answered(state, event.effect);
+      if (state.phase.kind === 'Compacting') return { ...next, modelCalls, counters };
       const slots: Slot[] = [];
       for (const part of event.message.parts) {
         if (part.kind === 'ToolUse') {
@@ -386,6 +404,7 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       }
       return {
         ...next,
+        modelCalls,
         counters: {
           ...counters,
           modelTurnsThisUserTurn: counters.modelTurnsThisUserTurn + 1,
@@ -628,15 +647,17 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       return event.body.kind === 'Cancel' ? { ...next, children: cancelling(state.children, (child) => child.id === event.to) } : next;
 
     case 'error': {
+      if (event.error.kind === 'LateAnswer') return { ...next, modelCalls: answered(state, event.error.effect) };
       if (event.error.kind !== 'LateModelAnswer') return next;
-      // The answer was discarded, but it was paid for (R1). Priced at the current model's rates.
+      // The answer was discarded, but it was paid for (R1), at the rates of the model it was sent to.
       const usage = event.error.usage;
       return {
         ...next,
+        modelCalls: answered(state, event.error.effect),
         counters: {
           ...next.counters,
           tokens: next.counters.tokens + usageTotal(usage),
-          spend: next.counters.spend + usageCost(usage, state.model.pricing),
+          spend: next.counters.spend + usageCost(usage, calledModel(state, event.error.effect).pricing),
         },
       };
     }

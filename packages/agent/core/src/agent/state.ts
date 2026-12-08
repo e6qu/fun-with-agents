@@ -169,6 +169,12 @@ export interface Epoch {
   readonly summary: { readonly kind: 'NoSummary' } | { readonly kind: 'Summary'; readonly text: string };
 }
 
+/** A model call sent and not yet answered, and the model it was sent to. */
+export interface OpenModelCall {
+  readonly effect: EffectId;
+  readonly model: ModelRef;
+}
+
 export interface AgentState {
   /** The sequence number the next event will get. */
   readonly seq: EventSeq;
@@ -178,6 +184,11 @@ export interface AgentState {
   readonly asides: readonly Aside[];
   readonly epoch: Epoch;
   readonly model: ModelRef;
+  /**
+   * The model calls not yet answered, each with the model it was sent to (R1): an answer, in time or
+   * late, is priced at that model's rates, which need not be the agent's model by the time it comes.
+   */
+  readonly modelCalls: readonly OpenModelCall[];
   readonly layer: LayerId;
   readonly counters: Counters;
   readonly loop: LoopState;

@@ -1099,6 +1099,12 @@ Event version 9 added `asked` to `hook_call` and to every gate in a checkpoint's
 An older log loads with `{"kind": "Unrecorded"}`, which on recovery builds the request
 from the state at the restart, as version 8 did. Effects and messages did not change.
 
+Event version 10 added `modelCalls` to a checkpoint's state: the model calls not yet
+answered, each with the model it was sent to, so that an answer that comes late, after a
+model change, is priced at that model's rates (R1). An older checkpoint holds the call
+its phase awaits, at the agent's model then; a restart re-sends what was awaited, so no
+other could still be answered. Effects and messages did not change.
+
 When an awaited effect's deadline passes, or its agent stops, the imperative shell
 abandons the work: an open model request is aborted and not retried. An answer that
 still arrives is recorded as late; a completed model answer's tokens and cost are

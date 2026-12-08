@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CONFIGURED_DECISIONS, authorize, childParameters, invocationHash, programAccess, textPayload } from '../src/index.ts';
+import { CONFIGURED_DECISIONS, authorize, childParameters, invocationHash, programAccess, textPayload, usageCost } from '../src/index.ts';
 import type { AgentMessage, Brief, Effect, RoleDefinition, ToolInvocation } from '../src/index.ts';
 import { Driver, TOOLS, actorId, callId, count, descriptor, hookAt, layer, leadRole, lookup, millis, parameters, path, roleName, text, tokens, tool, usd, use, write } from './support.ts';
 
@@ -132,6 +132,25 @@ test('input that arrives while the model answers is not left unanswered', () => 
   delegating.send(report('main.1', true));
   const after = delegating.reply([text('I started a helper and will report.')]);
   assert.equal(modelCalls(after.effects), 1, 'a report that arrived during the call is shown to the model before the turn ends');
+});
+
+test('R1: a model answer that arrives after the agent changed model is priced at the rates of the model it was sent to', () => {
+  const driver = new Driver(parameters());
+  const first = driver.state.model;
+  driver.user('go');
+  const call = driver.last('CallModel');
+  driver.send({ kind: 'EffectFailed', at: driver.at(), effect: call.id, failure: { kind: 'DeadlineExceeded' } });
+  assert.deepEqual(driver.state.modelCalls.map((open) => open.effect), [call.id], 'given up on, the call may still be answered');
+  // The user changes to a model ten times dearer; its summary is answered in time.
+  const dearer = { ...first, pricing: { ...first.pricing, inputPerMillion: usd(first.pricing.inputPerMillion * 10), outputPerMillion: usd(first.pricing.outputPerMillion * 10) } };
+  driver.send({ kind: 'ModelChanged', at: driver.at(), model: dearer });
+  driver.reply([text('summary')]);
+  assert.deepEqual(driver.state.model, dearer);
+  const before = driver.state.counters.spend;
+  const usage = { input: tokens(1_000), output: tokens(500), cacheRead: tokens(0), cacheWrite: tokens(0) };
+  driver.send({ kind: 'ModelResult', at: driver.at(), effect: call.id, result: { kind: 'Completed', message: { parts: [text('too late')], stop: { kind: 'EndTurn' }, usage } }, egress: [] });
+  assert.equal(driver.state.counters.spend - before, usageCost(usage, first.pricing), 'at the first model\'s rates, not the dearer one\'s');
+  assert.deepEqual(driver.state.modelCalls, [], 'answered, late, the call is no longer open');
 });
 
 test('a user message that arrives while a model-switch summary is written is kept out of the summary and answered', () => {

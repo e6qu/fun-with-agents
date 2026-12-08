@@ -169,7 +169,6 @@ capped at $3 in all and $0.50 per session.
 Faults fixed from the independent review of the core and runtime, and from [the security
 review](SECURITY-REVIEW.md), have regression tests. Open:
 
-- Late model answers are priced at the agent's current model's rates.
 - HTTP keep-alive can close a connection a fetch already sent on, on a loaded machine
   (ECONNRESET); the server tests avoid it by building the web client once, and the race is not
   tested.
