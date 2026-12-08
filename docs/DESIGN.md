@@ -373,7 +373,7 @@ the agent uses one.
 | D4 | Every executor runs on the same thread as its workspace's SQLite handle. | File calls become plain synchronous queries. No SharedArrayBuffer, JSPI or Asyncify. |
 | D5 | WASI tools target WASI 0.1. Pyodide is the one Emscripten binary. | Broadest support for tools; Pyodide is the only route to the scientific Python stack. |
 | D6 | Agent state is an append-only event log; state is a fold over it. | Resume, fork, replay, UI sync and deterministic tests from one mechanism. |
-| D7 | Each agent is an actor with a mailbox. The actor contract is defined by this project; each host has exactly one runtime for it (Durable Objects on Cloudflare, an in-process scheduler elsewhere). No third-party actor framework. | Subagents, messaging and user steering share one model. No existing framework spans browser, Node and Workers with durable state. |
+| D7 | Each agent is an actor with a mailbox. The actor contract is defined by this project; every host runs it with the same `ActorRunner` (8.4); on Cloudflare that runs inside the session's one Durable Object (9.1). No third-party actor framework. | Subagents, messaging and user steering share one model. No existing framework spans browser, Node and Workers with durable state. |
 | D8 | The project's sandbox is the only executor on every host. | One path; identical behaviour everywhere. |
 | D9 | Python is Pyodide, in v1, on every host. | Gives the scientific stack (numpy, pandas). |
 | D10 | The containment boundary is the workspace realm, not the interpreter. | Python in Pyodide can reach the JavaScript environment that hosts it, so the interpreter cannot be the boundary. |
@@ -382,7 +382,7 @@ the agent uses one.
 | D13 | Providers are Claude and OpenAI through their official SDKs, behind a thin normalisation layer in this codebase. | First-party code only between the agent and the vendor. |
 | D14 | One workspace thread per workspace, shared by all its layers. | Follows from D3 and D4. |
 | D15 | Agents that share a workspace share one trust domain, their tool grants included: whether agents share a sandbox is the user's choice. Layers and per-role grants protect against accidents, not against hostile code in the same sandbox. | All layers live in one database in one realm, and a program in the realm can affect later programs there. |
-| D16 | Functional core, imperative shell. The core is `step(state, message) -> {events, effects}` and `apply(state, event) -> state`. The imperative shell is the host packages. | Decisions are testable without a host or mocks, replay is exact, and the same core serves every host. |
+| D16 | Functional core, imperative shell. The core is `step(state, message) -> {events, effects}` and `apply(state, event) -> state`. The imperative shell is every package outside the pure ones (5.1). | Decisions are testable without a host or mocks, replay is exact, and the same core serves every host. |
 | D17 | Events and effects are committed in one transaction before any effect is performed. | A crash between deciding and doing can never lose or silently repeat an effect. |
 | D18 | Self-improvement means pull requests merged by a human. There is no automatic mode. | A system that rewrites itself can game its own objective; a human gate and an outside evaluator are the controls that hold. |
 | D19 | The evaluator is not the evaluated. Evaluations run in CI from a protected location, never inside the session that wrote the change. | An agent that can edit its harness can tamper with how it is scored. |
@@ -436,7 +436,7 @@ flowchart TB
   accTitle: The agent, its clients and its workspace realm
   accDescr {
     Clients (the web UI, the CLI, an SDK) reach the agent over the event protocol: SSE, WebSocket or in-process. The agent also talks to other agents.
-    The agent (the brain) is a pure core (step, fold, context, policy) and an imperative shell that performs effects through the ports: ModelProvider, Store, Transport, Timers, Workspace, Egress and Telemetry.
+    The agent (the brain) is a pure core (step, fold, context, policy) and an imperative shell that performs effects through the ports: ModelProvider, Store, Workspace, Hooks, Decisions, Egress, Timers and Telemetry.
     The shell reaches the workspace realm (the hands) over one message channel, and everything on that channel is untrusted.
     The realm is the session's own or a named sandbox's, shared (section 28). It has no network, no secrets and only its own database. It holds typed file operations, the shell, the process runner and layers; the executors QuickJS, Pyodide and WASI tools; and the BlockStore, synchronous SQLite.
   }
@@ -444,7 +444,7 @@ flowchart TB
   agent --> others["Other agents"]
   subgraph agent["Agent (brain)"]
     core["Core (pure): step, fold, context, policy"]
-    shell["Imperative shell: performs effects through the ports ModelProvider, Store, Transport, Timers, Workspace, Egress, Telemetry"]
+    shell["Imperative shell: performs effects through the ports ModelProvider, Store, Workspace, Hooks, Decisions, Egress, Timers, Telemetry"]
   end
   subgraph realm["Workspace realm (hands): its own, or a named sandbox's (28). No network, no secrets, own database only"]
     ops["Typed file ops, shell, process runner, layers"]
@@ -459,7 +459,7 @@ flowchart TB
 | Package | Contents |
 |---|---|
 | `core` | Pure: domain types, messages, events, effects, `step` and `apply`, the actor contract, the session directory and workflow actors, context assembly, compaction decisions, policy evaluation, run bounds, loop checks, code-mode replay matching |
-| `codec` | Pure: combinators that build a parser, an encoder and a schema description together; the codecs for configuration, the event log (including version upgrades), the client protocol and the workspace channel |
+| `codec` | Pure: combinators that build a parser, an encoder and a schema description together; the codecs for the event log, effects and messages (with their version upgrades), the client protocol, OTLP signals and front matter |
 | `provider-anthropic` | Imperative shell: performs model-call effects with the official Claude SDK. Its codec maps between domain messages and the vendor's wire format |
 | `provider-openai` | Imperative shell: performs model-call effects with the official OpenAI SDK. Its codec maps between domain messages and the vendor's wire format |
 | `workspace-core` | Pure: path and layer resolution, chunk planning, diff, merge, search matching, command-language parsing |
@@ -476,8 +476,8 @@ flowchart TB
 | `host-node` | Node and Deno: confined child process, built-in SQLite, CLI, HTTP/WebSocket server, the relay for browser deployments, the process of a named sandbox (section 28) |
 | `host-cloudflare` | Agent Durable Object, workspace facet, egress Worker, the relay for browser deployments, hibernating WebSockets, alarms |
 | `host-wasmtime` | Stretch: the agent and its realm as a component under wasmtime, with a Python host for SQLite |
-| `runtime` | Imperative shell shared by every host: the ports, the actor runner (durable mailbox, transactional outbox, deadlines, recovery), the session that performs effects, the configuration parser, and the protocol of the workspace channel |
-| `tools` | Built-in tools: file ops, shell, `run_code`, todo, `blocked`, memory, `recall`, `self`, `facts`, `install`, git over HTTPS, web fetch, and the agent tools `spawn`, `spawn_workflow`, `plan`, `send`, `wait`, `cancel`, `list` |
+| `runtime` | Imperative shell shared by every host: the port conformance suites, the actor runner (durable mailbox, transactional outbox, deadlines, recovery), the session that performs effects, the configuration parser, the client protocol's service, and the `Workspace` port over the realm channel |
+| `tools` | Built-in tools: file ops, shell, `run_code`, todo, `blocked`, memory, `recall`, `self`, `facts`, `install`, git over HTTPS, web fetch, and the agent tools `spawn`, `spawn_workflow`, `plan`, `send`, `wait`, `cancel`, `list_agents`, `diff_child`, `merge_child` |
 | `ext` | MCP client, skills loader, hook runner, wasm tool plugins |
 | `ui-web` | Chat, tool cards, diff view, file tree, terminal, agent tree |
 | `design` | The design system: tokens, components, Storybook (32.1) |
@@ -496,9 +496,10 @@ The packages are grouped by component (D53):
 | `packages/ui/` | `ui-web`, `design`, `site` |
 | `packages/evals/` | `evals` |
 
-The `host-*`, `provider-*`, `runtime`, `python` and `workspace-host` packages are the
-imperative shell. The core packages import nothing but each other; CI rejects any other import,
-any `async` function, and any use of the clock, random numbers or globals in them.
+The pure packages are `core`, `codec`, `codemode`, `self`, `git` and `workspace-core`, with the
+`pure` directories of `egress`, `facts` and others; the rest is the imperative shell. Pure code
+imports only pure packages; CI (`scripts/check-core.ts`) rejects any other import, any `async`
+function, and any use of the clock, random numbers or globals in it.
 
 ### 5.2 Ports
 
@@ -507,10 +508,11 @@ never calls one.
 
 | Port | Responsibility |
 |---|---|
-| `ModelProvider` | Streamed completion with tools; reports usage; declares capabilities |
+| `ModelProvider` | Streamed completion with tools; reports usage. A feature the adapter lacks fails the call as `UnsupportedCapability` |
 | `Store` | Append and range-read events; small key-value state; full-text search over history |
 | `Workspace` | File ops, exec, snapshot, fork, merge, diff, package install. Over a channel to the session's own realm, or to a named sandbox's through its socket (section 28); the session cannot tell the two apart |
-| `Transport` | Deliver mail between agents and events to clients |
+| `Decisions` | Asks a decision service: one request through the egress proxy (27.2) |
+| `PackageInstaller` | Installs Python packages for `install` (S10) |
 | `Timers` | The clock events are stamped with, and the wakeups that end deadlines (in memory, K9) |
 | `Egress` | The egress proxy: the only outbound network path (section 24) |
 | `Secrets` | Read access to secret values, available to the egress proxy alone |
@@ -541,6 +543,8 @@ chunk writes, compute diffs and merges, match searches, and return the operation
   counts the `file_chunks` rows that refer to one.
 - `merged_layers(public_id, cause)`: snapshots merged away, and why (`Retention` or
   `Depth`); `compactions(key, merged)`: each compaction done, under its key (6.3).
+- `replies(key, kind, sealed, opened, dropped)`: the answer to each keyed snapshot, rewind or
+  fork, so that one asked again is answered the same and done once (6.2).
 
 ### 6.2 Behaviour
 
@@ -589,7 +593,7 @@ chunk writes, compute diffs and merges, match searches, and return the operation
 
 ### 6.3 Retention and compaction
 
-Snapshots are taken at every turn (30.4). `project.retention` bounds them; every field
+Turn snapshots are taken as `project.turnSnapshots` says (30.4). `project.retention` bounds them; every field
 is required:
 
 - `keepRecent` (at least 1): the newest snapshots of a chain, kept as they are.
@@ -824,8 +828,8 @@ The Cloudflare profile, as built (in local workerd only; nothing is deployed):
   in memory and the object's alarm is set to the earliest of them and of the sockets'
   deadlines to present the token, so an evicted object is started again, and starting
   is recovery. An alarm opens the session only in an object that holds one; an instance
-  without the session open never puts off or deletes an alarm an earlier one set. The object is named by the session's name,
-  which creates it; the agent's Worker names one only for a request carrying the
+  without the session open never puts off or deletes an alarm an earlier one set. The
+  object is named by the session's name, which creates it; the agent's Worker names one only for a request carrying the
   session's ticket (21.4), so a caller without the client token creates no object.
 - **The workspace realm is a facet of the agent object.** The agent's Worker hands the
   workspace Worker's modules to the Worker loader with `globalOutbound: null` and no
@@ -1000,11 +1004,12 @@ call is `model_call`, a requested hook `hook_call`, a tool call from a running p
 
 | Actor | Events |
 |---|---|
-| Workflow | `workflow_started`, `node_preparing`, `node_started`, `node_succeeded`, `node_failed`, `node_skipped`, `node_cancelled`, `workflow_finished` |
+| Workflow | `workflow_started`, `node_preparing`, `node_started`, `node_succeeded`, `node_failed`, `node_skipped`, `node_cancelled`, `workflow_finished`, `workflow_grown`, `workflow_halted` |
 | Project memory | `fact_asserted`, `fact_verified`, `fact_superseded`, `fact_retracted`, `predicate_registered` |
 | Directory | `conversation_recorded`, `link_recorded` |
 
-Every `tool_call` records its caller: the model, or a code-mode execution id. Stream
+Every `tool_call` records its caller: the model, a code-mode execution, or the core itself
+(`System`, with its purpose). Stream
 deltas go to clients; only final messages are persisted.
 
 ### 8.2 Core
@@ -1019,14 +1024,9 @@ deltas go to clients; only final messages are persisted.
 - **Effects** (outputs): `CallModel`, `Judge`, `RunTool`, `RunHook`, `RunHookCommand`,
   `Egress`, `WorkspaceOp`, `SendMail`, `SpawnAgent`, `RecordLink`
   (`core/src/agent/protocol.ts`). Each carries an idempotency key
-  and a deadline (K4), and says whether an answer is awaited.
-  - An awaited effect is answered by a message; one left unanswered is reported in
-    `Resumed`.
-  - A detached effect is complete once delivered; only a failure comes back. Mail and
-    directory records are delivered by putting the message in the recipient's mailbox
-    and marking the effect delivered in one transaction, so a crash neither loses nor
-    repeats one. Any other detached effect a crash left undelivered is delivered again
-    under the same key, in commit order, before any new message is handled.
+  and a deadline (K4), and says whether an answer is awaited: an awaited effect is answered
+  by a message, a detached one is complete once delivered and only a failure comes back. What
+  a crash does to each is the actor contract (8.4).
 - Both sets are closed. Every effect names the messages that may answer it, failure
   included. A message the current state does not expect is an error.
 
@@ -1074,7 +1074,8 @@ them, and what the core may rely on, is this, and nothing more:
   not yet started from running (`/interrupt`, 30.6). A stop or cancel abandons what is
   in flight (8.6).
 - **Every halt reports, durably.** A fault in `step` (K6) or a log that keeps failing to
-  load (K7) halts the actor for good. The halt, its `stopped` event, the cancels of its
+  load (K7) halts the actor for good. The halt, its final event (`stopped`, or `workflow_halted` for a workflow), the directory's
+  record of how it ended, the cancels of its
   running children and its report to whoever spawned it are committed in one
   transaction, and the halt is marked in the store, so a crash after it neither loses
   the report nor halts the actor a second time; an actor found halted on start sends
@@ -1096,7 +1097,7 @@ flowchart TB
   accDescr {
     A user message or mail makes the core assemble context from the current epoch and request a model call.
     On the model result the core records the final message. For each tool call in it, it checks policy and requests the hooks, then the call: read-only calls together, mutating calls one at a time in order.
-    A long-running tool answers with a task handle and reports later through the mailbox.
+    A spawned child reports later through the mailbox.
     On each result the core checks run bounds, loop patterns and the compaction threshold, then requests the next model call or stops.
     A model result with no tool calls would complete the turn: acceptance checks run first, then the stopping hooks may deny it (26.3).
   }
@@ -1104,7 +1105,7 @@ flowchart TB
   context --> request["Request a model call"]
   request --> result["Model result: record the final message"]
   result -- "tool calls" --> tools["Per call: check policy, request the hooks, then the call. Read-only calls together; mutating calls one at a time, in order"]
-  tools --> answer["Tool result; a long-running tool answers with a task handle and reports later by mail"]
+  tools --> answer["Tool result; a spawned child reports later by mail"]
   answer --> checks{"Run bounds, loop patterns, compaction threshold"}
   checks -- "go on" --> request
   checks -- "stop" --> stopped["Stopped"]
@@ -1114,21 +1115,23 @@ flowchart TB
 ### 8.6 Recovery
 
 On start, the imperative shell folds the log and delivers a `Resumed` message listing
-the effects committed but never answered. The core decides each:
+the awaited effects committed but never answered. The core decides each:
 
 - a model call is re-issued with its original idempotency key;
 - a `tool_call` without a result gets `tool_outcome_unknown`, and the model is told to
   verify state before continuing;
-- a code-mode run recovers by replay (section 10);
+- a program run is recorded as `process_killed` and started again; the calls it makes that
+  were answered before return their recorded results (D37, section 10);
+- a judged acceptance check is asked again under its key;
 - a snapshot, rewind or fork is asked again under its key, and the workspace answers as
   the first time (6.2);
-- a hook is asked again as it was asked. `hook_call`, and the gate in the state, carry
-  `asked`: `Program`; `Decision` with `alongside`, the decision hooks after it asked in
-  the same request; `Command` with `layer`, the agent's layer when it was asked; or
-  `Unrecorded`. The `RunHook` or `RunHookCommand` and its deadline are built from that
-  record, not from the decision settings or the layer at the restart.
+- a hook is asked again from what its `hook_call` and gate recorded (`asked`: `Program`;
+  `Decision` with `alongside`, the decision hooks asked in the same request; `Command` with
+  the agent's `layer` then; or `Unrecorded`), not from the decision settings or the layer at
+  the restart.
 
-A log that cannot be folded is a fatal error for that session.
+A log that cannot be folded fails the start; after the configured number of attempts at that
+position the actor halts and is reported for (K7), and the rest of the session runs on.
 
 An effect waiting in the outbox is read through its own chain of upgrades, one step per
 wire version, as an event is (X16). The outbox records no version, so every step runs
@@ -1137,24 +1140,16 @@ and adds only what is missing:
 - version 5 gave a write or edit its read guard; an older one is read as `Unguarded`,
   as it was made;
 - version 7 added the read-only zones; an older one has none;
+- version 11 gave a model call its tools; an older one has none, and is re-issued from
+  `Resumed`, never performed as read;
 - a judge's request has carried its objective since version 1 with no new version, so a
   judge left waiting by an older build does not parse.
 
-Event version 9 added `asked` to `hook_call` and to every gate in a checkpoint's state.
-An older log loads with `{"kind": "Unrecorded"}`, which on recovery builds the request
-from the state at the restart, as version 8 did. Effects and messages did not change.
-
-Event version 10 added `modelCalls` to a checkpoint's state: the model calls not yet
-answered, each with the model it was sent to, so that an answer that comes late, after a
-model change, is priced at that model's rates (R1). An older checkpoint holds the call
-its phase awaits, at the agent's model then; a restart re-sends what was awaited, so no
-other could still be answered. Effects and messages did not change.
-
-Event version 11 gave a `CallModel` effect the tools loaded when the call was decided,
-so the request offers what the core decided rather than whatever the state holds when
-the shell performs it. An older model call waiting in an outbox is read with no tools:
-it is awaited, so a restart reports it in `Resumed` and the core issues it again with
-its loaded tools; the call as read is never performed. Events and messages did not change.
+Event version 9 added `asked` to `hook_call` and to each gate in a checkpoint; an older
+log loads as `Unrecorded`, which builds the request from the state at the restart.
+Version 10 added `modelCalls` to a checkpoint's state, so that a late answer is priced at
+the model it was sent to (R1); an older checkpoint holds the call its phase awaits.
+Version 11 gave `CallModel` the tools decided at commit (above).
 
 When an awaited effect's deadline passes, or its agent stops, the imperative shell
 abandons the work: an open model request is aborted and not retried. An answer that
@@ -1165,10 +1160,10 @@ counted, because they were spent.
 
 ### 9.1 Multi-agent
 
-- Tools: `spawn`, `spawn_workflow`, `plan`, `send`, `wait`, `cancel`, `list`. Workflows
+- Tools: `spawn`, `spawn_workflow`, `plan`, `send`, `wait`, `cancel`, `list_agents`, `diff_child`, `merge_child`. Workflows
   and plans are section 20.
 - A child has its own log, context, mailbox and workspace layer. It inherits narrowed
-  policy grants and an explicit share of the parent's token, turn and time budget.
+  policy grants and an explicit share of the parent's tokens, spend, turns and wall time.
   Tokens and spend given to a child are set aside and count against the parent's bounds
   until the child reports what it used. Turns and wall time are narrowed, not set aside:
   a child cannot get more than its parent has left.
@@ -1183,7 +1178,7 @@ counted, because they were spent.
   does not end, and a summary does not cut, until a model request has included it.
 - Completion arrives in the parent's mailbox as a result summary and a layer id to diff
   or merge.
-- Depth limit, spawn-rate limit and budgets are configured. Exceeding one ends the
+- Spawn depth, spawn count and budgets are configured. Exceeding one ends the
   subtree with a reported error.
 - On Cloudflare, one Durable Object per session holds all its agents (7.3), and clients
   connect over hibernating WebSockets. One object per agent is not built: mail between
@@ -1197,7 +1192,8 @@ counted, because they were spent.
 - **Deferred tools:** only core tool schemas load up front; the rest load through tool
   search or code-mode discovery.
 - **Compaction (C3):** at the configured threshold the core requests a structured
-  summary (goal, decisions, files touched, open todos, recent turns verbatim) and starts
+  summary (goal, decisions, files touched, open work, state), keeps the configured recent rounds
+  verbatim, and starts
   a new epoch. In summarise-with-recall mode a `recall` tool searches the stored
   history. In handoff mode the summary is written to a plan file and a fresh session
   starts.
@@ -1226,7 +1222,7 @@ counted, because they were spent.
 ### 9.3 Providers
 
 - The core speaks one internal message format. Each adapter translates to and from its
-  vendor's API and declares its capabilities; using an undeclared one is an error.
+  vendor's API; a feature it lacks fails the call as `UnsupportedCapability`.
 - Vendor-specific reasoning content (Claude thinking blocks, OpenAI reasoning items) is
   stored opaquely in the event log and replayed only to the vendor that produced it.
 - Caching differs by vendor (explicit breakpoints versus automatic prefix matching). The
@@ -1323,7 +1319,7 @@ object.
   asks or the process serves, the sandbox's directory must be a directory (not a link),
   owned by this user and closed to every other; the directory of sandboxes must be this
   user's or root's, and not writable by others unless sticky. Otherwise another user
-  could make the directory first and answer on its socket (C1 of the security review).
+  could make the directory first and answer on its socket (C1.1 of the security review).
 - `fwa sandbox verify` (30.7) checks a configuration's realm against this table.
 - `git_push` moves only a branch a push from the same directory created, since egress
   rules cannot tell creating a branch from moving one (7.5).
@@ -1371,7 +1367,8 @@ of the agent's reach.
   shown; browser model access (`relay` or `local-key`).
 - **Tools:** calling style per tool source; shell on or off*; tool-output offload size;
   code-mode limits on host calls, wall time and output*; the `https://` directory Python
-  wheels are downloaded from*, which an egress rule must also allow.
+  wheels are downloaded from*, which an egress rule must also allow; image types and sizes;
+  the limits of `typecheck` and `diff`; the git tools' limits and commit identity (7.5).
 - **Policy*:** the role catalogue with tiers; allow rules per role for tools and paths;
   hooks, each a program or a question to the decision model.
 - **Decision models*:** `decisions`, `Off` or `On` with one or more named services
@@ -1380,11 +1377,12 @@ of the agent's reach.
 - **Egress*:** rules; secret bindings, by id and never by value; the secret store;
   request, byte and spend budgets.
 - **Sandbox*:** executor limits; the grace period between a program's time limit and the
-  hard kill; layer depth before squashing; sandbox origin (browser). Cloudflare's Python
+  hard kill; layer depth before squashing; the working directory; a named sandbox's idle
+  stop (28); sandbox origin (browser). Cloudflare's Python
   package manifest is not a setting but part of the deployment, given to the build (7.2).
 - **Run bounds*:** turns, tool calls, wall time, tokens, spend, spawn count and depth,
-  stopping-hook denials, denied tool calls; loop-check thresholds; effect deadlines; crash-loop limit. The
-  deadlines for running a program and for a file operation must each exceed the program
+  stopping-hook denials, denied tool calls; model-request retries; loop-check thresholds;
+  effect deadlines; crash-loop limit. The deadlines for running a program and for a file operation must each exceed the program
   time limit plus the kill grace period, or the configuration is refused at start.
 - **Context:** compaction mode and threshold, with the rounds kept (summary with recall)
   or the plan directory (handoff); the memory directory, or none; checkpoint interval;
@@ -1394,8 +1392,9 @@ of the agent's reach.
   a tool list may have; the skill roots; the time, memory and output limits of a plugin
   call.
 - **Hooks file*:** the path of a hooks file in Claude Code's form, or none (26.4).
-- **Project:** the instruction files and the rule for walking parents, or none; skill
-  roots; prompt template directory; import size limits; the turn-end notification (30).
+- **Project:** the instruction files and the rule for walking parents, or none; the prompt
+  template directory; turn snapshots and their retention (6.3, 30.4); import size limits; the
+  project's protected paths; the turn-end notification (30).
 - **Observability:** the signal directory, the log level per component, and which
   signals are written (31).
 - **Self-improvement:** mode; bug-report destination; retrospective cadence; and the
@@ -1419,7 +1418,8 @@ of the agent's reach.
   refused.
 - Run bounds and loops: each bound stops the agent at exactly its limit; each loop
   pattern is detected from a recorded log at its thresholds and not before.
-- Hooks: each hook point fires; a throwing, slow or malformed hook denies.
+- Hooks: each hook point fires; a throwing, slow or malformed hook denies before an action and
+  stops the agent with `Stopped(HookFailed)` after one (H4).
 - Sandbox parameters: every tool, effect and extension path is tested for the absence of
   any way to alter them.
 - Containment: on every host, Python that escapes into JavaScript must fail to reach the
@@ -1448,8 +1448,7 @@ of the agent's reach.
 
 ## 15. Assumptions to verify in M0
 
-If one is false, work stops and the design is revised with the owner. STATUS.md records
-each one's state.
+If one is false, work stops and the design is revised with the owner.
 
 | # | Assumption |
 |---|---|
@@ -1493,7 +1492,7 @@ each one's state.
     one digest of every entry on both mounts as installed. An open of the same build
     with the same chunking compares that digest and the manifest's hash with the record:
     when they match, no file is hashed; otherwise every file is compared.
-- **`self` tools:** `describe`, `config`, `state`, `events(query)`, `metrics`, `traces`:
+- **`self` tools:** `self_describe`, `self_config`, `self_state`, `self_events`, `self_metrics`, `self_traces`:
   ordinary effects answered with data.
 - **Host differences are explicit.** A runtime fact a host cannot provide is absent from
   that host's manifest schema, and asking for it is an error.
@@ -1597,7 +1596,7 @@ code in CI.
 - **The harness measures what a run used**, not the session log the candidate's code
   writes (W3 of the security review):
   - every model call of a live run passes the relay, which reads the vendor's token
-    counts from the answer, as `fwa egress serve` does (29.4), and prices them with the
+    counts from the answer, as `fwa egress serve` does (29.3), and prices them with the
     evaluation's configuration (the prices of the model the request names, the root
     role's first);
   - an answer that does not say what it used counts at its bound (every request byte as
@@ -1713,8 +1712,8 @@ the human merge (X8).
 - **The retrospective** is mechanical. After the root agent completes a turn, when the
   number of user turns is a multiple of the configured cadence, a pure function reads
   every conversation's log for errors, stops at a bound, loop warnings and tool calls
-  repeated three or more times with the same arguments, and records the last three as
-  improvement candidates. The agent can also ask for it with a tool and record what
+  repeated three or more times with the same arguments, and records the stops at a bound, the
+  loop warnings and the repeated calls as improvement candidates. The agent can also ask for it with a tool and record what
   needs judgement itself.
 - **Nothing here merges, approves or waits.** Every step is one tool call that returns.
   Evidence not ready is reported as pending; the agent asks again later or ends its turn.
@@ -2014,10 +2013,10 @@ flowchart TB
     accTitle: The protected-path check on a pull request
     accDescr {
       The check runs from the base branch and reads only the names of the changed files.
-      A file list the host returned short fails. A pull request the agent's account opened fails if any changed path is not agent-writable; where only adding is allowed, the file must be one the pull request adds.
+      A file list whose length differs from the host's count of changed files fails. A pull request the agent's account opened fails if any changed path is not agent-writable; where only adding is allowed, the file must be one the pull request adds.
       Any other pull request that touches a protected path is labelled needs-owner and fails unless the owner opened it. The owner merges over a failed check.
     }
-    pr["Changed file names of a pull request"] --> complete{"Did the host list every changed file?"}
+    pr["Changed file names of a pull request"] --> complete{"Did the host list exactly the changed files?"}
     complete -- "no" --> fails["Check fails, labelled needs-owner"]
     complete -- "yes" --> agent{"Opened by the agent's account?"}
     agent -- "yes" --> outside{"Every path agent-writable; add-only paths added by this pull request?"}
@@ -2088,15 +2087,15 @@ improve the agent itself.
 
 - **States are discriminated unions,** one variant per legal state, each carrying exactly
   that state's data. Examples:
-  - Agent: `Idle`, `AwaitingModel`, `AwaitingTools` (with a non-empty set of pending
+  - Agent: `Idle`, `Ready`, `AwaitingModel`, `AwaitingTools` (with a non-empty set of pending
     calls), `Compacting`, `Stopped` (with a reason: `Completed`, `Blocked`,
     `UserStopped`, `Cancelled`, `LimitReached`, `LoopDetected`, `HookFailed`,
     `Failed`, `CoreFault` or `RecoveryFailed`).
-  - Tool outcome: `Succeeded`, `Failed`, `OutcomeUnknown`.
+  - Tool outcome: `Succeeded`, `Failed`, `Denied`, `OutcomeUnknown`.
   - Process end: `Exited`, `LimitExceeded` (naming the limit), `Killed`.
-- **Every identifier and refined value is a branded type:** `AgentId`, `EventId`,
-  `LayerId`, `ExecutionId`, `IdempotencyKey`, `WorkspacePath` (absolute and
-  normalised), `Sha256`, `TokenCount`, `NonEmptyArray`, created only by its parser or
+- **Every identifier and refined value is a branded type:** `ActorId`, `EffectId`
+  (also the idempotency key), `EventSeq`, `LayerId`, `ExecutionId`, `WorkspacePath` (absolute and
+  normalised), `Sha256`, `TokenCount`, created only by its parser or
   constructor.
 - **Absence is a variant,** never `null` or `undefined` standing in for a state. Modes
   are unions, never booleans.
@@ -2121,7 +2120,7 @@ Each place data enters has exactly one parser, producing one domain type:
 | Model responses | `AssistantMessage` with typed content parts |
 | Tool arguments from the model | That tool's input type |
 | Tool results | That tool's output type |
-| Messages from the workspace realm | `WorkspaceResult` |
+| Messages from the workspace realm | `RealmMessage` |
 | Client protocol | `UserMessage` and the other client messages |
 | Mail between agents | `Mail` |
 | Calls from code mode | That tool's input type |
@@ -2408,7 +2407,8 @@ event that created it.
 | `reviewed` | A reviewer examined a change produced by another conversation | `review_finding` |
 | `reported` | A bug record or pull request cites a conversation | `bug_recorded` |
 
-Not built: nothing records `reviewed` or `reported` links yet; the kinds exist in the
+Not built: nothing records `continued_as`, `forked_from`, `reviewed` or `reported` links yet;
+  the kinds exist in the
 types and the views.
 
 ### 21.3 The directory actor (D28)
@@ -2460,9 +2460,9 @@ files as a tree. Bug records and pull requests link back to the conversations th
 
   | Method | Paths |
   |---|---|
-  | `GET` | `/v3/session`, `/v3/conversations`, `/v3/graph`, `/v3/conversations/<id>/events?from=&limit=`, `/v3/conversations/<id>/follow?from=` (server-sent events), `/v3/conversations/<id>/files?path=`, `/v3/conversations/<id>/file?path=&offset=&length=` |
-  | `GET` and `POST` | `/v3/records`, `/v3/commands` |
-  | `POST` | `/v3/messages`, `/v3/stop`, `/v3/signals` |
+  | `GET` | `/v3/session`, `/v3/conversations`, `/v3/graph`, `/v3/conversations/<id>/events?from=&limit=`, `/v3/conversations/<id>/follow?from=` (server-sent events), `/v3/conversations/<id>/files?path=`, `/v3/conversations/<id>/file?path=&offset=&length=`, `/v3/conversations/<id>/agent`, `/v3/conversations/<id>/layer`, `/v3/signals/source`, `/v3/turns`, `/v3/turns/<n>/diff` |
+  | `GET` and `POST` | `/v3/records`, `/v3/commands`, `/v3/decisions` |
+  | `POST` | `/v3/messages`, `/v3/stop`, `/v3/signals`, `/v3/conversations/<id>/messages`, `/v3/conversations/<id>/cancel`, `/v3/turns/<n>/rewind`, `/v3/terminal` |
 
   Every request carries a bearer token, compared by digest in constant time. No cookies,
   no cross-origin headers. The server does not terminate TLS: off loopback it belongs
@@ -2561,7 +2561,7 @@ A fact is a subject, a predicate and an object, plus:
 - A predicate has a name, a description, the node kinds allowed as subject and object,
   and whether it is one-to-one or many.
 - The vocabulary is a file in the repository plus predicates registered at run time with
-  `facts.register`, which is an event.
+  `facts_register`, which is an event.
 - Seed vocabulary: `part_of`, `depends_on`, `imports`, `defines`, `calls`, `references`,
   `tests`, `supersedes`, `caused_by`, `blocks`, `decided_in`, `relates_to`, `labelled`,
   `indexed_by`.
@@ -2576,23 +2576,23 @@ All are ordinary effects, callable from code mode.
 
 | Tool | Does |
 |---|---|
-| `facts.assert` | Adds facts. Each returns `Added` or `AlreadyKnown` with the existing fact |
-| `facts.retract` | Retracts a fact, with a reason |
-| `facts.verify` | Marks a fact verified, citing the evidence event |
-| `facts.query` | Matches patterns with variables. Returns `Complete` or `Truncated` with a cursor |
-| `facts.neighbours` | Facts around a node, to a depth |
-| `facts.path` | A shortest connection between two nodes over chosen predicates |
-| `facts.map` | The mind-map view (22.5) |
-| `facts.search` | Text search over labels and literals |
-| `facts.vocabulary`, `facts.register` | Reads and extends the vocabulary |
-| `facts.index` | Runs a code indexer over files |
+| `facts_assert` | Adds facts. Each returns `Added` or `AlreadyKnown` with the existing fact |
+| `facts_retract` | Retracts a fact, with a reason |
+| `facts_verify` | Marks a fact verified, citing the evidence event |
+| `facts_query` | Matches patterns with variables. Returns `Complete` or `Truncated` with a cursor |
+| `facts_neighbours` | Facts around a node, to a depth |
+| `facts_path` | A shortest connection between two nodes over chosen predicates |
+| `facts_map` | The mind-map view (22.5) |
+| `facts_search` | Text search over labels and literals |
+| `facts_vocabulary`, `facts_register` | Reads and extends the vocabulary |
+| `facts_index` | Runs a code indexer over files |
 
 Queries have configured limits on patterns, depth and results. Over a limit is an error,
 except results, which page.
 
 ### 22.5 Mind-map view (F5)
 
-`facts.map` takes a root node, the predicates to follow and a depth, and returns a tree:
+`facts_map` takes a root node, the predicates to follow and a depth, and returns a tree:
 each node once, with its label and the predicate that led to it. Agents get it as an
 outline; the web UI draws the same tree as a map. It is a view, not separate data.
 
@@ -2692,7 +2692,8 @@ Beyond K1 to K9:
 ### 24.1 Position
 
 The proxy is part of the imperative shell and is not addressable from the sandbox.
-On Node, Deno and Cloudflare it runs inside the agent's deployment. In the browser's
+On Node and Deno it runs in the agent's process; on Cloudflare it is a dedicated egress Worker
+the agent reaches by service binding (24.4). In the browser's
 `relay` mode it runs on the relay server; in `local-key` mode it runs in the app
 origin. Requests reach it three ways, all as effects:
 
@@ -2772,8 +2773,7 @@ refused, whatever its host. A caller is never given a stored secret, so a reques
 holds one is sending back what a response or a file showed it, to the host the secret
 is bound to as much as to any other. Responses are scanned and redacted, and a `206`
 answer to a request that carried a secret is refused (`PartialResponse`): a reflected
-secret cut into ranges is one the redactor cannot recognise. The proxy drops a
-caller's `Range` and `If-Range` headers from a request it attaches a secret to.
+secret cut into ranges is one the redactor cannot recognise.
 The methods a rule may name are GET, HEAD, POST, PUT, PATCH and DELETE: TRACE and
 TRACK, whose answers echo the request's headers, cannot be allowed at all.
 
@@ -2843,7 +2843,7 @@ clock here that is behind the issuer's); a stored secret never is.
   session opened again learns those handed out to its agents from their logs, and its
   proxy looks for each until it expires. A relay started again, which reads no log, and
   another session in the same named sandbox do not look for a token handed out before,
-  and do not redact it, for the rest of its hour. This is the same hour as the one below.
+  and do not redact it, for the rest of its hour.
 - A token the upstream refuses with 401 is not used again once it has been held a
   minute: one refused as soon as it was minted is refused for a reason a new one
   would share, and minting one for every request would leave each live for its hour.
@@ -2871,8 +2871,9 @@ clock here that is behind the issuer's); a stored secret never is.
 | Browser, `relay` | The relay server's environment | The relay; the browser holds nothing |
 | Browser, `local-key` | The app origin's private files (`secrets.store: "AppOriginStorage"`) | The app origin; the sandbox origin cannot see it |
 
-**The relay, as built.** `fwa relay` is a command of the Node host, started with the
-configuration file the browser host is served with. It reads the secrets from its own
+**The relay, as built.** `fwa relay` is a command of the Node host, started with a
+file of the egress, secrets, browser and observability settings only (`examples/relay.json`). It
+reads the secrets from its own
 environment and runs no session.
 
 - **Who may call.** A call must come from the app origin the configuration names and
@@ -2954,10 +2955,12 @@ never needs an answer to be allowed to act (Y1, D50).
 
 ### 25.2 Sandbox parameters (L1 to L6)
 
-- Parsed once at start into an immutable `SandboxParameters` value held by the
-  imperative shell. The core receives the parts it needs for decisions as data.
-- There is no message, effect or tool that carries a change to them (L3). The closed
-  sets in 8.2 contain nothing of the kind.
+- Parsed once at start into an immutable `Config` value held by the
+  imperative shell. The core receives the parts it needs for decisions as data
+  (`AgentParameters`).
+- There is no message, effect or tool that carries a change to them (L3), with one
+  exception: `DecisionSettingsChanged`, which only the user sends and which changes decision
+  hooks within the services the configuration names (27.7).
 - A child's parameters are computed as the intersection of the parent's and the
   brief's (L4). Its requests leave as its catalogue role, so configuration is
   refused when a role that can spawn can start another role with a tool and that
@@ -3129,7 +3132,7 @@ make.
     with the outcome unknown.
 - **Exempt.** Requests made as the session's own roles, which no agent runs as and
   whose destination the configuration fixes: filing a record (X6), the repository
-  role's requests for a proposal and its evaluation (17.3), and a question to the
+  role's requests for a proposal and its evaluation (18.3), and a question to the
   decision service (DM3). Also fetching an MCP server's tool list when the session
   opens, before any agent exists. Everything else passes the hooks, model calls
   included; a deployer filters a hook by host to keep it off model calls.
@@ -3146,7 +3149,7 @@ These match Claude Code's hooks and pi's extension events.
 - **More points.** `UserPromptSubmit` (before a user message reaches the agent; it can
   deny the message or add context), `SubagentStop` (when a child ends, in its parent),
   `SessionEnd`, `AfterCompaction` and `Notification` (when the session would notify
-  the user, 30.6). The points that cannot deny (`SessionEnd`, `AfterCompaction`,
+  the user, 30.3). The points that cannot deny (`SessionEnd`, `AfterCompaction`,
   `Notification`, and `SubagentStop`, whose child has already ended) can only add
   context.
 - **Matchers.** A hook's filter may name tools by exact name or glob, roles, and hosts,
@@ -3187,8 +3190,7 @@ As built:
   core records them in the agent's state as asides and goes on, except that a user
   message waits for its hooks before it reaches the agent. A turn is not over until
   its asides have answered, so their context reaches the next model call. The state
-  holds them in a field of its own (since event schema 2); a checkpoint from version 1
-  loads with none.
+  holds them in a field of its own (since event schema 3); an older checkpoint loads with none.
 - **When each point is reached.**
 
   | Point | Runs |
@@ -3196,7 +3198,7 @@ As built:
   | `UserPromptSubmit` | Before the message is in the log, and before the `SessionStart` hooks of the turn the message opens |
   | `SubagentStop` | In the parent, once the child's report is in its log, for a task or a workflow |
   | `AfterCompaction` | Once the new epoch has started |
-  | `Notification` | Whenever the main agent stops, since 30.6's notice is sent then; there is no other notification event yet |
+  | `Notification` | Whenever the main agent stops, since 30.3's notice is sent then; there is no other notification event yet |
   | `SessionEnd` | When the main agent stops in a way that cannot be resumed |
 - **A refused message.** A message denied by a `UserPromptSubmit` hook while the agent
   is at rest stops the agent as failed, with the hook's reason, so the sender is told;
@@ -3269,8 +3271,8 @@ flowchart TB
     The model proposes tool calls. Policy decides first, and a call it denies never reaches a hook.
     Before an allowed call runs, a decision hook at BeforeToolCall may deny it with a reason the model is given.
     After the call, a decision hook at AfterToolCall may add a notice to the result.
-    When the model wants to stop, a decision hook at BeforeStop may send it back once with a reason, within the bound on stop denials.
-    When a task ends, each model-judged acceptance check is put to the decision model first; a decided answer settles it, and otherwise the judge model is asked.
+    When the model wants to stop, the acceptance checks of a task or a goal run first: each model-judged check is put to the decision model first; a decided answer settles it, and otherwise the judge model is asked.
+    Once the checks pass, or when there are none, a decision hook at BeforeStop may send the model back once with a reason, within the bound on stop denials.
     In shadow mode every answer is recorded and changes nothing. Every question and answer goes through the egress proxy as the decisions role.
   }
   model["Model proposes a tool call or a stop"] --> policy{"Policy"}
@@ -3280,13 +3282,15 @@ flowchart TB
   before -- "no, undecided or shadow" --> run["The tool runs in the sandbox"]
   run --> after{"Decision hook, AfterToolCall: add a notice?"}
   after -- "yes or no" --> model
-  model -- "stop" --> stop{"Decision hook, BeforeStop: undone?"}
-  stop -- "yes: sent back, within the bound" --> model
-  stop -- "no, undecided or shadow" --> checks["Acceptance checks of a task or a goal: executable ones first"]
+  model -- "stop" --> checks["Acceptance checks of a task or a goal: executable ones first"]
   checks --> first{"Decision model first (decideFirst)"}
   first -- "decided, in Act" --> verdict["Pass or fail, with no judge call"]
   first -- "undecided or shadow" --> judge["The judge model"]
   judge --> verdict
+  verdict -- "failed" --> failed["A goal's model is told; a task fails"]
+  verdict -- "passed, or no checks" --> stop{"Decision hook, BeforeStop: undone?"}
+  stop -- "yes: sent back, within the bound" --> model
+  stop -- "no, undecided or shadow" --> ended["The turn ends"]
 ```
 
 ### 27.2 The service and how it is reached
@@ -3881,7 +3885,8 @@ egress proxy's `fetch`, so every request leaves through the proxy (E10). A host 
 (`hosts/*`) reads the configuration, makes the store, workspace channel, egress proxy
 and providers for its platform, and gives them to the shared `assembleSession`. Section
 7.3 lists what differs per host; [HARNESS.md](HARNESS.md#the-parts) draws the parts and
-the path of a turn.
+the path of a turn; [ARCHITECTURE.md](ARCHITECTURE.md) follows the loop, the actors and
+recovery through the code.
 
 ### 29.2 The parts and their seams
 
@@ -4563,7 +4568,7 @@ bound secret never appears in a signal.
     as a `Server` span in that trace (since sandbox protocol 2; the process refuses
     any version but its own, now 3).
   - A relay call may carry a `traceparent` header, which the relay allows across
-    origins (relay protocol 3), and the relay's own spans continue it.
+    origins (since relay protocol 3; now 4), and the relay's own spans continue it.
 - **The entry points of section 29** (for `fwa rpc`, its pi dialect and `fwa acp`, see
   29.5).
   - `fwa mcp serve` writes each MCP request as a `Server` span of the `server`
@@ -4872,8 +4877,8 @@ As built, in `packages/ui/site` (`@fwa/site`):
 
 - **Build.** `pnpm run site:build`, after `pnpm run storybook:build`, writes
   `build/site`: `index.html` from `content/home.html`; each document of `DOCUMENTS`
-  (`src/pure/documents.ts`: the README, USAGE, HARNESS, CONTRIBUTING, this design,
-  STATUS, CONTAINMENT and the security review) rendered under `docs/`; Storybook
+  (`src/pure/documents.ts`: the README, USAGE, HARNESS, ARCHITECTURE, INTEROP, CONTRIBUTING,
+  this design, STATUS, CONTAINMENT and the security review) rendered under `docs/`; Storybook
   under `storybook/`; and under `assets/` the design system's `tokens.css` and
   `components.css`, the site's styles and script, and the diagrams' renderer. It
   refuses to replace a directory it did not write.

@@ -643,7 +643,7 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
 - One implementation on every host, run on each: Hooks, Decisions, ModelProvider (both adapters
   replaying recorded streams). On Deno the implementations are the Node host's.
 - **No suite of their own**: the Egress port (tested on Node; relay and `local-key` by the browser
-  tests), Transport, the PackageInstaller (in the Workspace suite), and the Workspace `git` request
+  tests), the PackageInstaller (in the Workspace suite), and the Workspace `git` request
   (needs a remote).
 
 ### Cloudflare host

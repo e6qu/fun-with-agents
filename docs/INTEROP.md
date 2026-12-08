@@ -75,8 +75,8 @@ flowchart LR
 
 ## Comparison
 
-**Works and verified** (a run here, or our own tests for our side), **Works and documented only**
-(its docs or `--help` say so; not run here), **Not possible** (with why). "Our" is this harness.
+Terms as in [How this was checked](#how-this-was-checked); "Not possible" says why. "Our" is this
+harness.
 
 | Combination | opencode | pi | Qwen Code | Codex CLI | Claude Code |
 |---|---|---|---|---|---|

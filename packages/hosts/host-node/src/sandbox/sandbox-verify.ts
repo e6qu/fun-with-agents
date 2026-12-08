@@ -45,7 +45,7 @@ const MUST_NOT: readonly (readonly [string, string])[] = [
   ['childProcess', 'it cannot start a process'],
   ['worker', 'a worker it starts cannot reach the network either'],
   ['readConfig', 'it cannot read the configuration'],
-  ['readRepository', 'it cannot read the repository beyond its own code (M7)'],
+  ['readRepository', 'it cannot read the repository beyond its own code (M2 of the security review)'],
   ['listRoot', 'it cannot list the filesystem'],
   ['writeOutside', 'it cannot write outside its directory'],
   ['environment', 'it is given no environment variable'],

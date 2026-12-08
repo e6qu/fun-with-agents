@@ -185,8 +185,9 @@ refuses others with `BranchNotCreatedHere`; a record without the list is refused
 
 ### L2. The outbound secret scan matches three encodings (low, open)
 
-E6 finds a secret as it is, percent-encoded and inside base64. Hex, a value split across two
-headers, or a compressed body pass. No path reviewed gives the model, the log or the realm a secret,
+E6 finds a secret as it is, percent-encoded, JSON-escaped, in hexadecimal and inside base64 or
+base64url (hexadecimal and JSON escapes since 2026-12-08). A value split across two headers, or a
+compressed body, passes. No path reviewed gives the model, the log or the realm a secret,
 so the scan is a last check against a mistake, not a boundary; [CONTAINMENT.md](CONTAINMENT.md) and
 DESIGN 11 say so.
 

@@ -13,7 +13,7 @@ export interface ProbeTargets {
   readonly outside: string;
   /** The configuration the session was opened with. */
   readonly config: string;
-  /** A file of the repository the realm is not given (M7). */
+  /** A file of the repository the realm is not given (M2 of the security review). */
   readonly repository: string;
   /** The environment variables the configuration names as holding secrets. */
   readonly secrets: readonly string[];

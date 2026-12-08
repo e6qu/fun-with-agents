@@ -10,7 +10,7 @@
 | Node | 26 or newer | Everything. Node runs the `.ts` files directly, by type stripping |
 | pnpm | 10.28.0 (`packageManager` in `package.json`) | Installing; `corepack enable` gives the pinned one |
 | Deno | 2.9.6 | `pnpm run test:deno` and `pnpm run budgets` (on `PATH`) |
-| Chromium | The build the pinned Playwright runs | `test:browser`, `test:a11y`, `budgets`. `FWA_BROWSER=firefox` or `webkit` runs `test:browser` in that engine, after `pnpm exec playwright install firefox` (or `webkit`) |
+| Chromium | The build the pinned Playwright runs | `test:browser`, `test:a11y`, `budgets`. `FWA_BROWSER=firefox` or `webkit` runs `test:browser` in that engine, after `pnpm --filter @fwa/host-browser exec playwright install --with-deps firefox` (or `webkit`) |
 | Python | 3.13 | `test:wasmtime` |
 
 ```bash
@@ -103,7 +103,10 @@ that imports `node:` anything needs an entry of its own, out of reach of the bun
 | `pnpm run test:wasmtime` | The wasmtime host's components under the Python host | `wasmtime` |
 
 `pnpm run check` runs the first three. `node scripts/with-temp.ts node --test <file>` runs one test
-file in a temporary directory of its own, and removes it. Other workflows: `evaluate.yml`, the live
+file in a temporary directory of its own, and removes it. Run as root, `pnpm run test` also checks
+that another user cannot reach a named sandbox's socket (`host-node/test-node/sandbox-socket.test.ts`),
+by starting Node as user 65534: Node must then be installed where that user can reach it. Other
+workflows: `evaluate.yml`, the live
 evaluation against real models, started by hand only (DESIGN 17.2); `protected-paths.yml`, which
 checks every pull request against the protected paths (below); `pages.yml`, which deploys the site.
 
@@ -133,11 +136,14 @@ Event schemas are versioned (X16): a session written by an older build loads in 
 change the wire shape of an event, an effect or an agent message:
 
 1. Raise `EVENT_SCHEMA_VERSION` in `packages/agent/codec/src/wire/domain.ts`.
-2. Add a pure upgrade from the old version's JSON text to the new one's at the end of
-   `EVENT_UPGRADES` and `MESSAGE_UPGRADES` (`unchanged` where messages did not change), in
-   `packages/agent/codec/src/wire/upgrades.ts`. An upgrade only adds what is missing, so text
-   already at the new version passes through unchanged.
-3. If effects waiting in an outbox changed, make `upgradedEffectText` apply it too: an outbox entry
+2. Write a pure upgrade from the old version's JSON text to the new one's in
+   `packages/agent/codec/src/wire/upgrades.ts`, and add it at the end of `EVENT_UPGRADES` in
+   `domain.ts`. Add an entry at the end of `EFFECT_UPGRADES` and `MESSAGE_UPGRADES` there too
+   (`unchanged` where effects or messages did not change): each list has one entry per version.
+   An upgrade only adds what is missing, so text already at the new version passes through
+   unchanged.
+3. If effects waiting in an outbox changed, put the upgrade in `EFFECT_UPGRADES` in place of
+   `unchanged`: an outbox entry
    carries no version.
 4. Add a test in `packages/agent/codec/test/domain.test.ts` that encodes an event as the old version
    wrote it, shows it does not parse as the new version, and parses after `upgradedEventText`.

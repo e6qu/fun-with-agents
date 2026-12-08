@@ -87,8 +87,8 @@ is a failed check. It exits 0 when every check passed.
   a tool's result.
 - The realm is started with no environment at all.
 - The scan of outbound requests for secret values (E6) is a last check against a mistake, such as a
-  key pasted into a prompt. It knows a value as it is, percent-encoded and in base64, and nothing
-  else, so it is not a boundary (L2).
+  key pasted into a prompt. It knows a value as it is, percent-encoded, JSON-escaped, in hexadecimal and in base64 or
+  base64url, and nothing else, so it is not a boundary (L2).
 
 `fwa policy --config <file>` prints which secret goes to which host, by its id, never its value.
 
