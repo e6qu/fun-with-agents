@@ -26,7 +26,7 @@ export interface Gate {
   readonly event: HookEvent;
   /** Answers already asked for hooks of this gate not yet reached, `current` among them perhaps (27.4). */
   readonly ahead: readonly AheadDecision[];
-  /** What `current`'s request was built from when it was asked: a restart asks it again from this (8.5). */
+  /** What `current`'s request was built from when it was asked: a restart asks it again from this (8.6). */
   readonly asked: HookAsked;
 }
 

@@ -32,6 +32,8 @@ const IDLE_STOP_MS = 600_000;
 function connectAs(uid: number, socket: string): string {
   const program = `require('node:net').connect(${JSON.stringify(socket)}).on('connect', () => { console.log('connected'); process.exit(0); }).on('error', (e) => { console.log(e.code); process.exit(0); });`;
   const result = spawnSync(process.execPath, ['-e', program], { uid, gid: uid, cwd: '/', encoding: 'utf8', env: {} });
+  // Node itself must be reachable by that user: one installed under a directory only root may enter cannot start.
+  if (result.error !== undefined) throw new Error(`user ${uid} could not start ${process.execPath}: ${result.error.message}`);
   return result.stdout.trim();
 }
 

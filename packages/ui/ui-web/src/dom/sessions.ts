@@ -29,6 +29,8 @@ export interface HomeApi {
 export interface SessionsHooks {
   /** Says something to the reader: in the status line, and to a screen reader. */
   readonly say: (text: string, problem: boolean) => void;
+  /** Aborted when what shows the list ends: a dialog the list opened closes then. */
+  readonly lifetime: AbortSignal;
 }
 
 function problemOf(cause: unknown): string {
@@ -219,7 +221,7 @@ export class SessionsView {
   private async newWorkspace(): Promise<void> {
     const name = el('input', { id: 'new-workspace-name', class: 'fwa-input', type: 'text', autocomplete: 'off', spellcheck: 'false', required: 'true', maxlength: '64', 'aria-describedby': 'new-workspace-help' });
     const body = [el('div', { class: 'fwa-field' }, el('label', { for: 'new-workspace-name', class: 'fwa-field-label' }, 'Name'), name, el('p', { id: 'new-workspace-help', class: 'fwa-field-help' }, 'One working tree that its sessions share.'))];
-    const chosen = await openDialog({ title: 'New workspace', body, field: enterCreates(name), actions: [{ label: 'Cancel', value: 'cancel' }, { label: 'Create', value: 'create', variant: 'primary' }] });
+    const chosen = await openDialog({ title: 'New workspace', body, field: enterCreates(name), until: this.hooks.lifetime, actions: [{ label: 'Cancel', value: 'cancel' }, { label: 'Create', value: 'create', variant: 'primary' }] });
     if (chosen !== 'create') return;
     const named = name.value.trim();
     await this.run({ kind: 'NewWorkspace', name: named }, `Made workspace ${named}`);

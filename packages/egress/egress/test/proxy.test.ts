@@ -39,7 +39,7 @@ function proxyWith(
   initialUsage: EgressUsageSnapshot = NO_USAGE,
 ): { proxy: EgressProxy; fake: FakeTransport } {
   const fake = fakeTransport(respond);
-  const proxy = createEgressProxy({ parameters: parameters(overrides), secrets, transport: fake.transport, mint: noMint, initialUsage });
+  const proxy = createEgressProxy({ parameters: parameters(overrides), secrets, transport: fake.transport, mint: noMint, initialUsage, handedOut: [] });
   return { proxy, fake };
 }
 
@@ -583,14 +583,14 @@ test('a transport failure is an outcome, before or during the body', async () =>
 test('a bound secret that cannot be read stops every request before the transport', async () => {
   const fake = fakeTransport(() => ({ status: 200 }));
   const missing: Secrets = { read: (id) => (id === 'model-key' ? Promise.resolve(err({ kind: 'SecretMissing', id })) : secrets.read(id)) };
-  const proxy = createEgressProxy({ parameters: parameters(), secrets: missing, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE });
+  const proxy = createEgressProxy({ parameters: parameters(), secrets: missing, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE, handedOut: [] });
   const outcome = await proxy.request(request('GET', 'https://docs.example.com/guide'), never);
   assert.deepEqual(outcome.kind === 'Denied' ? outcome.denial : outcome.kind, { kind: 'SecretUnavailable', secret: 'model-key' });
   assert.deepEqual(outcome.records[0].rule, { kind: 'Matched', id: 'docs' });
   assert.equal(fake.sent.length, 0);
 
   const empty: Secrets = { read: () => Promise.resolve({ ok: true, value: '' }) };
-  const withEmpty = createEgressProxy({ parameters: parameters(), secrets: empty, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE });
+  const withEmpty = createEgressProxy({ parameters: parameters(), secrets: empty, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE, handedOut: [] });
   const second = await withEmpty.request(request('GET', 'https://docs.example.com/guide'), never);
   assert.deepEqual(second.kind === 'Denied' ? second.denial : second.kind, { kind: 'SecretUnavailable', secret: 'github-token' });
   assert.equal(fake.sent.length, 0);
@@ -601,7 +601,7 @@ test('E4: a secret whose value holds a line break is refused by name, never trim
     const fake = fakeTransport(() => ({ status: 200 }));
     // As a CRLF `.env` file or a file-backed secret leaves it in the environment.
     const env = environmentSecrets([{ id: MODEL, variable: 'MODEL_KEY' }, { id: GITHUB, variable: 'GITHUB_TOKEN' }], { MODEL_KEY: value, GITHUB_TOKEN });
-    const proxy = createEgressProxy({ parameters: parameters(), secrets: env, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE });
+    const proxy = createEgressProxy({ parameters: parameters(), secrets: env, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE, handedOut: [] });
     const outcome = await proxy.request(request('POST', 'https://api.model.example/v1/messages', { body: '{}' }), never);
     assert.deepEqual(outcome.kind === 'Denied' ? outcome.denial : outcome.kind, { kind: 'SecretUnavailable', secret: 'model-key' }, JSON.stringify(value));
     assert.equal(fake.sent.length, 0);
@@ -644,7 +644,7 @@ test('secrets are read for each request, so a rotated value is used and scanned 
   let current = 'first-secret-value-0001';
   const fake = fakeTransport(() => ({ status: 200 }));
   const rotating: Secrets = { read: () => Promise.resolve({ ok: true, value: current }) };
-  const proxy = createEgressProxy({ parameters: parameters({ bindings: [githubBinding] }), secrets: rotating, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE });
+  const proxy = createEgressProxy({ parameters: parameters({ bindings: [githubBinding] }), secrets: rotating, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE, handedOut: [] });
   await proxy.request(request('GET', 'https://api.github.com/repos/acme/app'), never);
   current = 'second-secret-value-0002';
   await proxy.request(request('GET', 'https://api.github.com/repos/acme/app'), never);
@@ -656,16 +656,16 @@ test('secrets are read for each request, so a rotated value is used and scanned 
 test('a proxy is not created from parameters or counters it cannot work with', () => {
   const fake = fakeTransport(() => ({ status: 200 }));
   assert.throws(
-    () => createEgressProxy({ parameters: parameters({ rules: [rule('r', 'docs.example.com', ['GET'], '/a/../b')] }), secrets, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE }),
+    () => createEgressProxy({ parameters: parameters({ rules: [rule('r', 'docs.example.com', ['GET'], '/a/../b')] }), secrets, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE, handedOut: [] }),
     /egress parameters are not usable: egress rule r: the path prefix \/a\/\.\.\/b is not a normalised path/,
   );
   assert.throws(
-    () => createEgressProxy({ parameters: parameters({ rules: [rule('r', 'docs.example.com', ['GET'], '/', ['stranger'])] }), secrets, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE }),
+    () => createEgressProxy({ parameters: parameters({ rules: [rule('r', 'docs.example.com', ['GET'], '/', ['stranger'])] }), secrets, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE, handedOut: [] }),
     /role stranger has no egress budget/,
   );
   const zero = { requests: 0, bytes: 0, spend: 0 };
   assert.throws(
-    () => createEgressProxy({ parameters: parameters(), secrets, transport: fake.transport, mint: noMint, initialUsage: { session: zero, perRole: [{ role: CODER, usage: zero }, { role: CODER, usage: zero }] } }),
+    () => createEgressProxy({ parameters: parameters(), secrets, transport: fake.transport, mint: noMint, initialUsage: { session: zero, perRole: [{ role: CODER, usage: zero }, { role: CODER, usage: zero }] }, handedOut: [] }),
     /names role coder twice/,
   );
 });

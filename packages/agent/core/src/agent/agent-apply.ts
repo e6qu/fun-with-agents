@@ -34,7 +34,7 @@ export function seqOf(value: number): EventSeq {
 
 /**
  * The model a call was sent to. A call answered again after a restart is re-sent to the agent's model
- * (8.5); a checkpoint an older build wrote may not have recorded the call, and that is the model it
+ * (8.6); a checkpoint an older build wrote may not have recorded the call, and that is the model it
  * was sent to.
  */
 function calledModel(state: AgentState, effect: EffectId): ModelRef {
@@ -750,18 +750,4 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
     case 'sandbox_notice':
       return next;
   }
-}
-
-/**
- * The events the imperative shell appends when the core itself cannot: a fault
- * inside `step` (K6) or recovery failing repeatedly at one log position (K7).
- * Nothing is decided here; the two reasons are the only inputs. `next` is the
- * log's next sequence number: after K7 there may be no state to take it from.
- */
-export function haltEvents(
-  next: number,
-  at: Millis,
-  reason: { readonly kind: 'CoreFault'; readonly detail: string } | { readonly kind: 'RecoveryFailed'; readonly detail: string },
-): readonly AgentEvent[] {
-  return [{ kind: 'stopped', seq: seqOf(next), at, reason }];
 }

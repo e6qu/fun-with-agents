@@ -35,6 +35,7 @@ export * from './control/decision-report.ts';
 export * from './agent/actor.ts';
 export * from './agent/agent-apply.ts';
 export * from './agent/agent.ts';
+export * from './agent/halt.ts';
 export * from './delegation/directory.ts';
 export * from './delegation/workflow.ts';
 export * from './delegation/plan.ts';

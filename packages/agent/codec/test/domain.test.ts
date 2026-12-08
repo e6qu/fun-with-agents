@@ -474,7 +474,7 @@ function withoutAsks(text: string): string {
   return JSON.stringify(JSON.parse(text), (key, value: unknown) => (key === 'asked' ? undefined : value));
 }
 
-test('X16, 8.5: a hook asked at version 8, and the gates a checkpoint held then, load at version 9 with what the request was built from unrecorded, and are asked again as then', () => {
+test('X16, 8.6: a hook asked at version 8, and the gates a checkpoint held then, load at version 9 with what the request was built from unrecorded, and are asked again as then', () => {
   const guard: HookDefinition = { ...hookAt('guard', 'BeforeToolCall'), kind: 'Command' };
   const params = parameters({ hooks: [hookAt('screen', 'UserPromptSubmit'), guard] });
   const driver = new Driver(params);
@@ -523,4 +523,24 @@ test('X16, 8.5: a hook asked at version 8, and the gates a checkpoint held then,
   for (const event of log) revived.state = revived.actor.apply(revived.state, event);
   const again = revived.send({ kind: 'Resumed', at: driver.at(), unanswered: [command.id] });
   assert.deepEqual(again.effects, [command]);
+});
+
+test('X16, 8.5: version 11 gives a model call waiting in an outbox the tools it was decided with; an older one is read with none, and only that step changes it', () => {
+  const driver = new Driver(parameters());
+  driver.user('go');
+  const call = driver.last('CallModel');
+  assert.ok(call.body.kind === 'CallModel');
+  const current = wire.effect.encode(call);
+  const stored = JSON.parse(current);
+  delete stored.body.tools;
+  const atTen = JSON.stringify(stored);
+  assert.ok(!parseJson(wire.effect, atTen).ok, 'the version 10 text does not parse as version 11');
+  const step = wire.EFFECT_UPGRADES[9];
+  assert.ok(step !== undefined);
+  assert.deepEqual(JSON.parse(step(atTen)).body.tools, []);
+  assert.equal(step(current), current, 'tools already there are kept');
+  for (const [index, upgrade] of wire.EFFECT_UPGRADES.entries()) if (index !== 9) assert.equal(upgrade(atTen), atTen, `step from ${index + 1}`);
+  const parsed = parseJson(wire.effect, wire.upgradedEffectText(atTen, wire.OLDEST_WIRE_VERSION));
+  assert.ok(parsed.ok && parsed.value.body.kind === 'CallModel');
+  assert.deepEqual(parsed.value.body.tools, []);
 });

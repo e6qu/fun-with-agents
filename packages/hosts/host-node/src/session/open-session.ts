@@ -198,7 +198,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
     self: readSelfSources(options.host.name, options.host.commit),
     store,
     facts: factStore.value,
-    egress: (initialUsage) => createEgressProxy({ parameters: config.egress, secrets, transport, mint, initialUsage }),
+    egress: (recovered) => createEgressProxy({ parameters: config.egress, secrets, transport, mint, initialUsage: recovered.usage, handedOut: recovered.handedOut }),
     profile: RUN_TIME_PROFILE,
     quickjs: some(await compileQuickJs(readFileSync(quickjsPath))),
     pyodideLock: () => readFile(join(pyodide, 'pyodide-lock.json'), 'utf8'),

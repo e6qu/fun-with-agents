@@ -173,11 +173,11 @@ review](SECURITY-REVIEW.md), have regression tests. Open:
   ticket (an HMAC of its name keyed with the client token, 21.4); no client in the repository makes
   one yet.
 - Security findings still open: H1's remainder (accepted under D15), L2, the rest of W4 (a Local
-  candidate under `SameUser` can read the session's secrets), W7, W10 and E4.2 (a process started
-  again does not know the tokens an earlier one handed out). The fourth pass (2026-12-08) covered
-  what was built after the third; what it did not try is listed in [its
-  section](SECURITY-REVIEW.md#not-tried-2). Parts built after it have had no security pass: the
-  reports a halted workflow sends (K6, K7) and the demo's sessions in one document (32.6).
+  candidate under `SameUser` can read the session's secrets), W7, W10 and the rest of E4.2 (a relay,
+  or another session in the same named sandbox, does not know the tokens an earlier process handed
+  out). The fifth pass (2026-12-08) covered the reports a halted workflow sends (K6, K7) and the
+  demo's sessions in one document (32.6); what it did not try is listed in [its
+  section](SECURITY-REVIEW.md#not-tried-3).
 
 ## Assumptions (design section 15)
 
@@ -323,12 +323,11 @@ already describes is not repeated.
   result, a workflow's spawner a failed result (a plan's planner, a failed report per unfinished
   task, and per task it adds later), running children and nodes are cancelled, and the directory
   records `CoreFault` or `RecoveryFailed`. After K7 the reports rest on the log as far as it could
-  be read. They are sent after the halt commits, with no outbox entry: a process killed between
-  the two loses them, and the next start finds the actor halted and does not report again. The
-  directory's halt writes nothing: nothing waits on it, but links after it are not recorded.
-- **Timers are not durable** (K9): deadlines are timers in memory, and a restart reports each open
-  awaited effect in `Resumed` rather than re-arming it. `SetTimer` is in the protocol, but the core
-  never asks for one.
+  be read. The halt, its cancels and its reports commit in one transaction; an actor found halted
+  on start sends only what the report still owes. The directory's halt writes nothing: nothing
+  waits on it, but links after it are not recorded.
+- **Deadlines are wakeups in memory** (the `Timers` port): a restart does not re-arm them, it
+  reports each open awaited effect in `Resumed`, and the core decides what to do.
 - **No steer aborts a model call in flight**: `Next` and `Interrupt` reach the model in its next
   request (`Interrupt` also skips the turn's tool calls not yet run); only stop, cancel and a
   deadline abort the call.
@@ -847,44 +846,40 @@ the limits and the upload size are later work.
    evaluation), W7 (a ruleset requiring the protected-path workflow), W10 (the target and selection
    in the run's title and verdict), and a limit on the HTTP routes' connections (C1.2).
 
-## Planned: the actor contract
+## The actor contract
 
 [The research](../reports/Actor%20model%20for%20agents.md) (notes in `research_notes/Actor model
 for agents/`) asked whether agents should be built on an actor model, given that actors and
 async/await mix badly. They already are actors that never await: `step` is synchronous, a model or
 tool call leaves as an effect, and its answer is a later message in the same durable mailbox as
-steering, mail and cancellation, as Akka's `pipeToSelf` and Akka Persistence do. A runtime whose
-handlers await either locks the mailbox for the whole call (Orleans' default, Dapr, Restate) or
-interleaves messages at each `await` (Durable Objects across `fetch`, Ray, AutoGen); this one does
-neither. Its departures from a full actor model are placement (a session's actors share one
-process and one store, which is what makes mail exactly once), supervision, timers, and
-guarantees stated nowhere in one place. Adopting a framework (D7) or rewriting the loop with
-`await` is declined. Planned, in order:
+steering, mail and cancellation. A framework (D7) and a loop rewritten with `await` were declined;
+the contract was written down and tested instead.
 
-1. **A spike, three to five days:** lift the host-independent cases of `host-node/test/runner.test.ts`
-   into a conformance suite beside the store suite, with a test actor, a scripted host that can
-   delay, fail or never answer, and a crash injector that discards the runner before commit,
-   after commit and mid-pump. Check over seeded runs: mail exactly once; per-sender order within a
-   priority; `Resumed` lists exactly the committed unanswered effects; detached effects are
-   redelivered before new messages; `Later` is never taken while `accepts` refuses it; every actor
-   kind that halts reports to its spawner. Optionally, run the same with two stores and a
-   deduplicating inbox, to price one Durable Object per agent.
-2. **The contract in DESIGN**, after 8.3: one step to completion, committed before any effect;
-   per-sender order only (one store gives more, and code should not rely on it); `accepts` as the
-   only selective receive; the delivery classes; steering; every halt reports to the spawner; the
-   shell reads an actor's state only for its own effects and for a halted actor.
-3. **Close the gaps it states:** durable timers (re-arm `SetTimer` from the outbox's deadline, or
-   remove it until a feature needs it); `CallModel` to carry the loaded tools the core decided on,
-   so the request is built from the state at commit rather than at perform; halt reports that
-   survive a kill; a ceiling on mailbox depth, if `fwa.mailbox.depth` shows one is needed.
-4. **One Durable Object per agent only on evidence:** if a session with many children exceeds the
-   agent object's 64 MB heap target (3.8, not yet measured). Mail would then cross storage (at
-   least once, deduplicated, per-sender order), the shell's reads of other actors' state would
-   become messages, and the workspace, one database per session, would be reached over RPC; the
-   workspace is the hard part and is to be priced first.
-
-Done from it already: a halted workflow, which reported to no one and left its spawner waiting,
-now reports as a halted agent does; K6, 23.2 and 9.1 now match the build.
+- **The contract** is DESIGN 8.4, and `runnerConformanceCases` checks it on each host's store: a
+  test actor and a scripted host, killed before and after commits and mid-pump over seeded runs, on
+  Node, Deno, the browser (OPFS) and workerd (Durable Object storage). Seven deliberate breaks of
+  the runner (redelivery after the pump, an entry missing from `Resumed`, a halted actor that
+  redelivers nothing, `accepts` ignored, a K6 halt's effects unrecorded, settling before delivery,
+  dequeuing after the commit) each fail it.
+- **Found by it:** a K6 halt in the first pump after a start was overwritten by that start's
+  recovery mark, so the next start ran the actor again and halted it a second time.
+- **Gaps closed:**
+  - `SetTimer` and `TimerFired` are removed. Nothing used them, and a timer re-armed only in
+    memory did not survive a kill.
+  - A `CallModel` effect carries the tools the core decided on (event version 11), so the request
+    is built from the state at commit rather than at perform.
+  - A halt is durable and reports in the same transaction (K6, K7): its `stopped` event, the
+    cancels of its children (with those the state does not record yet, MA10), and its report to
+    the spawner. An actor found halted on start sends only what the report still owes.
+- **Not done:**
+  - A ceiling on mailbox depth: nothing measured so far shows a need. `fwa.mailbox.depth` is
+    what would show it.
+  - The run with two stores and a deduplicating inbox.
+  - One Durable Object per agent, which waits for evidence that a session with many children
+    exceeds the agent object's 64 MB heap target (3.8, not measured). Mail would then cross
+    storage (at least once, deduplicated, per-sender order), the shell's reads of other actors'
+    state would become messages, and the workspace, one database per session, would be reached
+    over RPC; the workspace is the hard part and is to be priced first.
 
 ## Not started
 

@@ -241,7 +241,7 @@ from the milestone that delivers the component it measures.
 | K6 | A fault in the pure core is not retried. The actor halts with an error and a bug record carrying the reproducing sequence; the rest of the session runs on. The shell reports for the halted actor: its spawner is told it failed, what it started is cancelled, and the directory records how it ended. |
 | K7 | If recovery fails at the same log position more than the configured number of times, the actor halts and is reported for, as under K6. |
 | K8 | Recovery meets a time budget. The core emits checkpoint events at a configured interval so folding starts from the latest one. |
-| K9 | Nothing is held in memory across a wait. Long tool runs, timers and pending results are states in the log. |
+| K9 | Nothing an actor waits for is held only in memory: long tool runs and pending results are states in the log. A deadline's wakeup is in memory; after a restart the actor is told which awaited effects are still open (`Resumed`) rather than having their deadlines re-armed. |
 
 ### 3.13 Egress proxy
 
@@ -511,7 +511,7 @@ never calls one.
 | `Store` | Append and range-read events; small key-value state; full-text search over history |
 | `Workspace` | File ops, exec, snapshot, fork, merge, diff, package install. Over a channel to the session's own realm, or to a named sandbox's through its socket (section 28); the session cannot tell the two apart |
 | `Transport` | Deliver mail between agents and events to clients |
-| `Timers` | Durable wakeups |
+| `Timers` | The clock events are stamped with, and the wakeups that end deadlines (in memory, K9) |
 | `Egress` | The egress proxy: the only outbound network path (section 24) |
 | `Secrets` | Read access to secret values, available to the egress proxy alone |
 | `Hooks` | Runs a hook function in a capability-free QuickJS instance |
@@ -1014,10 +1014,10 @@ deltas go to clients; only final messages are persisted.
 - **Messages** (inputs): `UserMessage`, `UserGoal`, `StopRequested`, `CancelRequested`,
   `ModelChanged`, `DecisionSettingsChanged`, `DeletionRequested`, `SandboxNotice`,
   `WorkspaceMoved`, `ModelResult`, `JudgeResult`, `ToolResult`, `HookVerdict`,
-  `EgressHookVerdict`, `EgressResult`, `WorkspaceResult`, `Mail`, `TimerFired`,
-  `EffectFailed`, `Resumed`. Each carries its own timestamp and ids.
+  `EgressHookVerdict`, `EgressResult`, `WorkspaceResult`, `Mail`, `EffectFailed`,
+  `Resumed`. Each carries its own timestamp and ids.
 - **Effects** (outputs): `CallModel`, `Judge`, `RunTool`, `RunHook`, `RunHookCommand`,
-  `Egress`, `WorkspaceOp`, `SendMail`, `SpawnAgent`, `RecordLink`, `SetTimer`
+  `Egress`, `WorkspaceOp`, `SendMail`, `SpawnAgent`, `RecordLink`
   (`core/src/agent/protocol.ts`). Each carries an idempotency key
   and a deadline (K4), and says whether an answer is awaited.
   - An awaited effect is answered by a message; one left unanswered is reported in
@@ -1034,7 +1034,8 @@ deltas go to clients; only final messages are persisted.
 
 1. Take the next message from the durable mailbox by priority (interrupt, next,
    later). A message is in the mailbox only once committed (K3).
-2. Load state by folding the log.
+2. The state is the fold of the log: rebuilt on start, from the latest checkpoint, and
+   then advanced by folding each step's events.
 3. Call `step`.
 4. Commit the returned events and effects in one transaction (D17). The in-memory state
    moves forward only after the commit, so it is never ahead of the log.
@@ -1043,7 +1044,51 @@ deltas go to clients; only final messages are persisted.
 The imperative shell never chooses a tool, interprets a result, or retries by a
 different route.
 
-### 8.4 What the core decides across a turn
+### 8.4 The actor contract
+
+Agents, workflows and the directory are actors (`core/src/agent/actor.ts`), each driven
+by one `ActorRunner` (`runtime/src/session/runner.ts`). What a host's runtime promises
+them, and what the core may rely on, is this, and nothing more:
+
+- **One step at a time, committed first.** `step` handles one message to completion. Its
+  events, its effects (the outbox) and the removal of the message from the mailbox are
+  one transaction; no effect is performed before that commit. A crash before it loses
+  the step and keeps the message; a crash after it keeps both.
+- **Mail exactly once.** A message is in a mailbox only once committed, and is taken
+  once: a crash cannot lose it or hand it over twice.
+- **Order per sender only.** Within one priority, messages from one sender arrive in
+  the order sent. Nothing is promised across senders.
+- **One selective receive.** `accepts(state, priority)` is the only way an actor
+  declines a message: while it refuses `Later`, `Later` messages wait and the others go
+  past them. No other filtering of the mailbox exists.
+- **Awaited and detached effects.** An awaited effect is answered by exactly one message.
+  On every start, `Resumed`, listing exactly the awaited effects committed and not yet
+  answered, is put in the mailbox at interrupt priority in the transaction that marks
+  them reported, so a crash after it neither loses the list nor repeats it. A detached
+  effect is done once
+  delivered: mail and directory records are delivered and marked done in one
+  transaction, and any other detached effect a crash left undelivered is performed
+  again, under its id and in commit order, before the actor takes a new message.
+- **Steering does not abort.** `Interrupt` and `Next` messages are taken while a turn
+  runs, but none of them aborts a call in flight: an interrupt only keeps the tool calls
+  not yet started from running (`/interrupt`, 30.6). A stop or cancel abandons what is
+  in flight (8.6).
+- **Every halt reports, durably.** A fault in `step` (K6) or a log that keeps failing to
+  load (K7) halts the actor for good. The halt, its `stopped` event, the cancels of its
+  running children and its report to whoever spawned it are committed in one
+  transaction, and the halt is marked in the store, so a crash after it neither loses
+  the report nor halts the actor a second time; an actor found halted on start sends
+  only what its report still owes. A spawner whose child halts is always told.
+- **The shell reads state only to perform.** The runner reads an actor's state only to
+  build the effects it performs and the report of a halted actor; it never decides from
+  it.
+
+`runnerConformanceCases` (`runtime/src/conformance/runner.ts`) checks this on each
+host's store: a test actor and a scripted host, killed before and after commits and in
+the middle of a pump, on Node, Deno, the browser (OPFS) and workerd (Durable Object
+storage).
+
+### 8.5 What the core decides across a turn
 
 ```mermaid
 flowchart TB
@@ -1066,7 +1111,7 @@ flowchart TB
   result -- "no tool calls" --> done["Completion: acceptance checks, then the stopping hooks (26.3)"]
 ```
 
-### 8.5 Recovery
+### 8.6 Recovery
 
 On start, the imperative shell folds the log and delivers a `Resumed` message listing
 the effects committed but never answered. The core decides each:
@@ -1104,6 +1149,12 @@ answered, each with the model it was sent to, so that an answer that comes late,
 model change, is priced at that model's rates (R1). An older checkpoint holds the call
 its phase awaits, at the agent's model then; a restart re-sends what was awaited, so no
 other could still be answered. Effects and messages did not change.
+
+Event version 11 gave a `CallModel` effect the tools loaded when the call was decided,
+so the request offers what the core decided rather than whatever the state holds when
+the shell performs it. An older model call waiting in an outbox is read with no tools:
+it is awaited, so a restart reports it in `Resumed` and the core issues it again with
+its loaded tools; the call as read is never performed. Events and messages did not change.
 
 When an awaited effect's deadline passes, or its agent stops, the imperative shell
 abandons the work: an open model request is aborted and not retried. An answer that
@@ -2630,7 +2681,7 @@ suite (17.1), the configuration as it is and the fact tools removed from every r
 Beyond K1 to K9:
 
 - A stopped session is started the same way a crashed one is (K1, K2).
-- The durable inbox (K3) holds mail, client messages, timer firings and effect results.
+- The durable inbox (K3) holds mail, client messages and effect results.
 - Deadlines (K4) are set per effect kind; a late answer to an effect already failed by
   its deadline is an error event, not a silent success.
 - A checkpoint (K8) is an event holding the folded state: part of the log, not a cache
@@ -2788,10 +2839,11 @@ clock here that is behind the issuer's); a stored secret never is.
 
 **What remains.** These are what the design does not prevent, and the reasons.
 
-- The tokens minted are known to the proxy that minted them, for as long as it runs.
-  Another process (a session opened again, a relay started again, another session in
-  the same named sandbox) does not look for a token handed out before it, and does not
-  redact it, for the rest of its hour. This is the same hour as the one below.
+- The tokens minted are known to the proxy that minted them, for as long as it runs. A
+  session opened again learns those handed out to its agents from their logs, and its
+  proxy looks for each until it expires. A relay started again, which reads no log, and
+  another session in the same named sandbox do not look for a token handed out before,
+  and do not redact it, for the rest of its hour. This is the same hour as the one below.
 - A token the upstream refuses with 401 is not used again once it has been held a
   minute: one refused as soon as it was minted is refused for a reason a new one
   would share, and minting one for every request would leave each live for its hour.
@@ -3070,7 +3122,7 @@ make.
     is not the effect's answer, as a program's tool call is, and the core turns it into
     the event. A kill never leaves a request sent without its decision in the log.
   - An effect run again after a restart (a model call or a judge, asked again under its
-    key, 8.5) takes the recorded verdict for its n-th request when that request's event
+    key, 8.6) takes the recorded verdict for its n-th request when that request's event
     is the same, and asks the hook only when not: no decision is asked twice or
     skipped.
   - A tool call is not run again after a kill (23.2); its verdicts stay in the log

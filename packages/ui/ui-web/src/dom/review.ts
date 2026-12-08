@@ -45,7 +45,7 @@ function stat(added: number, removed: number): HTMLElement {
 /** Rewinds main to the start of a turn, once the reader says so. */
 export async function confirmRewind(context: ViewContext, turn: number, last: number | undefined): Promise<boolean> {
   const body = last === undefined || last <= turn ? `Undoes turn ${turn}.` : `Undoes turns ${turn}–${last}.`;
-  const chosen = await openDialog({ title: `Rewind to turn ${turn}?`, body: [el('p', {}, body)], actions: [{ label: 'Cancel', value: 'cancel' }, { label: 'Rewind', value: 'rewind', variant: 'danger' }] });
+  const chosen = await openDialog({ title: `Rewind to turn ${turn}?`, body: [el('p', {}, body)], until: context.lifetime, actions: [{ label: 'Cancel', value: 'cancel' }, { label: 'Rewind', value: 'rewind', variant: 'danger' }] });
   if (chosen !== 'rewind') return false;
   try {
     await context.api.rewind(turn);

@@ -46,6 +46,8 @@ function proxyFor(config: Config, access: LiveAccess): EgressProxy {
     transport,
     mint: createCredentialMint({ transport, now: Date.now }),
     initialUsage: { session: ZERO_USAGE, perRole: [] },
+    // A live run starts from nothing: no token was handed out before it.
+    handedOut: [],
   });
 }
 

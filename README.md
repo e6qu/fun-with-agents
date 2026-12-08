@@ -29,6 +29,10 @@ or a scripted demo agent with no key.
   in shadow mode, and can only take something away. See [DESIGN
   27](docs/DESIGN.md#27-decision-models-dm1-to-dm9) and [where it sits in the
   loop](docs/HARNESS.md#decision-models-in-the-loop).
+- **Crash-only actors.** Agents, subagents and workflows are actors with durable mailboxes. Each
+  step's events and effects commit before anything is performed, mail is delivered exactly once,
+  and starting is recovering: a killed process picks up where its log ends. See [how the code
+  works](docs/ARCHITECTURE.md).
 - **Workflows.** A lead agent runs a directed acyclic graph of subagent tasks, each with a role, a
   brief and acceptance checks, with data passed along the edges and every step logged. See [DESIGN
   20](docs/DESIGN.md#20-workflows).
@@ -95,6 +99,7 @@ other hosts, `mcp serve`, `egress serve`, `rpc`, `acp`, and the logs, traces and
 |---|---|
 | [docs/USAGE.md](docs/USAGE.md) | Running it, working on a project, reading what it did |
 | [docs/HARNESS.md](docs/HARNESS.md) | How the harness is assembled, and how its parts mix and match with other harnesses, pi among them |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the code works: the actors, the loop, subagents and mail, and recovery from a crash |
 | [docs/INTEROP.md](docs/INTEROP.md) | Mixing and matching with opencode, pi, Qwen Code, Codex CLI and Claude Code: worked examples, what was verified, the gaps |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Set-up, house rules, layout, checks and CI |
 | [docs/DESIGN.md](docs/DESIGN.md) | The requirements, the decisions and the design |

@@ -14,6 +14,7 @@ import type { NonEmptyArray, Option, Result } from '../base/result.ts';
 import type { FsReply } from '../domain/workspace.ts';
 import { briefHash } from '../agent/render.ts';
 import type { PlanTaskReport } from './plan.ts';
+import type { UnrecordedChild } from '../agent/halt.ts';
 
 export type NodeId = Brand<string, 'NodeId'>;
 
@@ -345,7 +346,7 @@ export type WorkflowEventBody =
       readonly spend: number;
     }
   | { readonly kind: 'workflow_finished'; readonly succeeded: boolean }
-  /** The shell halted it (K6, K7): it takes no more messages, and the shell reports for it (`haltedWorkflowReports`). */
+  /** The shell halted it (K6, K7): it takes no more messages, and its reports were committed with it (`workflowHalt`). */
   | { readonly kind: 'workflow_halted'; readonly reason: WorkflowHaltReason }
   /** A plan's workflow grew to `workflow` (20.8): its new nodes wait on theirs, and a finished workflow runs again. */
   | { readonly kind: 'workflow_grown'; readonly workflow: Workflow };
@@ -452,7 +453,7 @@ export function applyWorkflowEvent(state: WorkflowState, event: WorkflowEvent): 
     case 'workflow_halted':
       return { ...next, status: 'Halted' };
     case 'workflow_grown':
-      return { ...next, status: state.status === 'NotStarted' ? 'NotStarted' : 'Running', grown: some(event.workflow), nodes: grownNodes(state, event.workflow) };
+      return { ...next, status: state.status === 'NotStarted' || state.status === 'Halted' ? state.status : 'Running', grown: some(event.workflow), nodes: grownNodes(state, event.workflow) };
   }
 }
 
@@ -491,59 +492,80 @@ function resultNode(node: NodeProgress, unended: string): WorkflowResultNode {
   }
 }
 
-/** The events the shell appends when it halts a workflow (K6, K7). */
-export function workflowHaltEvents(next: number, at: Millis, reason: WorkflowHaltReason): readonly WorkflowEvent[] {
-  return [{ kind: 'workflow_halted', seq: seqOf(next), at, reason }];
-}
-
-/** What the shell does for a workflow it halted, which cannot act for itself. */
-export interface HaltedWorkflowReports {
-  /** The agents of its running nodes, to be cancelled: nobody would take their reports. */
-  readonly cancel: readonly ActorId[];
-  /** Mail to its spawner, so that nothing waits on the workflow forever. */
-  readonly mail: readonly MailBody[];
+/** The agents a node's runs were given, one per attempt: `<self>.<node>`, then `<self>.<node>-r<n>`. */
+export function nodeAgents(self: ActorId, node: NodeProgress): readonly ActorId[] {
+  return Array.from({ length: node.attempts }, (_, index) => {
+    const text = index === 0 ? `${self}.${node.id}` : `${self}.${node.id}-r${index}`;
+    if (!ActorId.is(text)) throw new Error(`cannot form an actor id from "${text}"`);
+    return text;
+  });
 }
 
 /**
- * A halted workflow's reports (MA10, 20.8). Every node that had not ended is
- * reported failed: a plan's workflow reports each such task to the planner, any
- * other workflow sends its one result, unless it had already sent it. A running
- * node counts its whole share as used, as one cancelled does.
+ * What the shell commits when it halts a workflow (K6, K7), which cannot act
+ * for itself any more (MA10, 20.8). The directory records the end; the agents
+ * of its running nodes are cancelled, since nobody would take their reports;
+ * and its spawner is told what became of every node that had not ended: a
+ * plan's workflow reports each such task to the planner, any other workflow
+ * sends its one result, unless it had already sent it. A running node counts
+ * its whole share as used, as one cancelled does; so does a run the state does
+ * not record (`UnrecordedChild`), which is cancelled too. The reports are detached
+ * effects committed with the halt, so they reach their recipients however the
+ * process ends after it. `next` is the log's next sequence number.
  */
-export function haltedWorkflowReports(parameters: WorkflowParameters, state: WorkflowState, reason: WorkflowHaltReason): HaltedWorkflowReports {
+export function workflowHalt(parameters: WorkflowParameters, state: WorkflowState, next: number, at: Millis, reason: WorkflowHaltReason, unrecorded: readonly UnrecordedChild[]): Decision<WorkflowEvent, Effect> {
+  const seq = seqOf(next);
+  const detached = (tag: string, body: Effect['body']): Effect => {
+    const id = `${parameters.self}#${seq}:${tag}`;
+    if (!EffectId.is(id)) throw new Error(`cannot form an effect id from "${id}"`);
+    return { id, mode: 'Detached', deadlineMs: parameters.deadlines.delivery, body };
+  };
   const workflow = currentWorkflow(parameters.workflow, state);
   const why = `the workflow was halted: ${reason.detail}`;
+  // A node's run the state does not record (after K7) belongs to it by its agent's name: `<self>.<node>`, `<self>.<node>-r<n>`.
+  const unrecordedOf = (node: NodeProgress): readonly UnrecordedChild[] =>
+    unrecorded.filter((child) => child.id === `${parameters.self}.${node.id}` || child.id.startsWith(`${parameters.self}.${node.id}-r`));
   const used = (node: NodeProgress): { readonly tokens: number; readonly spend: number } => {
-    if (node.state.kind !== 'Running') return { tokens: 0, spend: 0 };
+    const extra = unrecordedOf(node).reduce((sum, child) => ({ tokens: sum.tokens + child.tokens, spend: sum.spend + child.spend }), { tokens: 0, spend: 0 });
+    if (node.state.kind !== 'Running') return extra;
     const spec = workflow.nodes.find((candidate) => candidate.id === node.id);
     if (spec === undefined) throw new Error(`workflow has no node "${node.id}"`);
-    return spec.brief.budget;
+    return { tokens: spec.brief.budget.tokens + extra.tokens, spend: spec.brief.budget.spend + extra.spend };
   };
   const unended = state.nodes.filter((node) => !isFinal(node.state));
-  const cancel = unended.flatMap((node) => (node.state.kind === 'Running' ? [node.state.agent] : []));
+  const effects: Effect[] = [detached('state', { kind: 'RecordLink', record: { kind: 'State', id: parameters.self, state: reason.kind, at } })];
+  [...unended.flatMap((node) => (node.state.kind === 'Running' ? [node.state.agent] : [])), ...unrecorded.map((child) => child.id)].forEach((agent, index) =>
+    effects.push(detached(`cancel${index}`, { kind: 'SendMail', to: agent, body: { kind: 'Cancel' } })),
+  );
+  const report = (index: number, body: MailBody): void => {
+    effects.push(detached(`report${index}`, { kind: 'SendMail', to: parameters.spawner, body }));
+  };
   if (parameters.workflow.plan) {
-    const mail = unended.map((node): MailBody => {
+    unended.forEach((node, index) => {
       const share = used(node);
-      return {
+      report(index, {
         kind: 'PlanTask',
         workflow: parameters.self,
         report: { task: node.id, end: 'Failed', detail: why, output: none, provenance: { kind: 'Unverified' }, layer: none, tokens: node.tokens + share.tokens, spend: node.spend + share.spend },
-      };
+      });
     });
-    return { cancel, mail };
+  } else if (state.status !== 'Finished') {
+    // A finished workflow's one result went out when it finished.
+    // Every node's runs the state does not record count, ended or not.
+    const shares = state.nodes.map(used);
+    report(0, {
+      kind: 'WorkflowResult',
+      result: {
+        workflow: parameters.self,
+        succeeded: false,
+        results: resultsOf(workflow, state),
+        nodes: state.nodes.map((node) => resultNode(node, why)),
+        tokens: state.tokens + shares.reduce((sum, share) => sum + share.tokens, 0),
+        spend: state.spend + shares.reduce((sum, share) => sum + share.spend, 0),
+      },
+    });
   }
-  // Its one result went out when it finished.
-  if (state.status === 'Finished') return { cancel, mail: [] };
-  const shares = unended.map(used);
-  const result: WorkflowResult = {
-    workflow: parameters.self,
-    succeeded: false,
-    results: resultsOf(workflow, state),
-    nodes: state.nodes.map((node) => resultNode(node, why)),
-    tokens: state.tokens + shares.reduce((sum, share) => sum + share.tokens, 0),
-    spend: state.spend + shares.reduce((sum, share) => sum + share.spend, 0),
-  };
-  return { cancel, mail: [{ kind: 'WorkflowResult', result }] };
+  return { events: [{ kind: 'workflow_halted', seq, at, reason }], effects };
 }
 
 /**
@@ -676,6 +698,9 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
   }
 
   function step(state: WorkflowState, message: WorkflowMessage): Decision<WorkflowEvent, Effect> {
+    // A halted workflow decides nothing more: its reports went out with the halt, and nothing it would
+    // start now would be counted or could be cancelled (MA10). The runner gives it no message either.
+    if (state.status === 'Halted') return { events: [], effects: [] };
     const tx: Tx = { state, at: message.at, events: [], effects: [] };
     const workflow = currentWorkflow(parameters.workflow, state);
     switch (message.kind) {

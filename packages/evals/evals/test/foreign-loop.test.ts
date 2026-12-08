@@ -76,7 +76,7 @@ test('I6: a loop of its own drives makeAgent through a user turn: model calls fr
   const said = store.log.flatMap((event) => (event.kind === 'assistant_message' ? event.message.parts : [])).flatMap((part) => (part.kind === 'Text' ? [part.text] : []));
   assert.deepEqual(said, ['The file says: hello from the script'], 'the read went through the workspace and back to the model');
   assert.equal(store.mailbox.length, 0, 'every message was taken');
-  assert.deepEqual(store.outbox.filter((effect) => effect.body.kind !== 'SetTimer'), [], 'every effect but a timer is settled');
+  assert.deepEqual(store.outbox, [], 'every effect is settled');
   // The log is the state: folding it again gives what the loop holds.
   const again = start({ log: [...store.log], outbox: [], mailbox: [] }, model, workspace);
   assert.deepEqual(again.state.seq, loop.state.seq);

@@ -133,7 +133,7 @@ function wired(text: string = configText): Wired {
   const config = parsed.value;
   const host = fakeRepositoryHost({ ...EXAMPLE_REPOSITORY, token: TEST_SECRETS.FWA_REPOSITORY_TOKEN, stateFile: none, applied: () => undefined });
   const actions = actionsOver(host);
-  const egress = createEgressProxy({ parameters: config.egress, secrets: environmentSecrets(config.secrets.names, TEST_SECRETS), transport: fetchTransport(actions.fetch), mint: createCredentialMint({ transport: fetchTransport(actions.fetch), now: Date.now }), initialUsage: { session: { requests: 0, bytes: 0, spend: 0 }, perRole: [] } });
+  const egress = createEgressProxy({ parameters: config.egress, secrets: environmentSecrets(config.secrets.names, TEST_SECRETS), transport: fetchTransport(actions.fetch), mint: createCredentialMint({ transport: fetchTransport(actions.fetch), now: Date.now }), initialUsage: { session: { requests: 0, bytes: 0, spend: 0 }, perRole: [] }, handedOut: [] });
   const effect = EffectId.parse('main#7');
   if (!effect.ok) throw new Error('not an effect id');
   const records: EgressRecord[] = [];

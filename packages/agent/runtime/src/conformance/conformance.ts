@@ -17,6 +17,7 @@ export { secretsConformanceCases } from './secrets.ts';
 export type { SecretsUnderTest } from './secrets.ts';
 export { sqlStoreConformanceCases } from './sql-store.ts';
 export type { SqlStoreUnderTest } from './sql-store.ts';
+export { runnerConformanceCases } from './runner.ts';
 export { storeConformanceCases } from './store.ts';
 export type { StoreUnderTest } from './store.ts';
 export { telemetryConformanceCases } from './telemetry.ts';

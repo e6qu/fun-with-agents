@@ -1,6 +1,6 @@
 // The model, as a script. Each `CallModel` effect is answered by the next turn
 // of the script, given the request the core asked for. An effect asked again
-// under the same id (after a restart, 8.5) gets the answer it got the first
+// under the same id (after a restart, 8.6) gets the answer it got the first
 // time: the id is the idempotency key, and a vendor that honours one does the same.
 
 import { TokenCount } from '@fwa/core';

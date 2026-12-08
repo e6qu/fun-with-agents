@@ -2,7 +2,7 @@
 // DESIGN 8.3 with nothing of this repository's session, ports or hosts. It
 // takes a message, steps, commits what the step returned, performs each
 // effect and posts every outcome back as a message. Its "disk" is a `Store`
-// value the caller holds: a restart is a new loop over the same store (8.5).
+// value the caller holds: a restart is a new loop over the same store (8.6).
 //
 // It performs two kinds of effect: a model call, answered by a script, and a
 // file request, answered by a workspace in memory. Every other effect is
@@ -56,7 +56,7 @@ export class ForeignLoop {
   private readonly performed = new Set<EffectId>();
 
   /**
-   * Starting is recovering (8.5): the state is the fold of the log; every
+   * Starting is recovering (8.6): the state is the fold of the log; every
    * awaited effect still in the outbox is settled and listed in `Resumed`,
    * for the core to decide what to do with; a detached one is delivered again
    * under its own id before any message is handled.
@@ -137,7 +137,7 @@ export class ForeignLoop {
       case 'CallModel': {
         // The request is rebuilt from the log, from the events the effect names (inclusive at both ends).
         const events = this.store.log.filter((event) => event.seq >= body.fromSeq && event.seq <= body.throughSeq);
-        const request = assembleRequest(this.parameters, { purpose: body.purpose, model: body.model, loadedTools: this.current.loadedTools, events, injected: [] });
+        const request = assembleRequest(this.parameters, { purpose: body.purpose, model: body.model, loadedTools: body.tools, events, injected: [] });
         const answered = this.performers.model.answer(effect.id, request);
         if (answered.kind === 'Exhausted') return failed('the script has no turn left');
         return this.settle(effect, { kind: 'ModelResult', at: this.now(), effect: effect.id, result: { kind: 'Completed', message: answered.message }, egress: [] });
@@ -151,9 +151,6 @@ export class ForeignLoop {
       case 'RecordLink':
         // There is no session directory here. A detached effect is complete once delivered, and this is its delivery.
         return this.settle(effect, undefined);
-      case 'SetTimer':
-        // Left in the outbox: nothing here waits long enough for a turn's time limit to pass.
-        return;
       case 'Judge':
       case 'RunTool':
       case 'RunHook':

@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, CONFIGURED_DECISIONS, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, budgetedMode, deniedBefore, effectiveDecideFirst, hookActs, hookSubject, probeStep, currentRequest, reportOutcome, reportRecords, sameDecisionSettings, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, haltEvents, haltedWorkflowGrowth, haltedWorkflowReports, workflowHaltEvents, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, CONFIGURED_DECISIONS, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, budgetedMode, deniedBefore, effectiveDecideFirst, hookActs, hookSubject, probeStep, currentRequest, reportOutcome, reportRecords, sameDecisionSettings, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, agentHalt, haltedWorkflowGrowth, nodeAgents, workflowHalt, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   DecisionHookSpec,
   DecisionMode,
@@ -14,6 +14,7 @@ import type {
   InjectedData,
   MailBody,
   TaskResult,
+  UnrecordedChild,
   WorkflowEvent,
   WorkflowHaltReason,
   WorkflowMessage,
@@ -237,7 +238,6 @@ function priorityOfAgentMessage(message: AgentMessage): Priority {
     case 'EgressResult':
     case 'WorkspaceResult':
     case 'Mail':
-    case 'TimerFired':
     case 'EffectFailed':
       return 'Next';
   }
@@ -431,7 +431,7 @@ export class Session {
           }
           if (event.kind === 'stopped') {
             this.observe.stopped(actor, event.reason, parameters, this.agent(actor).runner.state, this.deps.timers.now());
-            this.afterStop(actor, event.reason);
+            this.afterStop(actor);
           }
         }
       },
@@ -472,17 +472,14 @@ export class Session {
         priorityOf: (message) => (message.kind === 'CancelRequested' || message.kind === 'Resumed' ? 'Interrupt' : 'Next'),
         resumed: (at, unanswered) => ({ kind: 'Resumed', at, unanswered }),
         effectFailed: (at, effect, failure) => ({ kind: 'EffectFailed', at, effect, failure }),
-        halt: (next, at, reason) => workflowHaltEvents(next, at, reason),
+        halt: (next, at, reason, state) => workflowHalt(parameters, state, next, at, reason, this.unrecordedChildren(record.id, new Set(state.nodes.flatMap((node) => nodeAgents(record.id, node))))),
       },
       {
         store,
         timers,
         perform: (actor, effect) => this.performForWorkflow(actor, effect),
         committed: (actor, events) => {
-          for (const event of events) {
-            this.deps.notify({ kind: 'WorkflowEvent', actor, event });
-            if (event.kind === 'workflow_halted') this.afterWorkflowHalt(actor, event.reason);
-          }
+          for (const event of events) this.deps.notify({ kind: 'WorkflowEvent', actor, event });
         },
         expired: () => undefined,
         faulted: (actor, detail) => this.deps.notify({ kind: 'Fault', actor, detail }),
@@ -520,7 +517,6 @@ export class Session {
       case 'RunTool':
       case 'RunHook':
       case 'Egress':
-      case 'SetTimer':
         // D25: a workflow makes no model calls and runs no tools.
         throw new Error(`a workflow cannot ask for a ${body.kind} effect`);
     }
@@ -564,11 +560,18 @@ export class Session {
     const at = this.deps.timers.now();
     const workflow = this.workflows.get(to);
     if (workflow !== undefined && workflow.runner.isHalted) {
-      // A halted workflow takes nothing more. Its spawner was told; tasks a planner adds to its plan are reported failed.
-      if (mail.kind === 'PlanGrow' && from === workflow.parameters.spawner) {
-        for (const report of haltedWorkflowGrowth(workflow.parameters, workflow.runner.state, mail.workflow)) this.route(to, from, report, none);
+      // A halted workflow takes nothing more; its spawner was told when it halted. Tasks a planner adds to its
+      // plan are reported failed, in the transaction that settles the planner's mail: exactly once.
+      const reports = mail.kind === 'PlanGrow' && from === workflow.parameters.spawner ? haltedWorkflowGrowth(workflow.parameters, workflow.runner.state, mail.workflow) : [];
+      const planner = reports.length > 0 ? this.agent(from).runner : undefined;
+      store.transaction(() => {
+        for (const body of reports) planner?.post({ kind: 'Mail', at, from: to, body });
+        if (settles.kind === 'Some') store.settleEffect(from, settles.value);
+      });
+      if (planner !== undefined) {
+        this.observe.mailbox(from, store.mailboxDepth(from));
+        planner.wake();
       }
-      if (settles.kind === 'Some') store.settleEffect(from, settles.value);
       return;
     }
     if (workflow !== undefined) {
@@ -618,56 +621,29 @@ export class Session {
     controller.abort();
   }
 
-  /** A stopped agent's in-flight requests are abandoned. One the shell halted is also reported for, since it cannot report itself. */
-  private afterStop(actor: ActorId, reason: StopReason): void {
+  /**
+   * The children the session started for `parent` that its state does not
+   * record (`known`): after K7 the state is only what the readable part of
+   * its log rebuilt. Each with the share its spawner set aside.
+   */
+  private unrecordedChildren(parent: ActorId, known: ReadonlySet<string>): readonly UnrecordedChild[] {
+    return this.deps.store.listActors().flatMap((record): UnrecordedChild[] => {
+      if (known.has(record.id)) return [];
+      const spec = parseJson(actorSpec, record.spec);
+      if (!spec.ok) throw new Error(`actor "${record.id}": its stored spec does not parse at ${spec.error.path}`);
+      if (spec.value.kind === 'Child' && spec.value.parent === parent) return [{ id: record.id, tokens: spec.value.brief.budget.tokens, spend: spec.value.brief.budget.spend }];
+      if (spec.value.kind === 'Workflow' && spec.value.spawner === parent) return [{ id: record.id, tokens: spec.value.workflow.budget.tokens, spend: spec.value.workflow.budget.spend }];
+      return [];
+    });
+  }
+
+  /** A stopped agent's in-flight requests are abandoned: nothing will take their answers. */
+  private afterStop(actor: ActorId): void {
     for (const [effect, controller] of [...this.aborts]) {
       if (!effect.startsWith(`${actor}#`)) continue;
       this.aborts.delete(effect);
       controller.abort();
     }
-    if (reason.kind !== 'CoreFault' && reason.kind !== 'RecoveryFailed') return;
-    const halted = this.agents.get(actor);
-    if (halted === undefined) return;
-    this.recordHalted(actor, reason.kind);
-    const state = halted.runner.state;
-    // Its children would otherwise run on with nobody to report to.
-    for (const child of state.children) {
-      if (child.status.kind === 'Running' || child.status.kind === 'Cancelling') this.route(actor, child.id, { kind: 'Cancel' }, none);
-    }
-    // Its parent is told on its behalf, so nothing waits on it forever. What it had set aside for children counts as used.
-    if (halted.parameters.task.kind === 'Delegated') {
-      const c = state.counters;
-      this.route(
-        actor,
-        halted.parameters.task.parent,
-        {
-          kind: 'TaskResult',
-          result: { child: actor, outcome: { kind: 'Failed', reason: `the agent was halted: ${reason.detail}` }, layer: state.layer, base: halted.parameters.layer, tokens: c.tokens + c.reservedTokens, spend: c.spend + c.reservedSpend },
-        },
-        none,
-      );
-    }
-  }
-
-  /**
-   * A workflow the shell halted cannot report for itself: its running nodes are
-   * cancelled, and its spawner is told what became of every node that had not ended.
-   */
-  private afterWorkflowHalt(actor: ActorId, reason: WorkflowHaltReason): void {
-    const halted = this.workflows.get(actor);
-    if (halted === undefined) return;
-    this.recordHalted(actor, reason.kind);
-    const reports = haltedWorkflowReports(halted.parameters, halted.runner.state, reason);
-    // A node whose spawn was never performed has no agent to cancel.
-    for (const agent of reports.cancel) if (this.agents.has(agent)) this.route(actor, agent, { kind: 'Cancel' }, none);
-    for (const body of reports.mail) this.route(actor, halted.parameters.spawner, body, none);
-  }
-
-  /** The directory records a halted actor's end, which its core, having halted, cannot record. */
-  private recordHalted(actor: ActorId, state: 'CoreFault' | 'RecoveryFailed'): void {
-    const { store, timers } = this.deps;
-    store.transaction(() => this.directory.post({ kind: 'Record', at: timers.now(), record: { kind: 'State', id: actor, state, at: timers.now() } }));
-    this.directory.wake();
   }
 
   /** MA9: a result whose output does not parse to the shape its brief declared is a failure. */
@@ -1262,7 +1238,7 @@ export class Session {
       priorityOf: priorityOfAgentMessage,
       resumed: (at, unanswered) => ({ kind: 'Resumed', at, unanswered }),
       effectFailed: (at, effect, failure) => ({ kind: 'EffectFailed', at, effect, failure }),
-      halt: (next, at, reason) => haltEvents(next, at, reason),
+      halt: (next, at, reason, state) => agentHalt(parameters, state, next, at, reason, this.unrecordedChildren(parameters.self, new Set(state.children.map((child) => child.id)))),
     };
   }
 
@@ -1279,7 +1255,8 @@ export class Session {
       priorityOf: () => 'Next',
       resumed: (at, unanswered) => ({ kind: 'Resumed', at, unanswered }),
       effectFailed: (at, effect, failure) => ({ kind: 'EffectFailed', at, effect, failure }),
-      halt: () => [],
+      // The directory reports to nobody: its fault is recorded (K6), and nothing waits on it.
+      halt: () => ({ events: [], effects: [] }),
     };
   }
 
@@ -1328,7 +1305,7 @@ export class Session {
     switch (body.kind) {
       case 'CallModel': {
         const records: EgressRecord[] = [];
-        const result = await this.callModel(actor, effect.id, body, parameters, runner.state, records);
+        const result = await this.callModel(actor, effect.id, body, parameters, records);
         runner.answer(effect.id, { kind: 'ModelResult', at: timers.now(), effect: effect.id, result: result.ok ? { kind: 'Completed', message: result.value } : { kind: 'Failed', failure: result.error }, egress: records }, true);
         return;
       }
@@ -1540,12 +1517,6 @@ export class Session {
         this.record(actor, effect.id, body.record);
         return;
 
-      case 'SetTimer': {
-        const delay = Math.max(0, body.at - timers.now());
-        timers.after(delay, () => runner.answer(effect.id, { kind: 'TimerFired', at: timers.now(), effect: effect.id }, true));
-        return;
-      }
-
       case 'SpawnAgent':
         this.spawn(actor, body);
         return;
@@ -1560,12 +1531,11 @@ export class Session {
     effect: EffectId,
     body: Extract<Effect['body'], { kind: 'CallModel' }>,
     parameters: AgentParameters,
-    state: AgentState,
     records: EgressRecord[],
   ): Promise<Result<AssistantMessage, ModelFailure>> {
     const events = this.read(actor, body.fromSeq, body.throughSeq);
     const injected = body.purpose === 'Turn' ? this.injectedFacts() : [];
-    const request = assembleRequest(parameters, { purpose: body.purpose, model: body.model, loadedTools: state.loadedTools, events, injected });
+    const request = assembleRequest(parameters, { purpose: body.purpose, model: body.model, loadedTools: body.tools, events, injected });
     const egress = this.egressFor(actor, effect, parameters, { kind: 'NoTool' });
     return this.ask(request, parameters.role.name, effect, egress, { workingDirectory: parameters.workingDirectory, memory: parameters.memory }, records, (text) => this.deps.notify({ kind: 'Delta', actor, text }));
   }

@@ -55,7 +55,7 @@ export function proxyOver(fetchFn: typeof fetch, parameters: EgressParameters = 
     secrets: { read: (id) => Promise.resolve(id === TRACKER ? { ok: true, value: TRACKER_TOKEN } : { ok: false, error: { kind: 'SecretMissing', id } }) },
     transport: fetchTransport(fetchFn),
     mint: createCredentialMint({ transport: fetchTransport(fetchFn), now: Date.now }),
-    initialUsage: NO_USAGE,
+    initialUsage: NO_USAGE, handedOut: [],
   });
 }
 

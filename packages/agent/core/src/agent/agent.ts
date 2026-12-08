@@ -1,4 +1,4 @@
-// `step`: every decision the agent makes (8.2, 8.4). Pure and synchronous:
+// `step`: every decision the agent makes (8.2, 8.5). Pure and synchronous:
 // state and a message in, events and effects out. Time and ids arrive as data.
 
 import { ActorId, Count, EffectId, MicroUsd, TokenCount, ToolName, WorkspacePath } from '../base/brand.ts';
@@ -114,7 +114,6 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'SendMail':
       case 'SpawnAgent':
       case 'RecordLink':
-      case 'SetTimer':
         return d.delivery;
     }
   }
@@ -165,7 +164,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
    * What a hook's request is built from now: the hook's kind in the decision
    * settings now, the decision hooks that go with it, and the agent's layer.
    * It is recorded when the hook is asked, so a restart builds the same
-   * request from the record rather than from settings changed since (8.5).
+   * request from the record rather than from settings changed since (8.6).
    */
   function askedNow(state: AgentState, ref: HookRef, rest: readonly HookRef[], ahead: readonly AheadDecision[]): Exclude<HookAsked, { readonly kind: 'Unrecorded' }> {
     const hook = hooksOf(state).find((candidate) => candidate.name === ref.hook);
@@ -197,7 +196,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   /**
    * Asks for the effect that runs a hook: the same one whenever it is asked
    * for, so a hook left unanswered by a restart is asked again as it was (H7,
-   * 8.5). It is built from what the gate recorded when the hook was asked, not
+   * 8.6). It is built from what the gate recorded when the hook was asked, not
    * from the decision settings or the layer now. A command hook is a program
    * run of the agent's own (D52): its role's access and limits, the layer it
    * was asked in, and a seed that does not change with the clock. A decision
@@ -387,7 +386,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     const fromSeq = tx.state.epoch.fromSeq;
     const model = tx.state.model;
     emit(tx, { kind: 'model_call', effect: id, purpose: 'Turn', model, fromSeq, switchTo: { kind: 'NoSwitch' } });
-    push(tx, id, 'Awaited', { kind: 'CallModel', purpose: 'Turn', model, fromSeq, throughSeq: seqOf(seq) });
+    push(tx, id, 'Awaited', { kind: 'CallModel', purpose: 'Turn', model, fromSeq, throughSeq: seqOf(seq), tools: tx.state.loadedTools });
   }
 
   function issueSummaryCall(tx: Tx, switchTo: ModelSwitch): void {
@@ -396,7 +395,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     const fromSeq = tx.state.epoch.fromSeq;
     const model = tx.state.model;
     emit(tx, { kind: 'model_call', effect: id, purpose: 'Summary', model, fromSeq, switchTo });
-    push(tx, id, 'Awaited', { kind: 'CallModel', purpose: 'Summary', model, fromSeq, throughSeq: seqOf(seq) });
+    push(tx, id, 'Awaited', { kind: 'CallModel', purpose: 'Summary', model, fromSeq, throughSeq: seqOf(seq), tools: tx.state.loadedTools });
   }
 
   /** `warned` is the loop pattern this round was warned about, if any: the OnLoopDetected hooks are told it. */
@@ -498,7 +497,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     return { kind: 'SnapshotRetained', layer: state.layer, label, key, retention: parameters.retention };
   }
 
-  /** The main line is free and a turn is open: check, then ask the model again (8.4 step 3). */
+  /** The main line is free and a turn is open: check, then ask the model again (8.5 step 3). */
   function nextRound(tx: Tx, options: { readonly compaction: 'Check' | 'Skip' }): void {
     // The agent said it is blocked: the task ends, unless input it has not seen came in meanwhile (A2).
     const blocked = blockedThisRound(tx.state);
@@ -1333,7 +1332,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     return false;
   }
 
-  /** The same effect whenever it is asked for: after a restart it is issued again under its id (8.5). */
+  /** The same effect whenever it is asked for: after a restart it is issued again under its id (8.6). */
   function judgeEffect(state: AgentState, objective: string, invocation: JudgeInvocation, id: EffectId): Extract<EffectBody, { readonly kind: 'Judge' }> {
     return {
       kind: 'Judge',
@@ -1400,7 +1399,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     halt(tx, { kind: 'Completed' }, executed || role.tier === 'lead' ? { kind: 'Verified', checks: passed } : { kind: 'Unverified' });
   }
 
-  /** Starts a call: policy first, then its hooks, then the effect (8.4 step 2). */
+  /** Starts a call: policy first, then its hooks, then the effect (8.5 step 2). */
   function start(tx: Tx, slot: Slot): void {
     if (slot.stage.kind === 'Cleared') {
       run(tx, slot);
@@ -1428,7 +1427,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   /**
    * The next call that may start. Read-only calls run together; a mutating
-   * call runs alone, in order (8.4).
+   * call runs alone, in order (8.5).
    */
   function nextStartable(slots: readonly Slot[]): Slot | undefined {
     let earlierAllDone = true;
@@ -2110,12 +2109,12 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     for (const id of message.unanswered) {
       const phase = state.phase;
       if (phase.kind === 'AwaitingModel' && phase.effect === id) {
-        // Re-issued under its original idempotency key (8.5).
-        push(tx, id, 'Awaited', { kind: 'CallModel', purpose: 'Turn', model: state.model, fromSeq: phase.fromSeq, throughSeq: seqOfModelCall(id) });
+        // Re-issued under its original idempotency key (8.6).
+        push(tx, id, 'Awaited', { kind: 'CallModel', purpose: 'Turn', model: state.model, fromSeq: phase.fromSeq, throughSeq: seqOfModelCall(id), tools: state.loadedTools });
         continue;
       }
       if (phase.kind === 'Compacting' && phase.effect === id) {
-        push(tx, id, 'Awaited', { kind: 'CallModel', purpose: 'Summary', model: state.model, fromSeq: phase.fromSeq, throughSeq: seqOfModelCall(id) });
+        push(tx, id, 'Awaited', { kind: 'CallModel', purpose: 'Summary', model: state.model, fromSeq: phase.fromSeq, throughSeq: seqOfModelCall(id), tools: state.loadedTools });
         continue;
       }
       if (state.hold.kind === 'Held' && state.hold.gate.effect === id) {
@@ -2150,7 +2149,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         continue;
       }
       if (slot.invocation.kind === 'Judge') {
-        // Asked again under its original idempotency key, like a model call (8.5).
+        // Asked again under its original idempotency key, like a model call (8.6).
         const goal = acceptanceOf(state);
         // A judged check is started only for a task or a goal, and the state that holds it holds that too.
         if (goal.kind === 'None') throw new Error(`judged check ${id} is in flight with nothing to judge it against`);
@@ -2288,9 +2287,6 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'WorkspaceResult':
       case 'EffectFailed':
         onAnswer(tx, message);
-        break;
-      case 'TimerFired':
-        fail(tx, { kind: 'LateAnswer', effect: message.effect, message: message.kind });
         break;
       case 'SandboxNotice':
         // Recorded whatever the agent is doing, and never a reason to start a turn: the model reads it next time it is asked.

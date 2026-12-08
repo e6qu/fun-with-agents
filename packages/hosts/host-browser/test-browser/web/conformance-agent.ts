@@ -6,7 +6,8 @@
 //
 // The stores are the host's own (`sqlite.ts`): SQLite on this origin's private
 // files, in a pool of their own so that the session's databases are left
-// alone. The other suites make each port as `agent.ts` and `assembleSession`
+// alone; the actor runner's suite (DESIGN 8.4) runs over the event store
+// there, killed before and after its commits. The other suites make each port as `agent.ts` and `assembleSession`
 // do. The decision service's adapter is given an egress proxy over a stand-in
 // network, as on Node: what is checked here is that it runs in a browser's
 // Worker. The workspace is the session's realm, reached as the session
@@ -24,6 +25,7 @@ import {
   decisionsConformanceCases,
   hooksConformanceCases,
   modelProviderConformanceCases,
+  runnerConformanceCases,
   secretsConformanceCases,
   sqlStoreConformanceCases,
   storeConformanceCases,
@@ -121,6 +123,15 @@ register(
     }),
   ),
 );
+register(
+  'ActorRunner on OPFS',
+  onPool(
+    runnerConformanceCases(() => {
+      const database = newDatabase('runner');
+      return { store: sqlStore(storeConnection(database.open()), database.name), reopen: () => sqlStore(storeConnection(database.open()), database.name) };
+    }),
+  ),
+);
 register('browserTimers', timersConformanceCases(browserTimers));
 register('browserTelemetry', telemetryConformanceCases(() => ({ telemetry: browserTelemetry(), keeps: true })));
 register('appOriginSecrets', secretsConformanceCases(() => ({ hold: writeSecret, secrets: (names) => appOriginSecrets(names, readSecret) }), 'FWA_CONFORMANCE'));
@@ -143,7 +154,7 @@ register(
       secrets: environmentSecrets(decisionsConfig.secrets.names, decisionKeys),
       transport: fetchTransport(service),
       mint: createCredentialMint({ transport: fetchTransport(service), now: Date.now }),
-      initialUsage: { session: ZERO_USAGE, perRole: [] },
+      initialUsage: { session: ZERO_USAGE, perRole: [] }, handedOut: [],
     });
     const [configured] = decisionsConfig.decisions.services;
     return { decisions: systemOneDecisions(egress, configured), model: configured.model };

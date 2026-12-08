@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { NodeId, fold, haltedWorkflowGrowth, haltedWorkflowReports, makeWorkflow, parseWorkflow, textPayload } from '../src/index.ts';
-import type { Brief, Effect, Workflow, WorkflowEvent, WorkflowMessage, WorkflowNode, WorkflowSpec, WorkflowState } from '../src/index.ts';
+import { NodeId, fold, haltedWorkflowGrowth, makeWorkflow, workflowHalt, parseWorkflow, textPayload } from '../src/index.ts';
+import type { Brief, Effect, MailBody, Workflow, WorkflowEvent, WorkflowMessage, WorkflowNode, WorkflowSpec, WorkflowState } from '../src/index.ts';
 import { actorId, count, layer, millis, must, path, roleName, tokens, usd } from './support.ts';
 
 const node = (text: string): NodeId => must(NodeId.parse(text));
@@ -287,8 +287,15 @@ test('MA10, K6: a halted workflow cancels its running nodes and tells its spawne
     run.forkAll(run.start());
     run.report('main.w1.plan', 'ok');
     assert.deepEqual(run.forkAll(run.effects.filter((effect) => effect.body.kind === 'WorkspaceOp')).sort(), ['main.w1.build-a', 'main.w1.build-b']);
-    const reports = haltedWorkflowReports(parameters, run.state, reason);
-    assert.deepEqual([...reports.cancel].sort(), ['main.w1.build-a', 'main.w1.build-b'], `plan ${plan}`);
+    const halt = workflowHalt(parameters, run.state, 40, millis(5), reason, []);
+    assert.deepEqual(halt.events.map((event) => `${event.kind}:${event.seq}`), ['workflow_halted:40']);
+    assert.ok(halt.effects.every((effect) => effect.mode === 'Detached' && effect.id.startsWith('main.w1#40:')), 'every report is a detached effect of the halt');
+    const sent = (kind: string): MailBody[] => halt.effects.flatMap((effect) => (effect.body.kind === 'SendMail' && effect.body.body.kind === kind ? [effect.body.body] : []));
+    const to = (kind: string): string[] => halt.effects.flatMap((effect) => (effect.body.kind === 'SendMail' && effect.body.body.kind === kind ? [effect.body.to] : []));
+    assert.deepEqual(halt.effects[0]?.body, { kind: 'RecordLink', record: { kind: 'State', id: 'main.w1', state: 'CoreFault', at: 5 } }, 'the directory records the end');
+    assert.deepEqual(to('Cancel').sort(), ['main.w1.build-a', 'main.w1.build-b'], `plan ${plan}`);
+    const reports = { mail: [...sent('PlanTask'), ...sent('WorkflowResult')] };
+    assert.ok([...to('PlanTask'), ...to('WorkflowResult')].every((recipient) => recipient === 'main'), 'reports go to the spawner');
     const why = 'the workflow was halted: the core threw';
     if (plan) {
       // Each task that had not ended is reported to the planner; a running one counts its whole share.
@@ -311,7 +318,10 @@ test('MA10, 20.8: a workflow halted after it sent its result sends nothing more;
   const spec = parsedWorkflow(threeStage());
   const parameters = { self: actorId('main.w1'), spawner: actorId('main'), workflow: spec, start: layer('S0'), depth: 1, deadlines: { workspaceOp: count(1000), delivery: count(1000) } };
   const finished: WorkflowState = { ...makeWorkflow(parameters).initial, status: 'Finished' };
-  assert.deepEqual(haltedWorkflowReports(parameters, finished, { kind: 'RecoveryFailed', detail: 'again' }).mail, []);
+  assert.deepEqual(
+    workflowHalt(parameters, finished, 3, millis(5), { kind: 'RecoveryFailed', detail: 'again' }, []).effects.map((effect) => effect.body.kind),
+    ['RecordLink'],
+  );
 
   const planSpec = threeStage({ plan: true });
   const plan = parsedWorkflow(planSpec);
@@ -322,4 +332,50 @@ test('MA10, 20.8: a workflow halted after it sent its result sends nothing more;
     reports.map((body) => (body.kind === 'PlanTask' ? `${body.report.task}:${body.report.end}` : body.kind)),
     ['later:Failed'],
   );
+});
+
+test('MA10: a halted workflow decides nothing more, and growing it does not start it again', () => {
+  const planSpec = threeStage({ plan: true });
+  const plan = parsedWorkflow(planSpec);
+  const parameters = { self: actorId('main.w1'), spawner: actorId('main'), workflow: plan, start: layer('S0'), depth: 1, deadlines: { workspaceOp: count(1000), delivery: count(1000) } };
+  const actor = makeWorkflow(parameters);
+  const halt = workflowHalt(parameters, actor.initial, 0, millis(5), { kind: 'CoreFault', detail: 'the core threw' }, []);
+  const halted = fold(actor.apply, actor.initial, halt.events);
+  assert.equal(halted.status, 'Halted');
+  const grown = parsedWorkflow({ ...planSpec, nodes: [...planSpec.nodes, step('later', { inputs: [] })] as WorkflowSpec['nodes'] });
+  for (const message of [
+    { kind: 'Resumed', at: millis(6), unanswered: [] },
+    { kind: 'Grown', at: millis(6), workflow: grown },
+  ] as const satisfies readonly WorkflowMessage[]) {
+    assert.deepEqual(actor.step(halted, message), { events: [], effects: [] }, message.kind);
+  }
+  const regrown = actor.apply(halted, { kind: 'workflow_grown', seq: halted.seq, at: millis(7), workflow: grown });
+  assert.equal(regrown.status, 'Halted', 'an older log that grew it after the halt does not revive it');
+});
+
+test('MA10, K7: a run the halted workflow\'s state does not record is cancelled, and its share counts as used', () => {
+  const reason = { kind: 'RecoveryFailed', detail: 'the log could not be read' } as const;
+  for (const plan of [false, true]) {
+    const spec = parsedWorkflow(threeStage({ plan }));
+    const parameters = { self: actorId('main.w1'), spawner: actorId('main'), workflow: spec, start: layer('S0'), depth: 1, deadlines: { workspaceOp: count(1000), delivery: count(1000) } };
+    const run = new Run(threeStage({ plan }));
+    run.forkAll(run.start());
+    run.report('main.w1.plan', 'ok');
+    // The state was rebuilt from before build-a started; its agent exists all the same.
+    const unrecorded = [{ id: actorId('main.w1.check'), tokens: 700, spend: 3 }];
+    const halt = workflowHalt(parameters, run.state, 40, millis(5), reason, unrecorded);
+    const cancelled = halt.effects.flatMap((effect) => (effect.body.kind === 'SendMail' && effect.body.body.kind === 'Cancel' ? [effect.body.to] : []));
+    assert.ok(cancelled.includes(actorId('main.w1.check')), `plan ${plan}: the unrecorded run is cancelled`);
+    const reports = halt.effects.flatMap((effect) => (effect.body.kind === 'SendMail' ? [effect.body.body] : []));
+    if (plan) {
+      const check = reports.find((body) => body.kind === 'PlanTask' && body.report.task === 'check');
+      assert.ok(check?.kind === 'PlanTask');
+      assert.equal(check.report.tokens, 700, 'its share is reported as used');
+    } else {
+      const result = reports.find((body) => body.kind === 'WorkflowResult');
+      assert.ok(result?.kind === 'WorkflowResult');
+      // No node runs in the rebuilt state: what is used is what was reported, and the unrecorded run's share.
+      assert.equal(result.result.tokens, run.state.tokens + 700);
+    }
+  }
 });

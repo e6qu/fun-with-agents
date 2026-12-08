@@ -241,9 +241,8 @@ export type AgentMessage =
     }
   | { readonly kind: 'WorkspaceResult'; readonly at: Millis; readonly effect: EffectId; readonly body: WorkspaceResultBody }
   | { readonly kind: 'Mail'; readonly at: Millis; readonly from: ActorId; readonly body: MailBody }
-  | { readonly kind: 'TimerFired'; readonly at: Millis; readonly effect: EffectId }
   | { readonly kind: 'EffectFailed'; readonly at: Millis; readonly effect: EffectId; readonly failure: EffectFailure }
-  /** Delivered on every start (8.5): lists the awaited effects that were committed but never answered. */
+  /** Delivered on every start (8.6): lists the awaited effects that were committed but never answered. */
   | { readonly kind: 'Resumed'; readonly at: Millis; readonly unanswered: readonly EffectId[] };
 
 export type MessageKind = AgentMessage['kind'];
@@ -273,6 +272,8 @@ export type EffectBody =
       /** The request is assembled by `assembleRequest` from the events in this range. */
       readonly fromSeq: EventSeq;
       readonly throughSeq: EventSeq;
+      /** The tools loaded when the call was decided (8.5): the request offers these, whatever the state is when it is performed. */
+      readonly tools: readonly ToolName[];
     }
   /**
    * Puts one model-judged acceptance check to the judging role's model (MA12).
@@ -311,8 +312,7 @@ export type EffectBody =
   | { readonly kind: 'WorkspaceOp'; readonly op: WorkspaceOpBody }
   | { readonly kind: 'SendMail'; readonly to: ActorId; readonly body: MailBody }
   | { readonly kind: 'SpawnAgent'; readonly child: ActorId; readonly layer: LayerId; readonly depth: number; readonly what: SpawnSubject }
-  | { readonly kind: 'RecordLink'; readonly record: DirectoryRecord }
-  | { readonly kind: 'SetTimer'; readonly at: Millis };
+  | { readonly kind: 'RecordLink'; readonly record: DirectoryRecord };
 
 /**
  * `Awaited`: the effect is answered by a message, and an unanswered one is
@@ -352,7 +352,5 @@ export function answersTo(kind: EffectKind): readonly MessageKind[] {
     case 'SpawnAgent':
     case 'RecordLink':
       return ['EffectFailed'];
-    case 'SetTimer':
-      return ['TimerFired', 'EffectFailed'];
   }
 }

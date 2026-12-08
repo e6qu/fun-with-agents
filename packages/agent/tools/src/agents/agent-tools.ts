@@ -5,8 +5,9 @@
 
 import { jsonPayload, textPayload } from '@fwa/core';
 import type { ActorId, Option, SecretId, ToolRunOutcome } from '@fwa/core';
-import { fields, integer, optional, string, wire } from '@fwa/codec';
-import { agentTool, describe } from '../registry/definition.ts';
+import { fields, integer, optional, parseJson, string, wire } from '@fwa/codec';
+import type { HandedOutToken } from '@fwa/egress';
+import { agentTool, describe, toolName } from '../registry/definition.ts';
 import type { AgentTool } from '../registry/definition.ts';
 
 export interface HistoryHit {
@@ -125,6 +126,30 @@ interface CredentialTokenInput {
   readonly credential: SecretId;
 }
 
+/** The tool that hands out a minted credential's token (24.3). */
+export const CREDENTIAL_TOKEN_TOOL = toolName('credential_token');
+
+/** What `credential_token` answers with, as JSON: the agent reads it, and a session opened again reads it from the log (E4.2). */
+interface HandedOutAnswer {
+  readonly credential: SecretId;
+  readonly token: string;
+  /** ISO 8601. */
+  readonly expiresAt: string;
+}
+
+const handedOutAnswer = fields<HandedOutAnswer>({ credential: wire.secretId, token: string, expiresAt: string });
+
+/**
+ * The token a `credential_token` call's output hands out, or `undefined` for
+ * an output that is not one (a log written by a build whose answer differs).
+ */
+export function handedOutOf(output: string): HandedOutToken | undefined {
+  const parsed = parseJson(handedOutAnswer, output);
+  if (!parsed.ok) return undefined;
+  const expiresAt = Date.parse(parsed.value.expiresAt);
+  return Number.isNaN(expiresAt) ? undefined : { credential: parsed.value.credential, value: parsed.value.token, expiresAt };
+}
+
 /**
  * The current token of a minted credential, for an agent of a role the
  * configuration hands it out to (24.3). The proxy refuses any other: a stored
@@ -134,7 +159,7 @@ interface CredentialTokenInput {
  */
 const credentialToken = agentTool<CredentialTokenInput, ToolHost>(
   describe(
-    'credential_token',
+    CREDENTIAL_TOKEN_TOOL,
     'ReadOnly',
     'Get the current token of a credential the configuration hands out to your role, for a program that must hold it itself. It expires within the hour; ask again for a fresh one. The egress proxy already attaches it to the requests its bindings cover, so web_fetch needs none.',
   ),
@@ -143,7 +168,8 @@ const credentialToken = agentTool<CredentialTokenInput, ToolHost>(
     const outcome = await call.egress.handOut({ caller: { kind: 'Tool', effect: call.effect }, role: call.role, credential: input.credential }, call.signal);
     for (const record of outcome.records) call.recordEgress(record);
     if (outcome.kind === 'Withheld') return { kind: 'Failed', message: outcome.detail };
-    return succeeded(JSON.stringify({ credential: input.credential, token: outcome.token, expiresAt: new Date(outcome.expiresAt).toISOString() }));
+    const answer: HandedOutAnswer = { credential: input.credential, token: outcome.token, expiresAt: new Date(outcome.expiresAt).toISOString() };
+    return succeeded(JSON.stringify(answer));
   },
 );
 

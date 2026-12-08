@@ -62,6 +62,7 @@ function proxied(config: Config): Wire {
     transport: fetchTransport(network),
     mint: createCredentialMint({ transport: fetchTransport(network), now: Date.now }),
     initialUsage: { session: { requests: 0, bytes: 0, spend: 0 }, perRole: [] },
+    handedOut: [],
   });
   const effect = EffectId.parse('main#1');
   if (!effect.ok) throw new Error('not an effect id');

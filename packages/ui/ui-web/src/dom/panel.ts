@@ -488,7 +488,7 @@ export class Panel {
         input.closest('dialog')?.querySelector<HTMLButtonElement>('[data-value="rename"]')?.click();
       }
     });
-    const chosen = await openDialog({ title: 'Rename shell', body: [input], actions: [{ label: 'Cancel', value: 'cancel' }, { label: 'Rename', value: 'rename', variant: 'primary' }], field: input });
+    const chosen = await openDialog({ title: 'Rename shell', body: [input], actions: [{ label: 'Cancel', value: 'cancel' }, { label: 'Rename', value: 'rename', variant: 'primary' }], field: input, until: this.context.lifetime });
     // The tab that opened the dialog may have been drawn again while it was open: the focus goes to the shell's tab as it is now.
     if (this.shellStrip.element.contains(document.activeElement) || document.activeElement === document.body) this.shellStrip.focus(String(number));
     const name = input.value.trim();

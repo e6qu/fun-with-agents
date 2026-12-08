@@ -42,8 +42,8 @@ export async function confirmCancel(context: ViewContext, id: ActorId): Promise<
   const workflow = context.graph().conversations.some((entry) => entry.id === id && entry.conversation === 'Workflow');
   const chosen = await openDialog(
     workflow
-      ? { title: `Cancel ${id}?`, body: [el('p', {}, 'Running nodes stop; the workflow fails.')], actions: [{ label: 'Keep running', value: 'keep' }, { label: 'Cancel workflow', value: 'cancel', variant: 'danger' }] }
-      : { title: `Stop ${id}?`, body: [el('p', {}, "Can't be restarted.")], actions: [{ label: 'Keep running', value: 'keep' }, { label: 'Stop', value: 'cancel', variant: 'danger' }] },
+      ? { title: `Cancel ${id}?`, body: [el('p', {}, 'Running nodes stop; the workflow fails.')], actions: [{ label: 'Keep running', value: 'keep' }, { label: 'Cancel workflow', value: 'cancel', variant: 'danger' }], until: context.lifetime }
+      : { title: `Stop ${id}?`, body: [el('p', {}, "Can't be restarted.")], actions: [{ label: 'Keep running', value: 'keep' }, { label: 'Stop', value: 'cancel', variant: 'danger' }], until: context.lifetime },
   );
   if (chosen !== 'cancel') return;
   try {

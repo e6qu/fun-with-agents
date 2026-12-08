@@ -51,7 +51,7 @@ export type GateSite =
   | { readonly kind: 'Aside'; readonly then: AsideThen };
 
 /**
- * What a hook's request was built from when it was asked (8.5, H7). It is
+ * What a hook's request was built from when it was asked (8.6, H7). It is
  * recorded with the ask, so a hook left unanswered by a restart is asked again
  * as it was, whatever the decision settings (27.7) or the agent's layer are by
  * then.
@@ -167,7 +167,7 @@ export type AgentEventBody =
       readonly event: HookEvent;
       /** Answers asked in an earlier hook's request for hooks of this gate not yet reached (27.4). */
       readonly ahead: readonly AheadDecision[];
-      /** What the hook's request was built from, so it is asked again as it was (8.5). */
+      /** What the hook's request was built from, so it is asked again as it was (8.6). */
       readonly asked: HookAsked;
     }
   | { readonly kind: 'hook_verdict'; readonly effect: EffectId; readonly hook: HookRef; readonly answer: HookAnswer }

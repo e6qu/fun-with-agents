@@ -23,6 +23,8 @@ export interface ViewContext {
   readonly open: (conversation: ActorId, centre?: Centre) => void;
   /** Says something in the status bar; a problem is said at once too. */
   readonly say: (text: string, problem: boolean) => void;
+  /** Aborted when the page ends: what a view opened, such as a dialog, ends with it. */
+  readonly lifetime: AbortSignal;
 }
 
 /** A centre tab's content, drawn into its panel. `show` is called when the tab is chosen, `update` when the open conversation's events change. */

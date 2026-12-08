@@ -57,7 +57,7 @@ import {
 } from '../pure/index.ts';
 import type { Hop, SecretValue } from '../pure/index.ts';
 import type { MintedToken } from './exchange.ts';
-import type { CredentialMint, ExchangeWatch } from './mint.ts';
+import type { CredentialMint, ExchangeWatch, HandedOutToken } from './mint.ts';
 import type { Secrets } from './secrets.ts';
 import type { Transport, TransportResponse } from './transport.ts';
 
@@ -75,6 +75,23 @@ export interface EgressProxyOptions {
   readonly mint: CredentialMint;
   /** The counters to continue from: zero for a new session, the logged totals after a recovery. */
   readonly initialUsage: EgressUsageSnapshot;
+  /**
+   * Tokens handed out before this proxy was made, as the logs record them:
+   * the mint holds them until they expire, so that they are looked for and
+   * redacted as the ones it hands out itself (E4.2). None for a proxy that
+   * reads no log.
+   */
+  readonly handedOut: readonly HandedOutToken[];
+}
+
+/**
+ * What a session opened again had done through its egress, as its logs
+ * record it: what it used of its budgets (E9), and the tokens handed out to
+ * its agents (E4.2). A proxy made for it continues from these.
+ */
+export interface RecoveredEgress {
+  readonly usage: EgressUsageSnapshot;
+  readonly handedOut: readonly HandedOutToken[];
 }
 
 /** An agent's request for the token of a credential the configuration hands out (24.3). */
@@ -403,6 +420,7 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
   if (problems.length > 0) {
     throw new Error(`egress parameters are not usable: ${problems.map(describeParameterProblem).join('; ')}`);
   }
+  mint.remember(options.handedOut);
 
   let session = options.initialUsage.session;
   const perRole = new Map<RoleName, EgressUsage>();

@@ -261,7 +261,7 @@ export function openaiProvider(): ModelProvider {
             include: ['reasoning.encrypted_content'],
           },
           // The effect's id travels as the idempotency key, so a call re-issued after a
-          // crash carries the same one (8.5). The SDK does not send it by itself.
+          // crash carries the same one (8.6). The SDK does not send it by itself.
           { signal: context.signal, headers: { 'Idempotency-Key': context.idempotencyKey } },
         );
         stream.on('response.output_text.delta', (event) => context.onDelta(event.delta));

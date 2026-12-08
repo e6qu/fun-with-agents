@@ -11,7 +11,7 @@ import { absurd, concatBytes, err, fromBase64, ok, toBase64, utf8Encode } from '
 import type { EgressDisposition, MintedCredential, Result, SecretId } from '@fwa/core';
 import { formatHttpsUrl, headersSize } from '../pure/index.ts';
 import type { SecretValue } from '../pure/index.ts';
-import { EXCHANGE_RESPONSE_LIMIT, exchangeRequest, exchangeToken } from './exchange.ts';
+import { EXCHANGE_RESPONSE_LIMIT, MIN_MINTED_TOKEN_LENGTH, exchangeRequest, exchangeToken } from './exchange.ts';
 import type { ExchangeRequest, MintedToken } from './exchange.ts';
 import type { Transport } from './transport.ts';
 
@@ -66,8 +66,23 @@ export interface CredentialMint {
    * what comes back, as it does a stored secret's value.
    */
   readonly held: () => readonly SecretValue[];
+  /**
+   * Tokens handed out before this process started, as the logs record them
+   * (E4.2): each is held, and so looked for and redacted, until it expires,
+   * as if this mint had made it. None is used: a request gets a token of its
+   * own.
+   */
+  readonly remember: (handed: readonly HandedOutToken[]) => void;
   /** The clock tokens are timed by, in milliseconds since the epoch. */
   readonly now: () => number;
+}
+
+/** A token handed out to an agent (24.3), as the log of the call that asked for it records it. */
+export interface HandedOutToken {
+  readonly credential: SecretId;
+  readonly value: string;
+  /** Milliseconds since the epoch. */
+  readonly expiresAt: number;
 }
 
 /** Every option is required; nothing has a default (principle 3). */
@@ -187,7 +202,8 @@ export function createCredentialMint(options: CredentialMintOptions): Credential
   /** Keyed by the credential as configured, so that two configurations that share an id do not share a token. */
   const current = new Map<string, Held>();
   const minting = new Map<string, Minting>();
-  let held: Held[] = [];
+  /** Every token minted, or remembered, that may not have expired: what `held` gives. */
+  let held: { readonly id: SecretId; readonly token: MintedToken }[] = [];
   const keyOf = (credential: MintedCredential): string => JSON.stringify(credential);
 
   const mintNow = async (credential: MintedCredential, input: string, watch: ExchangeWatch, signal: AbortSignal): Promise<Minted> => {
@@ -274,6 +290,14 @@ export function createCredentialMint(options: CredentialMintOptions): Credential
       const now = options.now();
       held = held.filter((entry) => entry.token.expiresAt > now);
       return held.map((entry) => ({ id: entry.id, value: entry.token.value }));
+    },
+    remember: (handed) => {
+      const now = options.now();
+      for (const token of handed) {
+        // One shorter than a token is ever taken would be found in text that merely holds it.
+        if (token.expiresAt <= now || token.value.length < MIN_MINTED_TOKEN_LENGTH || held.some((entry) => entry.token.value === token.value)) continue;
+        held.push({ id: token.credential, token: { value: token.value, expiresAt: token.expiresAt } });
+      }
     },
     now: options.now,
   };

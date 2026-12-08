@@ -157,3 +157,54 @@ test('32.6 on the demo: the top bar starts a session the other way, in this docu
   assert.deepEqual(demo.problems, []);
   await page.close();
 });
+
+test('32.6 on the demo: Back pressed twice quickly shows the session the address names, with one agent, and nothing of the one passed over or of the one left', { timeout: 600_000 }, async () => {
+  await demo.closePages();
+  const page = await demo.open();
+  await clearIfStored(page);
+  await page.click('#gate button[type="submit"]');
+  await demoShown(page, demo.console);
+  for (const name of ['chat-1', 'chat-2']) {
+    await page.keyboard.press('Alt+Digit3');
+    await page.waitForSelector('#view-sessions #sessions-new', { timeout: 30_000 });
+    await page.click('#view-sessions #sessions-new');
+    await page.waitForURL((url) => url.search === `?session=${name}`, { timeout: 30_000 });
+    await demoShown(page, demo.console);
+  }
+  // A dialog of the page shown, still open when the page is left, ends with it.
+  await page.focus('#input');
+  await page.keyboard.press('Control+`');
+  await page.dblclick('#panel [role="tablist"][aria-label="Shells"] [role="tab"]', { timeout: 60_000 });
+  await page.waitForSelector('dialog.fwa-dialog[open]', { timeout: 30_000 });
+  await page.evaluate('window.fwaSameDocument = true');
+  // chat-2, then chat-1, then main, the second Back while the first switch is still under way.
+  await page.evaluate('history.back(); setTimeout(() => history.back(), 30)');
+  await page.waitForURL((url) => url.search === '?session=main', { timeout: 30_000 });
+  const agents = (): string[] => page.workers().map((worker) => worker.url()).filter((url) => url.includes('-agent.js'));
+  // The first session's agent is the one told nothing of where its log is.
+  const settle = async (log: (url: string) => boolean): Promise<string[]> => {
+    for (let waited = 0; !agents().some(log); waited += 250) {
+      if (waited > 180_000) throw new Error(`the session's agent did not start, at ${page.url()}: ${agents().join(', ')}`);
+      await page.waitForTimeout(250);
+    }
+    await page.waitForSelector('#app:not([hidden])', { timeout: 180_000 });
+    // Long enough for an agent started for a session passed over to have shown itself.
+    await page.waitForTimeout(5_000);
+    return agents();
+  };
+  const shown = await settle((url) => !url.includes('log='));
+  assert.equal(shown.length, 1, `one agent runs, the first session's: ${shown.join(', ')}`);
+  assert.equal(await page.locator('dialog.fwa-dialog').count(), 0, 'the dialog of the session left is closed');
+  // The keyboard still belongs to the session shown: its side bar opens.
+  await page.keyboard.press('Alt+Digit3');
+  await page.waitForSelector('#view-sessions #sessions-new', { timeout: 30_000 });
+  // Forward shows chat-1, and only its agent runs.
+  await page.evaluate('history.forward()');
+  await page.waitForURL((url) => url.search === '?session=chat-1', { timeout: 30_000 });
+  const after = await settle((url) => url.includes('log=fwa-agent-chat-1'));
+  assert.equal(after.length, 1, `one agent runs, chat-1's: ${after.join(', ')}`);
+  assert.equal(await page.evaluate('window.fwaSameDocument === true'), true, 'the page was not loaded again');
+  await clearIfStored(page);
+  assert.deepEqual(demo.problems, []);
+  await page.close();
+});
