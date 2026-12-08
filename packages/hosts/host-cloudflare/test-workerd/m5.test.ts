@@ -284,8 +284,11 @@ test('21.4 on Cloudflare: at most sixteen sockets wait for their token, the upgr
       asked.end();
     });
     assert.equal(refused, 503);
-    // None of the sixteen has sent anything: each is closed at the deadline.
-    const ends = await within(Promise.all(waiting.map((entry) => entry.closed)), 20_000);
+    // None of the sixteen has sent anything: each is closed at the deadline. The object closes them ten seconds
+    // after they were accepted, but a socket's 'close' event here fires only when local workerd ends the
+    // connection, about ten seconds after the closing handshake (measured), so it comes some twenty seconds
+    // in. The bound leaves room for a loaded machine.
+    const ends = await within(Promise.all(waiting.map((entry) => entry.closed)), 40_000);
     assert.notEqual(ends, 'open', 'the sockets that sent nothing were closed');
     for (const end of ends === 'open' ? [] : ends) assert.deepEqual(end, { code: 1008, reason: 'no Hello with the token within 10000 ms' });
     // They no longer count: another socket is let wait.
