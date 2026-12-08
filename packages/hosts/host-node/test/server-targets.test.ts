@@ -100,3 +100,49 @@ test('21.4: a client that resets the connection right after an upgrade request, 
     await server.close();
   }
 });
+
+test('21.4: a kept-alive connection left idle past the time the server advertises still answers its next request, so a client whose timer fired late does not meet a closed connection', async () => {
+  const server = await startServer({
+    host: '127.0.0.1',
+    port: 0,
+    api: () => Promise.resolve(new Response('unexpected\n', { status: 500 })),
+    channel: () => {
+      throw new Error('no channel is opened by these requests');
+    },
+    assets: new Map([['/', { contentType: 'text/plain; charset=utf-8', body: new TextEncoder().encode('page\n'), headers: [] }]]),
+    log: observer(memoryTelemetry(100), 'server', Date.now),
+  });
+  const socket = connect(server.port, '127.0.0.1');
+  try {
+    let received = '';
+    socket.on('data', (chunk: Buffer) => {
+      received += chunk.toString('latin1');
+    });
+    let closed = false;
+    socket.on('close', () => {
+      closed = true;
+    });
+    await new Promise<void>((resolve, reject) => {
+      socket.once('connect', () => resolve());
+      socket.once('error', reject);
+    });
+    const answered = async (count: number): Promise<void> => {
+      for (let waited = 0; (received.match(/page\n/g) ?? []).length < count; waited += 10) {
+        if (waited > 5000 || closed) throw new Error(`no answer ${count}: ${JSON.stringify(received)}`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    socket.write('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+    await answered(1);
+    const advertised = /Keep-Alive: timeout=(\d+)/i.exec(received);
+    assert.ok(advertised !== null, received);
+    // Idle a second past what the server advertised, as a client whose timer was late would be.
+    await new Promise((resolve) => setTimeout(resolve, (Number(advertised[1]) + 1) * 1000));
+    assert.equal(closed, false, 'the server has not closed the connection');
+    socket.write('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+    await answered(2);
+  } finally {
+    socket.destroy();
+    await server.close();
+  }
+});

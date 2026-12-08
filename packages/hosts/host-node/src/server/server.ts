@@ -151,9 +151,19 @@ export interface HttpServerOptions {
   readonly log: Observer;
 }
 
+/**
+ * How long past the idle time it advertises (`Keep-Alive: timeout=5`) the
+ * server keeps an idle connection open. A client lets a connection go a little
+ * before the advertised time (undici two seconds before); on a loaded machine
+ * its timer can fire late, and a request it sends as the server closes the
+ * connection fails with ECONNRESET. Kept open this much longer, the
+ * connection is still there when the client's late request arrives.
+ */
+export const KEEP_ALIVE_GRACE_MS = 30_000;
+
 /** An HTTP server whose every request goes to `handler`. */
 function handlerServer(options: HttpServerOptions): Server {
-  return createServer((incoming, outgoing) => {
+  return createServer({ keepAliveTimeoutBuffer: KEEP_ALIVE_GRACE_MS }, (incoming, outgoing) => {
     const abort = new AbortController();
     outgoing.once('close', () => abort.abort());
     const request = toRequest(incoming, incoming.headers.host ?? `${options.host}:${options.port}`, abort.signal);

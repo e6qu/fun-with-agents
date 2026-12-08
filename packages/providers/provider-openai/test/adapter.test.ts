@@ -137,6 +137,34 @@ test('V13: the SDK takes an injected fetch and a placeholder key; the request go
   assert.deepEqual(result.value.parts.map((part) => part.kind), ['Reasoning', 'Text', 'ToolUse']);
 });
 
+test('C1.3: what the SDK would read from the environment (organization, project, base address, log level) reaches no request', async () => {
+  const set = { OPENAI_ORG_ID: 'org-from-env', OPENAI_PROJECT_ID: 'proj-from-env', OPENAI_BASE_URL: 'https://elsewhere.example/v1', OPENAI_LOG: 'debug' };
+  const before = Object.fromEntries(Object.keys(set).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, set);
+  const seen: Seen[] = [];
+  const logged: unknown[] = [];
+  const debug = console.debug;
+  console.debug = (...args: unknown[]) => logged.push(args);
+  try {
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      seen.push({ url: req.url, headers: req.headers, body: JSON.parse(await req.text()) as { [key: string]: unknown } });
+      return replyWith(finished);
+    };
+    await openaiProvider().call(request, context(fakeFetch, [], []));
+  } finally {
+    console.debug = debug;
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+  assert.equal(seen[0]!.url, 'https://api.openai.com/v1/responses');
+  assert.equal(seen[0]!.headers.get('openai-organization'), null);
+  assert.equal(seen[0]!.headers.get('openai-project'), null);
+  assert.deepEqual(logged, [], 'the SDK logs nothing');
+});
+
 test('a provider error is reported as it is, with its status', async () => {
   let calls = 0;
   const failing: typeof fetch = async () => {
