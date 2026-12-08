@@ -125,9 +125,11 @@ runs it and that others cannot write. Each sandbox's directory is checked to be 
   cannot be made from text, but values it writes onto shared objects persist into later programs in
   the realm. The owner accepted this as part of D15.
 - **Side channels** between programs in one realm, such as timing, are out of scope.
-- **The agent's own process is not confined** on Node. The vendors' SDKs there read some variables
-  of their own from its environment, such as custom headers, which reach the model host without
-  passing through the configuration (C1.3). On Deno those variables read as unset.
+- **The agent's own process is not confined** on Node. The vendors' SDKs there could read variables
+  of their own from its environment, such as custom headers, which would reach the model host
+  without passing through the configuration. Every option they read is passed, and the custom-header
+  variables, which no option overrides, are removed before any client is made (C1.3). On Deno those
+  variables read as unset.
 - **The operator's grants.** A tool, a destination or a secret the configuration grants is used as
   granted. `git_push` will not move a branch it did not create, but a repository the egress rules
   allow and the credential may write is written.

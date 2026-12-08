@@ -169,17 +169,15 @@ capped at $3 in all and $0.50 per session.
 Faults fixed from the independent review of the core and runtime, and from [the security
 review](SECURITY-REVIEW.md), have regression tests. Open:
 
-- HTTP keep-alive can close a connection a fetch already sent on, on a loaded machine
-  (ECONNRESET); the server tests avoid it by building the web client once, and the race is not
-  tested.
 - On Cloudflare the agent's Worker names a Durable Object only for a request with the session's
   ticket (an HMAC of its name keyed with the client token, 21.4); no client in the repository makes
   one yet.
 - Security findings still open: H1's remainder (accepted under D15), L2, the rest of W4 (a Local
-  candidate under `SameUser` can read the session's secrets), W7, W10, C1.3 and C1.4. Parts built
-  after the third pass (2026-12-02) have had no security pass, among them the interfaces of 29.5,
-  `mcp serve`, `egress serve`, the user's shells, `serve --sessions` and the decision services of
-  27.2.
+  candidate under `SameUser` can read the session's secrets), W7, W10 and E4.2 (a process started
+  again does not know the tokens an earlier one handed out). The fourth pass (2026-12-08) covered
+  what was built after the third; what it did not try is listed in [its
+  section](SECURITY-REVIEW.md#not-tried-2). Parts built after it have had no security pass: the
+  reports a halted workflow sends (K6, K7) and the demo's sessions in one document (32.6).
 
 ## Assumptions (design section 15)
 
@@ -239,7 +237,8 @@ already describes is not repeated.
   is the boundary, as on Node.
 - **An ungranted environment variable reads as unset** in the agent's process
   (`host-node/src/cli/deno-environment.ts`), since the SDKs read dozens of their own. On Node they
-  see the whole environment (C1.3).
+  see the whole environment, but every option they would read is passed, and the custom-header
+  variables no option overrides are removed before any client is made (C1.3).
 - **Grants beyond the configuration's**: `serve` gets `--allow-net` for its address; every process
   using a named sandbox gets `--allow-sys=uid` for the ownership check (C1); the Deno test job may
   use loopback.

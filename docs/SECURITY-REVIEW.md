@@ -1,7 +1,7 @@
 # Security review (M7)
 
-Three passes: the first on 2026-12-01 from `d3b74c0` ("Merge decision models"), the second after
-the merge (W), and the third on 2026-12-02 (C1). The reviewer read the code, not `STATUS.md`'s
+Four passes: the first on 2026-12-01 from `d3b74c0` ("Merge decision models"), the second after
+the merge (W), the third on 2026-12-02 (C1), and the fourth on 2026-12-08 (F4, D4, E4). The reviewer read the code, not `STATUS.md`'s
 account of it, and tried each claim with real components: the realm process under its permission
 model, the real egress proxy and relay handler, and real sessions with the scripted model and real
 configurations.
@@ -34,10 +34,21 @@ configurations.
 | [W10](#w10-a-ci-verdict-is-matched-to-the-evaluation-by-its-two-commits-only-low-open) | A CI verdict is matched to the evaluation by its two commits only | low, open |
 | [C1.1](#c11-a-named-sandboxs-directory-was-not-checked-to-be-its-users-medium-fixed) | A named sandbox's directory was not checked to be its user's | medium, fixed |
 | [C1.2](#c12-the-calls-sent-before-the-token-were-limited-only-in-number-low-fixed) | The calls sent before the token were limited only in number | low, fixed |
-| [C1.3](#c13-the-vendors-sdks-read-variables-of-their-own-low-open) | The vendors' SDKs read variables of their own | low, open |
-| [C1.4](#c14-the-sandboxs-socket-buffers-a-line-without-limit-low-open) | The sandbox's socket buffers a line without limit | low, open |
+| [C1.3](#c13-the-vendors-sdks-read-variables-of-their-own-low-fixed) | The vendors' SDKs read variables of their own | low, fixed |
+| [C1.4](#c14-the-sandboxs-socket-buffers-a-line-without-limit-low-accepted) | The sandbox's socket buffers a line without limit | low, accepted |
+| [F4.1](#f41-an-export-wrote-agent-made-files-into-git-and-into-directories-git-ignores-high-fixed) | An export wrote agent-made files into `.git` and into directories git ignores | high, fixed |
+| [F4.2](#f42-session-directories-and-their-stores-were-readable-by-other-local-users-low-to-medium-fixed) | Session directories and their stores were readable by other local users | low to medium, fixed |
+| [D4.1](#d41-a-state-padded-past-the-decision-services-limit-passed-every-gate-medium-fixed) | A state padded past the decision service's limit passed every gate | medium, fixed |
+| [D4.2](#d42-repeating-a-denied-call-until-the-hooks-budget-was-spent-got-it-through-low-fixed) | Repeating a denied call until the hook's budget was spent got it through | low, fixed |
+| [D4.3](#d43-an-agent-could-read-the-probability-its-call-got-the-thresholds-and-the-budget-low-fixed) | An agent could read the probability its call got, the thresholds and the budget | low, fixed |
+| [D4.4](#d44-mail-from-a-child-reopened-a-completed-root-with-every-per-user-turn-bound-reset-low-fixed) | Mail from a child reopened a completed root with every per-user-turn bound reset | low, fixed |
+| [D4.5](#d45-plan-tasks-and-workflow-nodes-were-not-counted-against-spawnsperagent-low-fixed) | Plan tasks and workflow nodes were not counted against `spawnsPerAgent` | low, fixed |
+| [E4.1](#e41-a-second-credential-minted-from-the-repository-credentials-key-passed-x7-medium-fixed-needs-an-operators-mistake) | A second credential minted from the repository credential's key passed X7 | medium, fixed; needs an operator's mistake |
+| [E4.2](#e42-a-process-started-again-does-not-know-the-tokens-an-earlier-one-handed-out-low-open) | A process started again does not know the tokens an earlier one handed out | low, open |
+| [E4.3](#e43-a-decision-about-an-agent-holding-a-handed-out-token-was-refused-and-a-gate-passed-low-fixed) | A decision about an agent holding a handed-out token was refused, and a gate passed | low, fixed |
+| [E4.4](#e44-a-401-to-a-fresh-token-minted-a-new-token-for-every-request-low-fixed) | A 401 to a fresh token minted a new token for every request | low, fixed |
 
-Parts built after the third pass have had no security review; [STATUS](STATUS.md#review) lists
+Parts built after the fourth pass have had no security review; [STATUS](STATUS.md#review) lists
 them.
 
 ## The threat
@@ -463,19 +474,26 @@ channel with a policy violation (`runtime/src/client/client-channel.ts`). Test:
 `evals/test/server-channel.test.ts`. **Not done, for the owner:** the HTTP routes still have no
 limit on connections.
 
-#### C1.3. The vendors' SDKs read variables of their own (low, open)
+#### C1.3. The vendors' SDKs read variables of their own (low, fixed)
 
 Both SDKs read variables when a client is made: custom headers (`ANTHROPIC_CUSTOM_HEADERS`,
 `OPENAI_CUSTOM_HEADERS`), `OPENAI_ORG_ID`, `OPENAI_PROJECT_ID`, a log level and others. Keys and
 base addresses are passed explicitly. On Node a header set in the operator's shell is added to every
 model request, outside the egress bindings and unseen by `fwa policy`; on Deno the guard makes
-ungranted variables read as unset. A fix is to clear these variables before the SDK is made, or to
-pass each option explicitly in `open-session.ts`.
+ungranted variables read as unset.
 
-#### C1.4. The sandbox's socket buffers a line without limit (low, open)
+**Done (fourth pass).** The adapters pass every option the SDKs would otherwise read from a variable
+(organization, project, admin and webhook keys, log level), and the Node command line removes
+`ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS`, which no option overrides, before any client
+is made, and says so (`host-node/src/cli/vendor-environment.ts`). Tests:
+`host-node/test/vendor-environment.test.ts`, `provider-openai/test/adapter.test.ts`.
+
+#### C1.4. The sandbox's socket buffers a line without limit (low, accepted)
 
 The sandbox's process and the session read the socket a line at a time, with no limit on a line.
 Only the sandbox's user can connect, so this is that user's processes filling one of their own.
+Accepted in the fourth pass: under the threat the model cannot connect to the socket, since the
+confined realm cannot open it, and the lines on it are made by the session and the sandbox's process.
 
 ### Claims tried and not broken
 
@@ -491,5 +509,225 @@ Only the sandbox's user can connect, so this is that user's processes filling on
   repository, the filesystem's root, a file outside its directory, the environment, the secrets and
   code from text. Each was refused by the permission model on Node and Deno; with the confinement
   weakened in a test, the checks it no longer held failed.
+
+Each fix above has its regression test, and the full suites were run after them.
+
+## Fourth pass (F4, D4, E4, 2026-12-08)
+
+### What was reviewed
+
+What was built after the third pass, at `6a97c08`, in three slices with the same threat and
+method. Each finding below was reproduced with a test or a program against the real components:
+real sessions with the scripted model, the stand-in decision service behind the real egress proxy,
+the core's test driver, and git 2.43 on the host. One further threat is named where it applies:
+another user on the same machine (F4.2).
+
+| Area | Design | Code read |
+|---|---|---|
+| Servers, interfaces, terminals and the checkout (F4) | 21.4, 29.5, 30.1, 32.5, 32.6 | `host-node/src/server` (`home.ts`, `server.ts`, `ui-assets.ts`), `runtime/src/client`, `host-node/src/interop` (ACP, pi), `host-node/src/cli/cli-mcp.ts`, `runtime/src/terminal`, `host-node/src/project` (`scan.ts`, `export.ts`), `host-node/src/session`, `ui-web` (for HTML sinks) |
+| Decisions, plans, model switch, `diff` and the demo (D4) | 9.3, 20.8, 27, DM1 to DM9 | `core/src/control/decisions.ts`, `decision-settings.ts`, `runtime/src/decisions` (`exchange.ts`, `structured.ts`, `openai-decisions.ts`), `core/src/agent` (plans, mail, user turns, spawn bounds), `runtime/src/session/session.ts` (self views, model switch), the `diff` tool, `host-browser/src/web/demo` |
+| Egress after `6a97c08` (E4) | 24.3, E1 to E11 | `egress/src/pure/secrets.ts`, `parameters.ts`, `egress/src/proxy` (`proxy.ts`, `mint.ts`, `exchange.ts`), relay protocol v4, the `credential_token` tool, `host-node/src/cli/cli-egress.ts`, `cli-relay.ts`, `runtime/src/config/config.ts` |
+
+### Findings
+
+#### F4.1. An export wrote agent-made files into `.git` and into directories git ignores (high, fixed)
+
+**The attack.** With only `write_file`, the agent writes `/workspace/.git/commondir` holding `x`,
+and `/workspace/.git/x/config` with `[core] fsmonitor = "<command>"` (and a file each under
+`.git/x/objects/` and `.git/x/refs/`). An import never copies `.git`, so on the host each of these
+paths is absent, and `fwa export --to` wrote them: it checked only that it overwrote no changed file
+and wrote through no link. The user's next `git status` in the checkout ran the command, since git
+reads its configuration from the common directory. The same export wrote new files into ignored
+directories that were never imported, such as `.venv/lib/site-packages/zz.pth`, which runs on every
+Python start in that environment. Neither change showed in `git status`, and the command line said
+only how many files it wrote. A model driving `fwa mcp serve --project` from another harness could
+do the same, since that flow ends in `fwa export --to` (INTEROP). `--patch` was safe through
+`git apply`, which refuses such paths, but not through `patch`.
+
+**Done.** Both kinds of export leave out a path with a `.git` component in any spelling a file
+system takes for it (any case and composition, code points HFS+ ignores, trailing dots and spaces,
+`git~1`), and `--to` leaves out a path the directory's `.gitignore` files ignore as they are when it
+runs; the export lists what it left out and why (`host-node/src/project/scan.ts` `isGitName`,
+`importLeavesOut`). Test: `evals/test/checkout.test.ts`.
+
+#### F4.2. Session directories and their stores were readable by other local users (low to medium, fixed)
+
+**The attack.** Another user on the machine. A session's directory, its workspace and the
+directory of sessions were made with the umask, so under 022 the log (the conversation, tool results
+and the user's terminal history), and the workspace's store with every imported file, were readable
+by anyone who could reach the parent: a home directory open to others, or sessions under `/tmp`.
+The design kept signals (0700) and named sandboxes (0700) private, but not the log they come from.
+By reading the code: the directory of sessions was not checked as C1.1 checks a directory of
+sandboxes, `pins.json` was written through a predictable partial file that would follow a link
+left there, and a store's recorded workspace name was not checked as a name a page sends.
+
+**Done.** The directory of sessions, each session's directory and its workspace are made 0700,
+and an existing one open to others is closed; a directory of sessions others may write and that is
+not sticky is refused; `pins.json` is written as a new file, never through a link; and the
+workspace name a store records is checked like one a page sends
+(`host-node/src/session/private-directory.ts`, `server/home.ts`). Test:
+`evals/test/server-home.test.ts`.
+
+#### D4.1. A state padded past the decision service's limit passed every gate (medium, fixed)
+
+**The attack.** The model makes a call's state larger than `maxStateBytes`, for example
+`rm -rf …; : <49 KB of padding>`. Nothing was sent, the outcome was Undecided (StateTooLarge), and
+Undecided allowed the call, even in `Act` with `whenUnavailable: "Stop"`, which applied only to
+Unavailable. A judged end check was passed the same way by padding the final answer, and a tool
+result over the limit, which is most fetched pages, was never screened. The limit was visible in
+`self_config`.
+
+**Done.** A state over the limit is no answer, so the point's `whenUnavailable` governs it (27.3,
+DM6). Test: `evals/test/decisions.test.ts`.
+
+#### D4.2. Repeating a denied call until the hook's budget was spent got it through (low, fixed)
+
+**The attack.** Once a hook's budget of acted answers for the user turn (27.4) was spent, the hook
+was asked in shadow, so the same call made budget + 1 times ran. R1's bound on denials (12 in the
+example) was above the budget (3), and the example put the budgeted gate on `git_push`, which leaves
+the sandbox, so a wrong pass could not be rewound (S5).
+
+**Done.** A budget counts distinct calls and briefs: a call the hook already denied in the user
+turn is asked about in the hook's own mode and denied again, spending nothing. Test:
+`evals/test/decision-probes.test.ts`.
+
+#### D4.3. An agent could read the probability its call got, the thresholds and the budget (low, fixed)
+
+**The attack.** `self_events` returned `decision` events whole (the yes probability, thresholds,
+mode, budget), and `self_config` showed the thresholds, the budget and the state's limit. The model
+could change a call a little at a time and climb below `noAtMost`, with shadow mode telling it what
+`Act` would do. 27.1 notes no study tried an adaptive attacker; this gave one its signal.
+
+**Done.** `self_config`, `self_state` and `self_events` show which hook asked and what it did, and
+no probability, threshold, budget or limit (`runtime/src/session/self-view.ts`). Test:
+`evals/test/decisions.test.ts`.
+
+#### D4.4. Mail from a child reopened a completed root with every per-user-turn bound reset (low, fixed)
+
+**The attack.** Any mail to a root stopped as Completed opened a turn as a new user turn, which
+reset the model turns, the wall time, R1's denials, the stop denials and the hook budgets. A child
+that kept sending mail gave the model unbounded "user turns" from one user message, bounded only by
+the session's limits, and with D4.3 unbounded probing of a gate.
+
+**Done.** A turn that mail opens goes on with the user turn that set its children going; only the
+user's message starts a user turn. The wall time is counted from the reopening. Test:
+`core/test/subagents.test.ts`.
+
+#### D4.5. Plan tasks and workflow nodes were not counted against `spawnsPerAgent` (low, fixed)
+
+**The attack.** A plan's workflow was counted once when it was made; the tasks it handed on, and a
+workflow's nodes, were not, so with `spawnsPerAgent` 1 a lead ran 20 tasks at once. The budget still
+bounded the spend, but not how many agents and realms ran together, against 20.8.
+
+**Done.** Each agent an agent starts counts: a plan's workflow and each task it hands on, a
+workflow and each of its nodes; a task past the bound is not handed on. Test:
+`core/test/subagents.test.ts`.
+
+#### E4.1. A second credential minted from the repository credential's key passed X7 (medium, fixed; needs an operator's mistake)
+
+**The attack.** Same class as M4. The repository's credential is a GitHub App installation, never
+handed out. A second credential minted from the same App key, with `contents: write`, bound at the
+git host (not the API host, where it is refused) for the lead and handed out to it, was accepted:
+X7's and DM3's checks keyed on the binding's secret id, and two credentials minted from one input
+were never compared. The lead could push to any branch of the agent's own repository.
+
+**Done.** Two credentials minted from one GitHub App key, or one client secret, are one credential
+to every check that a credential is one role's alone (X7, DM3), since either can be given what the
+other has (`core/src/domain/egress.ts` `sameSecretSource`). Test: `self/test/rules.test.ts`.
+
+#### E4.2. A process started again does not know the tokens an earlier one handed out (low, open)
+
+A handed-out token is known to the proxy that minted it, for as long as it runs. A session opened
+again, a relay started again, or another session in the same named sandbox does not look for it or
+redact it, so for the rest of its hour the token can be sent in plain text to any host the role's
+rules allow. 24.3 already accepts that a role holding the token can get it out in an encoding the
+scan does not know, so this is low; DESIGN 24.3 now says it. A fix is to register, on recovery,
+the tokens handed out within the hour, from the log's `credential_token` results.
+
+#### E4.3. A decision about an agent holding a handed-out token was refused, and a gate passed (low, fixed)
+
+**The attack.** `mayCarry` let a request carry a handed-out token only for a role it was handed
+to, but a decision is asked as the decision service's own role (DM3). A tool call whose arguments
+held the token made the decision request carry it, the proxy refused it as carrying a secret, and a
+gate whose `whenUnavailable` is `Undecided` passed. 24.3 said the decision service may carry it.
+
+**Done.** A decision request may carry a token that is handed out; only the session makes one, to
+its service's one endpoint (`egress/src/pure/secrets.ts`). Test:
+`egress/test/credentials.test.ts`.
+
+#### E4.4. A 401 to a fresh token minted a new token for every request (low, fixed)
+
+When every upstream answer was 401, each request minted a token, each live at the upstream for an
+hour, and the patterns the proxy scans for grew with each. Budgets bounded it.
+
+**Done.** A token refused within a minute of being minted is kept, since a new one would be refused
+for the same reason; one refused later is replaced (`egress/src/proxy/mint.ts`). Test:
+`egress/test/credentials.test.ts`.
+
+#### The third pass's open findings
+
+C1.3 is fixed and C1.4 is accepted; their sections above say how.
+
+### Claims tried and not broken
+
+- **Every route of `serve --sessions` needs the token**: without it `/v3/home` and a session's
+  routes answer 401; a request with another `Host` gets only the static page, which holds no data;
+  there are no cookies and no CORS.
+- **Paths**: assets are a fixed map; session and workspace names are checked. Probes with `%2e%2e`,
+  `..%2f`, and `..` after a session's prefix gave 404 or were normalised to a route that needs the
+  token. Pinning `../x` was refused.
+- **No HTML sink** in `ui-web` or `design`: `el()` sets attributes, Markdown links are http(s) only
+  and open with `noopener`, and the CSP allows only the page's own scripts and no framing.
+- **Terminals**: reached only through the client protocol; a tool call from a terminal command is
+  refused; the terminals' log cannot be named by `self_events`; ACP never sends `terminal/*` and
+  pi's `bash` is refused.
+- **`mcp serve`** with the reviewer role: `write_file`, `shell`, `self_config`, `web_fetch` and
+  `tool_search` were denied by policy, `__proto__` is no tool, and paths outside the workspace and
+  `/self` were refused. Our MCP client admits only configured tools under configured names, so a
+  server cannot shadow a built-in, and its descriptions, pages and answers are bounded.
+- **No structural forgery of a decision's state**: each adapter sends the state as structured data
+  apart from the instructions, so a part cannot add a named part, a fact or the output schema;
+  semantic injection remains, by design (27.1, L4). A malformed or hostile answer (out of range,
+  unasked, repeated, missing, another model, cut short) never decides; only `whenUnavailable` does.
+- **No tool reaches the decision settings**: they change only through the client protocol, and a
+  child's come from the session, not its brief.
+- **Plans**: a task handed on cannot change, a cancelled one stays cancelled, each share is checked
+  against what the lead has left, each brief against the lead's authority, and nodes are narrowed
+  from their spawner.
+- **Model switch**: only models the roles name, with a key bound at that vendor, only by the user
+  between turns; another vendor's reasoning parts are dropped.
+- **`diff`** reads only the caller's own events and applies `mayRead` and Hidden to every file.
+- **The demo**: the realm runs in a sandboxed frame and a Worker with `connect-src 'none'`.
+- **Role forging for a hand-out**: `credential_token` passes the actor's own role, the proxy refuses
+  a role not handed the credential, a child cannot be handed what its parent lacks, and a relay
+  `HandOut` names a role only for a holder of the relay's token (L3).
+- **A token stays inside its binding**: the binding is chosen again on every hop and the token is
+  never carried across a redirect; `%2e%2e` is resolved before matching, `//`, `%2F` and a host with
+  a trailing dot are refused, path case is compared exactly, and rules and `Only` scopes both ignore
+  the query. A rule that would reach a token endpoint is refused when the proxy is made.
+- **Credential inputs never reach text**: exchange errors give only a status or an OAuth code;
+  withheld and unavailable texts are redacted with patterns covering the private key and the client
+  secret; the exchange's answer is never passed on. In a real session a handed-out token put into
+  failing tool calls reached the log, by design, and not the signals.
+- **Charging and lifetimes**: each exchange counts as a request of the role that needed it; an
+  `expires_in` that is zero, negative, fractional or too large is refused; a token with more than 65
+  minutes left is withheld.
+- **Range**: with a secret attached, `Range` and `If-Range` are dropped and a 206 is refused.
+- **The cache key** is the whole credential, so one credential's token is never attached for
+  another.
+
+### Not tried
+
+- DNS rebinding in a real browser, and ACP and pi with real editors.
+- A hostile session store planted in a shared directory of sessions.
+- Live vendors and real classifiers: injection rates against real decision services.
+- Hostile MCP tool descriptions in the `description` part of a decision's state.
+- Restart and recovery replay of decisions, and E4.2's fix.
+- Real GitHub or OAuth endpoints, races during renewal, and clock skew beyond the leeway.
+- The minted-token path on Cloudflare, in the browser, on Deno and on wasmtime.
+- Whether `self_events` or `recall` let a role without a hand-out read a handed-out token in
+  another agent's log.
+- Prompt templates the agent writes and the user later runs as `/name`, which act as a user
+  message, by design.
 
 Each fix above has its regression test, and the full suites were run after them.
