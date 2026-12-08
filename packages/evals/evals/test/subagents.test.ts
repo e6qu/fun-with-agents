@@ -87,7 +87,7 @@ test('M7, L4: a role a parent can start with tools may reach no host and carry n
   const implementer = widened.roles.find((role: { name: string }) => role.name === 'implementer');
   implementer.tools.push('web_fetch');
   widened.egress.rules.push({ id: 'internal', roles: ['implementer'], host: 'internal.example.org', methods: ['GET'], pathPrefix: '/' });
-  widened.egress.bindings.push({ secret: 'model-key', hosts: ['internal.example.org'], attach: { kind: 'Header', header: 'authorization', prefix: 'Bearer ' }, roles: ['implementer'] });
+  widened.egress.bindings.push({ secret: 'model-key', hosts: ['internal.example.org'], requests: { kind: 'Every' }, attach: { kind: 'Header', header: 'authorization', prefix: 'Bearer ' }, roles: ['implementer'] });
   let opened: Awaited<ReturnType<typeof open>> | undefined;
   try {
     opened = await open(tempDirectory('widened'), JSON.stringify(widened), scriptedProviderByAgent('anthropic', {}).provider);

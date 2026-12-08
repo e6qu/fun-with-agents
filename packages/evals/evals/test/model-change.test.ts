@@ -195,7 +195,7 @@ function crossProvider(reach: 'Root' | 'NoKey' | 'None', extra: (config: RawConf
   if (reach !== 'None') config.egress.rules.push({ id: 'openai', roles: [config.rootRole, 'implementer'], ...OPENAI_RULE });
   if (reach === 'Root') {
     config.secrets.names.push({ id: 'openai-key', variable: 'OPENAI_API_KEY' });
-    config.egress.bindings.push({ secret: 'openai-key', hosts: ['api.openai.com'], attach: { kind: 'Header', header: 'authorization', prefix: 'Bearer ' }, roles: [config.rootRole, 'implementer'] });
+    config.egress.bindings.push({ secret: 'openai-key', hosts: ['api.openai.com'], requests: { kind: 'Every' }, attach: { kind: 'Header', header: 'authorization', prefix: 'Bearer ' }, roles: [config.rootRole, 'implementer'] });
   }
   extra(config);
   return JSON.stringify(config);

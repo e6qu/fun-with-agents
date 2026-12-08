@@ -20,6 +20,7 @@ import {
   secrets,
   serialise,
   text,
+  noMint,
 } from './support.ts';
 import type { FakeTransport, Reply } from './support.ts';
 
@@ -33,7 +34,7 @@ interface Harness {
 
 function harness(respond: (request: TransportRequest) => Reply, overrides: Partial<EgressParameters> = {}): Harness {
   const fake = fakeTransport(respond);
-  const proxy = createEgressProxy({ parameters: parameters(overrides), secrets, transport: fake.transport, initialUsage: NO_USAGE });
+  const proxy = createEgressProxy({ parameters: parameters(overrides), secrets, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE });
   const records: EgressRecord[] = [];
   return {
     fetch: proxy.fetchFor(CODER, caller, (record) => {
@@ -406,6 +407,7 @@ test('the whole path works over a real fetch implementation: proxy fetch -> fetc
     parameters: parameters({ rules: [...parameters().rules, rule('model-old', 'api.model.example', ['POST'], '/v1/old')] }),
     secrets,
     transport: fetchTransport(origin),
+    mint: noMint,
     initialUsage: NO_USAGE,
   });
   const records: EgressRecord[] = [];

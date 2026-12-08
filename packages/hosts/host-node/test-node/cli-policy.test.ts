@@ -48,7 +48,11 @@ test('Y2, 30.7: `fwa policy` prints every role, every egress rule and every secr
   assert.equal(ran.stdout, `${policyReport(config.value).join('\n')}\n`, 'the command prints the pure report of the parsed file');
   for (const role of config.value.roles) assert.match(ran.stdout, new RegExp(`^Role "${role.name}" \\(`, 'm'));
   for (const rule of config.value.egress.rules) assert.ok(ran.stdout.includes(`(rule "${rule.id}")`), rule.id);
-  for (const binding of config.value.egress.bindings) assert.ok(ran.stdout.includes(`secret "${binding.secret}" is attached by the egress proxy to requests to ${binding.hosts.join(', ')}`), binding.secret);
+  // 24.3: each binding is shown with the requests it covers: every request to its hosts, or the methods and paths it names.
+  for (const binding of config.value.egress.bindings) {
+    const requests = binding.requests.kind === 'Every' ? `requests to ${binding.hosts.join(', ')}` : `${binding.requests.methods.join(', ')} requests to ${binding.hosts.join(', ')} at `;
+    assert.ok(ran.stdout.includes(`secret "${binding.secret}" is attached by the egress proxy to ${requests}`), binding.secret);
+  }
   for (const source of config.value.secrets.names) assert.ok(!ran.stdout.includes(source.variable), `the variable ${source.variable} is not shown`);
   // What a child is given is its role narrowed to its parent's: the reviewer starts with read-only tools.
   assert.match(ran.stdout, /^ {4}"reviewer": tools read_file, list_dir, glob, grep, stat, /m);

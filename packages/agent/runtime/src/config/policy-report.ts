@@ -10,7 +10,7 @@
 // randomness, so the same file always gives the same text.
 
 import { intersectPaths } from '@fwa/core';
-import type { EgressBudget, EgressRule, HookFilter, PathRule, RoleDefinition, RoleName, RulePath, Scope, SecretAttachment, SecretBinding } from '@fwa/core';
+import type { BindingScope, EgressBudget, EgressRule, HookFilter, MintedCredential, PathRule, RoleDefinition, RoleName, RulePath, Scope, SecretAttachment, SecretBinding } from '@fwa/core';
 import type { Config } from './config.ts';
 
 /** The tools that start another agent. A role that holds neither starts none. */
@@ -62,8 +62,31 @@ function describeAttachment(attach: SecretAttachment): string {
   }
 }
 
-function describeBinding(binding: SecretBinding): string {
-  return `secret "${binding.secret}" is attached by the egress proxy to requests to ${binding.hosts.join(', ')}, ${describeAttachment(binding.attach)}`;
+function describeRequests(scope: BindingScope, hosts: readonly string[]): string {
+  if (scope.kind === 'Every') return `requests to ${hosts.join(', ')}`;
+  return `${scope.methods.join(', ')} requests to ${hosts.join(', ')} at ${scope.paths.map(describePath).join('; ')}`;
+}
+
+function describeCredential(credential: MintedCredential): string {
+  switch (credential.kind) {
+    case 'GitHubAppInstallation':
+      return `an installation token of GitHub App ${credential.appId} for ${credential.repositories.join(', ')} (${credential.permissions.map((permission) => `${permission.name} ${permission.access}`).join(', ')})`;
+    case 'OAuthClientCredentials':
+      return `an OAuth token for client "${credential.clientId}"${credential.scopes.length === 0 ? '' : ` with scope ${credential.scopes.join(' ')}`}`;
+  }
+}
+
+function describeBinding(config: Config, binding: SecretBinding): string {
+  const credential = config.egress.credentials.find((candidate) => candidate.id === binding.secret);
+  const what = credential === undefined ? `secret "${binding.secret}"` : `the token the proxy mints for credential "${binding.secret}", ${describeCredential(credential)},`;
+  return `${what} is attached by the egress proxy to ${describeRequests(binding.requests, binding.hosts)}, ${describeAttachment(binding.attach)}`;
+}
+
+/** The tokens handed out to `role` (24.3). */
+function handedOutTo(config: Config, role: RoleName): readonly string[] {
+  return config.egress.credentials.flatMap((credential) =>
+    credential.handOut.kind === 'ToRoles' && credential.handOut.roles.includes(role) ? [`    the token of credential "${credential.id}" is handed out to it with credential_token, with at most an hour to live`] : [],
+  );
 }
 
 function describeBudget(budget: EgressBudget): string {
@@ -127,7 +150,8 @@ function roleLines(config: Config, role: RoleDefinition): readonly string[] {
     `  egress: ${rules.length === 0 ? 'no request may leave as this role, its model calls included' : ''}`,
     ...rules.map((rule) => `    ${describeRule(rule)}`),
     `  secrets: ${bindings.length === 0 ? 'none' : ''}`,
-    ...bindings.map((binding) => `    ${describeBinding(binding)}`),
+    ...bindings.map((binding) => `    ${describeBinding(config, binding)}`),
+    ...handedOutTo(config, role.name),
     `  egress budget: ${roleBudget(config, role.name)}`,
     ...childLines(config, role),
   ];
@@ -150,7 +174,7 @@ function identityLines(config: Config, role: RoleName): readonly string[] {
   return [
     `Egress identity "${role}" (no agent runs as it; the session's own requests are made as it)`,
     ...rules.map((rule) => `    ${describeRule(rule)}`),
-    ...bindings.map((binding) => `    ${describeBinding(binding)}`),
+    ...bindings.map((binding) => `    ${describeBinding(config, binding)}`),
     `  egress budget: ${roleBudget(config, role)}`,
   ];
 }

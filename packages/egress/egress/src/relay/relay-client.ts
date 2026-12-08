@@ -12,12 +12,13 @@
 // the relay ended: it was sent, and is counted as sent (E8, E9).
 
 import { parseJson } from '@fwa/codec';
+import { absurd, none } from '@fwa/core';
 import type { EgressDisposition, EgressParameters, EgressRecord, EgressRequest, EgressUsage, Option, RoleName } from '@fwa/core';
 import { addUsage, compileSecretPatterns, matchRule, recordHop, usageOfRecord, ZERO_USAGE } from '../pure/index.ts';
 import { egressOver } from '../proxy/proxy.ts';
-import type { EgressBodyEvent, EgressProxy, EgressStream, EgressUsageSnapshot, OpenEgress } from '../proxy/proxy.ts';
+import type { EgressBodyEvent, EgressProxy, EgressStream, EgressUsageSnapshot, HandOutOutcome, OpenEgress } from '../proxy/proxy.ts';
 import { RELAY_PATH, RELAY_PROTOCOL_VERSION, relayCall, relayFrame } from './relay-protocol.ts';
-import type { RelayFrame } from './relay-protocol.ts';
+import type { RelayAsk, RelayFrame } from './relay-protocol.ts';
 
 /** Every option is required; nothing has a default (principle 3). */
 export interface RelayClientOptions {
@@ -97,6 +98,29 @@ export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
   };
   const usage = (): EgressUsageSnapshot => ({ session, perRole: [...perRole].map(([role, used]) => ({ role, usage: used })) });
 
+  /** Makes one call; a relay that could not be reached or refused the call is the error. */
+  const call = async (ask: RelayAsk, traceparent: Option<string>, signal: AbortSignal): Promise<{ readonly ok: true; readonly body: ReadableStream<Uint8Array> } | { readonly ok: false; readonly detail: string }> => {
+    let response: Response;
+    try {
+      response = await options.fetch(endpoint, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${options.token()}`, 'content-type': 'application/json', ...traceHeader(traceparent) },
+        body: relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: usage(), ask }),
+        signal,
+        // The relay is another origin; nothing of this origin's is sent to it but the token above.
+        credentials: 'omit',
+        redirect: 'error',
+      });
+    } catch (cause) {
+      return { ok: false, detail: `the relay could not be reached: ${cause instanceof Error ? cause.message : 'no reason given'}` };
+    }
+    if (response.status !== 200 || response.body === null) {
+      const said = await response.text().catch(() => '');
+      return { ok: false, detail: `the relay refused the call (${response.status}): ${said.trim().slice(0, REFUSAL_TEXT_LIMIT)}` };
+    }
+    return { ok: true, body: response.body };
+  };
+
   const open: OpenEgress = async (request: EgressRequest, signal, onRecord, onSending): Promise<EgressStream> => {
     // Counted as the relay's proxy charged it, and as the session's log will count it when the session is reopened (E9).
     let recordedAny = false;
@@ -117,26 +141,10 @@ export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
       return { kind: 'TransportFailed', detail };
     };
 
-    let response: Response;
-    try {
-      response = await options.fetch(endpoint, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${options.token()}`, 'content-type': 'application/json', ...traceHeader(options.traceparent(request)) },
-        body: relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: usage(), request }),
-        signal,
-        // The relay is another origin; nothing of this origin's is sent to it but the token above.
-        credentials: 'omit',
-        redirect: 'error',
-      });
-    } catch (cause) {
-      return unanswered(`the relay could not be reached: ${cause instanceof Error ? cause.message : 'no reason given'}`);
-    }
-    if (response.status !== 200 || response.body === null) {
-      const said = await response.text().catch(() => '');
-      return unanswered(`the relay refused the call (${response.status}): ${said.trim().slice(0, REFUSAL_TEXT_LIMIT)}`);
-    }
+    const called = await call({ kind: 'Egress', request }, options.traceparent(request), signal);
+    if (!called.ok) return unanswered(called.detail);
 
-    const frames = frameReader(response.body);
+    const frames = frameReader(called.body);
     // The hop the relay said it was sending and has not recorded yet, and its response bytes so far.
     let unended: EgressRecord | undefined = undefined;
     let received = 0;
@@ -173,6 +181,7 @@ export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
       }
       if (frame.kind === 'Refused') return { kind: 'Denied', denial: frame.denial };
       if (frame.kind === 'Failed') return { kind: 'TransportFailed', detail: frame.detail };
+      if (frame.kind === 'Token' || frame.kind === 'Withheld') return broken('the relay answered a request with a token');
       if (frame.kind !== 'Head') return broken('the relay sent a response body before its status');
       const status = frame.status;
       received = frame.received;
@@ -200,6 +209,9 @@ export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
             case 'Head':
             case 'Sending':
               return { kind: 'Failed', detail: (await broken('the relay sent a second response')).detail };
+            case 'Token':
+            case 'Withheld':
+              return { kind: 'Failed', detail: (await broken('the relay answered a request with a token')).detail };
           }
         }
       };
@@ -215,9 +227,61 @@ export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
   };
 
   const { request, fetchFor } = egressOver(open, (hop) => Promise.resolve(recordHop(noSecrets, hop)));
+
+  // The relay mints and decides; this side passes on what it says, and records the relay's own request for a token.
+  const handOut: EgressProxy['handOut'] = async (asked, signal) => {
+    const records: EgressRecord[] = [];
+    const note = (record: EgressRecord): void => {
+      charge(record.role, usageOfRecord(record));
+      records.push(record);
+    };
+    // The request for a token the relay said it was sending, whose record has not arrived.
+    let unended: EgressRecord | undefined = undefined;
+    const withheld = (detail: string): HandOutOutcome => {
+      if (unended !== undefined) note({ ...unended, disposition: { kind: 'TransportFailed', detail } });
+      return { kind: 'Withheld', detail, records };
+    };
+    const called = await call({ kind: 'HandOut', request: asked }, none, signal);
+    if (!called.ok) return withheld(called.detail);
+    const frames = frameReader(called.body);
+    for (;;) {
+      const step = await frames.next();
+      if (step.kind === 'Broken') {
+        await frames.cancel();
+        return withheld(step.detail);
+      }
+      const frame = step.frame;
+      switch (frame.kind) {
+        case 'Record':
+          unended = undefined;
+          note(frame.record);
+          break;
+        case 'Sending':
+          unended = frame.record;
+          break;
+        case 'Token':
+          await frames.cancel();
+          return { kind: 'HandedOut', token: frame.token, expiresAt: frame.expiresAt, records };
+        case 'Withheld':
+          await frames.cancel();
+          return withheld(frame.detail);
+        case 'Head':
+        case 'Chunk':
+        case 'End':
+        case 'Refused':
+        case 'Failed':
+          await frames.cancel();
+          return withheld('the relay answered a request for a token with a response');
+        default:
+          return absurd(frame);
+      }
+    }
+  };
+
   return {
     request,
     fetchFor,
+    handOut,
     usage,
     recordSpend: (role, amount) => {
       charge(role, { requests: 0, bytes: 0, spend: amount });

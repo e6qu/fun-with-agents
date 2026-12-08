@@ -33,7 +33,7 @@ function gitConfig(): string {
   // No memory directory: its index read at the start of the epoch would be one more thing to recover.
   const config = JSON.parse(exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory' }));
   config.egress.rules.push({ id: 'git', roles: ['lead'], host: HOST, methods: ['GET', 'POST'], pathPrefix: `${REPO}/` });
-  config.egress.bindings.push({ secret: 'git-token', hosts: [HOST], attach: { kind: 'Basic', username: 'agent' }, roles: ['lead'] });
+  config.egress.bindings.push({ secret: 'git-token', hosts: [HOST], requests: { kind: 'Every' }, attach: { kind: 'Basic', username: 'agent' }, roles: ['lead'] });
   config.secrets.names.push({ id: 'git-token', variable: 'GIT_TOKEN' });
   return JSON.stringify(config);
 }

@@ -49,7 +49,7 @@ function trackerConfig(role = 'lead', hooks: ExampleOptions['hooks'] = []): Retu
   config.sources.push({ source: 'tracker', style: 'Direct' });
   config.extensions.mcp.servers = [{ name: 'tracker', url: MCP_URL, source: 'tracker', listAs: role, tools: REMOTE_TOOLS.map((tool) => ({ ...tool })) }];
   config.egress.rules.push({ id: 'tracker', roles: [role], host: 'mcp.example.com', methods: ['POST'], pathPrefix: '/mcp' });
-  config.egress.bindings.push({ secret: 'tracker-token', hosts: ['mcp.example.com'], attach: { kind: 'Header', header: 'Authorization', prefix: 'Bearer ' }, roles: [role] });
+  config.egress.bindings.push({ secret: 'tracker-token', hosts: ['mcp.example.com'], requests: { kind: 'Every' }, attach: { kind: 'Header', header: 'Authorization', prefix: 'Bearer ' }, roles: [role] });
   config.secrets.names.push({ id: 'tracker-token', variable: 'TRACKER_TOKEN' });
   return config;
 }

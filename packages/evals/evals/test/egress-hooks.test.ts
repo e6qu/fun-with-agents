@@ -67,7 +67,7 @@ test('M7, H5: a BeforeEgress hook that refuses POST to a host stops git_push the
 
   const config = JSON.parse(exampleConfig(DEFAULT_EXAMPLE));
   config.egress.rules.push({ id: 'git', roles: ['lead'], host: GIT_HOST, methods: ['GET', 'POST'], pathPrefix: `${REPO}/` });
-  config.egress.bindings.push({ secret: 'git-token', hosts: [GIT_HOST], attach: { kind: 'Basic', username: 'agent' }, roles: ['lead'] });
+  config.egress.bindings.push({ secret: 'git-token', hosts: [GIT_HOST], requests: { kind: 'Every' }, attach: { kind: 'Basic', username: 'agent' }, roles: ['lead'] });
   config.secrets.names.push({ id: 'git-token', variable: 'GIT_TOKEN' });
   config.git.identity = { name: 'Fixture Agent', email: 'agent@fixture.example' };
   withHooks(config, [NO_PUSH]);
@@ -133,7 +133,7 @@ function trackerConfig(hooks: readonly HookSpec[]): ReturnType<typeof JSON.parse
   config.sources.push({ source: 'tracker', style: 'Direct' });
   config.extensions.mcp.servers = [{ name: 'tracker', url: MCP_URL, source: 'tracker', listAs: 'lead', tools: REMOTE_TOOLS.map((tool) => ({ ...tool })) }];
   config.egress.rules.push({ id: 'tracker', roles: ['lead'], host: 'mcp.example.com', methods: ['POST'], pathPrefix: '/mcp' });
-  config.egress.bindings.push({ secret: 'tracker-token', hosts: ['mcp.example.com'], attach: { kind: 'Header', header: 'Authorization', prefix: 'Bearer ' }, roles: ['lead'] });
+  config.egress.bindings.push({ secret: 'tracker-token', hosts: ['mcp.example.com'], requests: { kind: 'Every' }, attach: { kind: 'Header', header: 'Authorization', prefix: 'Bearer ' }, roles: ['lead'] });
   config.secrets.names.push({ id: 'tracker-token', variable: 'TRACKER_TOKEN' });
   return withHooks(config, hooks);
 }

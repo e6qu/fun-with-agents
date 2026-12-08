@@ -8,7 +8,7 @@ import { none } from '@fwa/core';
 import type { EgressParameters, EgressRecord } from '@fwa/core';
 import { createEgressProxy, EgressDeniedError, RELAY_PATH, RELAY_PROTOCOL_VERSION, relayCall, relayEgressProxy, relayHandler } from '../src/index.ts';
 import type { EgressProxy, EgressUsageSnapshot, RelayObserver, RelayOptions, Transport, TransportRequest } from '../src/index.ts';
-import { budget, caller, CODER, count, fakeTransport, MODEL_KEY, NO_USAGE, parameters, request, secrets, serialise, text } from './support.ts';
+import { budget, caller, CODER, count, fakeTransport, MODEL_KEY, NO_USAGE, noMint, parameters, request, secrets, serialise, text } from './support.ts';
 import type { FakeTransport, Reply } from './support.ts';
 
 const UNOBSERVED: RelayObserver = { now: () => 0, refused: () => undefined, record: () => undefined };
@@ -35,7 +35,7 @@ interface JoinOptions {
 
 async function join(respond: (request: TransportRequest) => Reply, options: JoinOptions = {}): Promise<Joined> {
   const fake = fakeTransport(respond);
-  const handler = await relayHandler({ parameters: parameters(), secrets, transport: fake.transport, appOrigin: APP, token: TOKEN, maxRequestBytes: 1_000_000, maxConcurrent: 4, observe: UNOBSERVED, ...options.relay });
+  const handler = await relayHandler({ parameters: parameters(), secrets, transport: fake.transport, mint: noMint, appOrigin: APP, token: TOKEN, maxRequestBytes: 1_000_000, maxConcurrent: 4, observe: UNOBSERVED, ...options.relay });
   const calls: Request[] = [];
   const proxy = relayEgressProxy({
     relay: RELAY,
@@ -102,7 +102,7 @@ test('the relay denies what its own rules do not allow, whatever rules the brows
 
 test('a call cannot bring rules, bindings or secrets of its own: the call has no place for them', async () => {
   const joined = await join(() => ({ status: 200, body: 'ok' }));
-  const call = relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: NO_USAGE, request: request('GET', 'https://evil.example/') });
+  const call = relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: NO_USAGE, ask: { kind: 'Egress', request: request('GET', 'https://evil.example/') } });
   const withRules = JSON.stringify({ ...JSON.parse(call), rules: [{ id: 'all', roles: ['coder'], host: 'evil.example', methods: ['GET'], pathPrefix: '/' }], parameters: { rules: [] } });
   const response = await joined.handler(new Request(`${RELAY}${RELAY_PATH}`, { method: 'POST', headers: { origin: APP, authorization: `Bearer ${TOKEN}` }, body: withRules }));
   const answer = await response.text();
@@ -171,7 +171,7 @@ test('a call that is too large, or one too many at once, is refused before anyth
 test('the budgets are the relay\'s, held against what the session has used so far (E9)', async () => {
   const tight = { perSession: budget(2, 10_000_000, 1_000_000), perRole: [{ role: CODER, budget: budget(2, 10_000_000, 1_000_000) }] };
   const fake = fakeTransport(() => ({ status: 200, body: 'ok' }));
-  const handler = await relayHandler({ parameters: parameters({ budgets: tight }), secrets, transport: fake.transport, appOrigin: APP, token: TOKEN, maxRequestBytes: 1_000_000, maxConcurrent: 4, observe: UNOBSERVED });
+  const handler = await relayHandler({ parameters: parameters({ budgets: tight }), secrets, transport: fake.transport, mint: noMint, appOrigin: APP, token: TOKEN, maxRequestBytes: 1_000_000, maxConcurrent: 4, observe: UNOBSERVED });
   const proxy = relayEgressProxy({
     relay: RELAY,
     token: () => TOKEN,
@@ -196,7 +196,7 @@ test('the budgets are the relay\'s, held against what the session has used so fa
 test('E9: through the relay, a request that was sent counts against the budgets however it ended; repeated oversized responses use them up', async () => {
   const tight = { perSession: budget(2, 10_000_000, 1_000_000), perRole: [{ role: CODER, budget: budget(2, 10_000_000, 1_000_000) }] };
   const fake = fakeTransport(() => ({ status: 200, body: 'x'.repeat(64) }));
-  const handler = await relayHandler({ parameters: parameters({ budgets: tight, maxResponseBytes: count(16) }), secrets, transport: fake.transport, appOrigin: APP, token: TOKEN, maxRequestBytes: 1_000_000, maxConcurrent: 4, observe: UNOBSERVED });
+  const handler = await relayHandler({ parameters: parameters({ budgets: tight, maxResponseBytes: count(16) }), secrets, transport: fake.transport, mint: noMint, appOrigin: APP, token: TOKEN, maxRequestBytes: 1_000_000, maxConcurrent: 4, observe: UNOBSERVED });
   const proxy = relayEgressProxy({
     relay: RELAY,
     token: () => TOKEN,
@@ -222,7 +222,7 @@ test('E9: through the relay, a request that was sent counts against the budgets 
 
 /** A client joined to a relay over a connection that `connect` may cut. */
 async function joinOver(transport: Transport, connect: (answer: Response) => Response): Promise<EgressProxy> {
-  const handler = await relayHandler({ parameters: parameters(), secrets, transport, appOrigin: APP, token: TOKEN, maxRequestBytes: 1_000_000, maxConcurrent: 4, observe: UNOBSERVED });
+  const handler = await relayHandler({ parameters: parameters(), secrets, transport, mint: noMint, appOrigin: APP, token: TOKEN, maxRequestBytes: 1_000_000, maxConcurrent: 4, observe: UNOBSERVED });
   return relayEgressProxy({
     relay: RELAY,
     token: () => TOKEN,
@@ -267,7 +267,7 @@ test('E8, E9: a response abandoned through the relay is recorded as sent and cou
   const reply = (): Reply => ({ status: 200, body: ['x'.repeat(64), 'y'.repeat(64)] });
   const viaRelay = fakeTransport(reply);
   const relayed = await joinOver(viaRelay.transport, (answer) => answer);
-  const direct = createEgressProxy({ parameters: parameters(), secrets, transport: fakeTransport(reply).transport, initialUsage: NO_USAGE });
+  const direct = createEgressProxy({ parameters: parameters(), secrets, transport: fakeTransport(reply).transport, mint: noMint, initialUsage: NO_USAGE });
 
   const recordsOf = async (proxy: EgressProxy): Promise<EgressRecord[]> => {
     const records: EgressRecord[] = [];
@@ -335,7 +335,7 @@ test('a relay that cannot be reached, or answers with something else, leaves a r
 });
 
 test('the relay does not start with a short token or without bounds', async () => {
-  const base = { parameters: parameters(), secrets, transport: fakeTransport(() => ({ status: 200 })).transport, appOrigin: APP, token: TOKEN, maxRequestBytes: 1000, maxConcurrent: 1, observe: UNOBSERVED };
+  const base = { parameters: parameters(), secrets, transport: fakeTransport(() => ({ status: 200 })).transport, mint: noMint, appOrigin: APP, token: TOKEN, maxRequestBytes: 1000, maxConcurrent: 1, observe: UNOBSERVED };
   await assert.rejects(relayHandler({ ...base, token: 'short' }), /at least 32/);
   await assert.rejects(relayHandler({ ...base, maxRequestBytes: 0 }), /largest call/);
   await assert.rejects(relayHandler({ ...base, maxConcurrent: 0 }), /one call/);
@@ -359,7 +359,7 @@ test('a call whose URL is not in the normal form the rules are judged on is refu
   ];
   for (const url of crafted) {
     const base = request('GET', 'https://api.github.com/repos/acme/app/x');
-    const call = relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: NO_USAGE, request: { ...base, url: { ...base.url, ...url } } });
+    const call = relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: NO_USAGE, ask: { kind: 'Egress', request: { ...base, url: { ...base.url, ...url } } } });
     const response = await joined.handler(new Request(`${RELAY}${RELAY_PATH}`, { method: 'POST', headers: { origin: APP, authorization: `Bearer ${TOKEN}` }, body: call }));
     const answer = await response.text();
     assert.ok(response.status === 400 || answer.includes('"MalformedUrl"'), `${JSON.stringify(url)}: ${answer}`);

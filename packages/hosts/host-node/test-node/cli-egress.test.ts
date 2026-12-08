@@ -56,8 +56,8 @@ function config(directory: string, spend: number, hooks: readonly Raw[] = [], in
   raw.egress.rules.push({ id: 'openai', roles: ['lead', 'implementer'], host: 'api.openai.com', methods: ['POST'], pathPrefix: '/v1/responses' });
   // The Messages API reads its key from x-api-key.
   raw.egress.bindings = [
-    { secret: 'model-key', hosts: ['api.anthropic.com'], attach: { kind: 'Header', header: 'x-api-key', prefix: '' }, roles: ['lead', 'implementer', 'reviewer', 'reader', 'searcher', 'test-runner'] },
-    { secret: 'openai-key', hosts: ['api.openai.com'], attach: { kind: 'Header', header: 'authorization', prefix: 'Bearer ' }, roles: ['lead', 'implementer'] },
+    { secret: 'model-key', hosts: ['api.anthropic.com'], requests: { kind: 'Every' }, attach: { kind: 'Header', header: 'x-api-key', prefix: '' }, roles: ['lead', 'implementer', 'reviewer', 'reader', 'searcher', 'test-runner'] },
+    { secret: 'openai-key', hosts: ['api.openai.com'], requests: { kind: 'Every' }, attach: { kind: 'Header', header: 'authorization', prefix: 'Bearer ' }, roles: ['lead', 'implementer'] },
   ];
   raw.secrets.names.push({ id: 'openai-key', variable: 'OPENAI_API_KEY' });
   raw.egressServe.missingOutputLimit.push({ role: 'openai-reader', anthropic: { kind: 'Refuse' }, openai: { kind: 'Refuse' } });

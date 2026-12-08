@@ -45,7 +45,7 @@ const FETCH_ONLY: readonly Rule[] = [
 function gitConfig(rules: readonly Rule[] = WHOLE_REPOSITORY): string {
   const config = JSON.parse(exampleConfig(DEFAULT_EXAMPLE));
   for (const rule of rules) config.egress.rules.push({ ...rule, roles: ['lead'], host: HOST });
-  config.egress.bindings.push({ secret: 'git-token', hosts: [HOST], attach: { kind: 'Basic', username: 'agent' }, roles: ['lead'] });
+  config.egress.bindings.push({ secret: 'git-token', hosts: [HOST], requests: { kind: 'Every' }, attach: { kind: 'Basic', username: 'agent' }, roles: ['lead'] });
   config.secrets.names.push({ id: 'git-token', variable: 'GIT_TOKEN' });
   config.git.identity = { name: 'Fixture Agent', email: 'agent@fixture.example' };
   return JSON.stringify(config);

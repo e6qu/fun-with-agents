@@ -941,6 +941,17 @@
         "hosts": [
           "api.anthropic.com"
         ],
+        "requests": {
+          "kind": "Only",
+          "methods": [
+            "POST"
+          ],
+          "paths": [
+            {
+              "pathPrefix": "/v1/messages"
+            }
+          ]
+        },
         "attach": {
           "kind": "Header",
           "header": "authorization",
@@ -964,6 +975,17 @@
         "hosts": [
           "records.example.com"
         ],
+        "requests": {
+          "kind": "Only",
+          "methods": [
+            "POST"
+          ],
+          "paths": [
+            {
+              "pathExact": "/v1/records"
+            }
+          ]
+        },
         "attach": {
           "kind": "Header",
           "header": "authorization",
@@ -978,6 +1000,9 @@
         "hosts": [
           "api.github.com"
         ],
+        "requests": {
+          "kind": "Every"
+        },
         "attach": {
           "kind": "Header",
           "header": "authorization",
@@ -988,6 +1013,7 @@
         ]
       }
     ],
+    "credentials": [],
     "budgets": {
       "perSession": {
         "requests": 2000,

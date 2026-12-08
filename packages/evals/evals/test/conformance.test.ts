@@ -15,7 +15,7 @@ import process from 'node:process';
 import { after, test } from 'node:test';
 import { WorkspacePath, none, some } from '@fwa/core';
 import { generatePrelude } from '@fwa/codemode';
-import { ZERO_USAGE, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
+import { ZERO_USAGE, createCredentialMint, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import { createHookRunner } from '@fwa/ext';
 import { openNodeSqlStore } from '@fwa/facts/node';
 import { NodeWorkspace, nodeTimers, openSqliteStore, signalFiles, silentTelemetry, typescriptCompiler } from '@fwa/host-node';
@@ -139,6 +139,7 @@ run(
       parameters: decisionsConfig.egress,
       secrets: environmentSecrets(decisionsConfig.secrets.names, decisionKeys),
       transport: fetchTransport(service),
+      mint: createCredentialMint({ transport: fetchTransport(service), now: Date.now }),
       initialUsage: { session: ZERO_USAGE, perRole: [] },
     });
     const [configured] = decisionsConfig.decisions.services;

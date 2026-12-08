@@ -4,11 +4,15 @@
 // part of it and are out of the agent's reach: nothing in the core's closed
 // sets of messages, effects or tools carries a change to them (L3).
 
-import { Count, IMAGE_MEDIA_TYPES, WorkspacePath, err, hookFilterProblems, instructionFilePaths, isInstructionFileName, none, ok, patternProblem, some } from '@fwa/core';
+import { Count, IMAGE_MEDIA_TYPES, WorkspacePath, credentialInputs, err, hookFilterProblems, instructionFilePaths, isInstructionFileName, none, ok, patternProblem, some } from '@fwa/core';
 import type {
   InstructionFiles,
   PromptTemplates,
   AgentParameters,
+  BindingScope,
+  CredentialHandOut,
+  GitHubPermission,
+  MintedCredential,
   CompactionSettings,
   DecideFirst,
   DecisionHookSpec,
@@ -502,6 +506,20 @@ const roleDefinition: Codec<RoleDefinition> = fields<RoleDefinition>({
   model: wire.modelRef,
 });
 
+function urlText(url: HttpsUrl): string {
+  return `https://${url.host}${url.path}${url.query === '' ? '' : `?${url.query}`}`;
+}
+
+/** An `https://` URL as text, parsed by the same parser the egress proxy uses (24.2). */
+const httpsUrlText: Codec<HttpsUrl> = refine(
+  string,
+  (text) => {
+    const parsed = parseHttpsUrl(text);
+    return parsed.ok ? parsed : err({ brand: 'HttpsUrl', expected: `an https:// URL (${describeDenial(parsed.error)})`, found: text });
+  },
+  urlText,
+);
+
 interface PrefixRuleWire {
   readonly id: string;
   readonly roles: EgressRule['roles'];
@@ -552,11 +570,62 @@ const secretAttachment: Codec<SecretAttachment> = tagged<SecretAttachment, 'kind
   Basic: { username: string },
 });
 
+const prefixPath: Codec<{ readonly pathPrefix: string }> = fields<{ readonly pathPrefix: string }>({ pathPrefix: string });
+const exactPath: Codec<{ readonly pathExact: string }> = fields<{ readonly pathExact: string }>({ pathExact: string });
+
+/** A path of a binding's scope, written as a rule writes its path: `{ "pathPrefix": ... }` or `{ "pathExact": ... }`. */
+const scopePath: Codec<RulePath> = {
+  shape: { kind: 'Union', options: [prefixPath.shape, exactPath.shape] },
+  read: (input, path) => {
+    if (typeof input === 'object' && input !== null && 'pathExact' in input) {
+      const parsed = exactPath.read(input, path);
+      return parsed.ok ? ok({ kind: 'Exact', path: parsed.value.pathExact }) : parsed;
+    }
+    const parsed = prefixPath.read(input, path);
+    return parsed.ok ? ok({ kind: 'Prefix', prefix: parsed.value.pathPrefix }) : parsed;
+  },
+  encode: (written) => (written.kind === 'Exact' ? exactPath.encode({ pathExact: written.path }) : prefixPath.encode({ pathPrefix: written.prefix })),
+};
+
+const bindingScope: Codec<BindingScope> = tagged<BindingScope, 'kind'>('kind', {
+  Every: {},
+  Only: { methods: nonEmptyList(wire.httpMethod), paths: nonEmptyList(scopePath) },
+});
+
 const secretBinding: Codec<SecretBinding> = fields<SecretBinding>({
   secret: wire.secretId,
   hosts: nonEmptyList(wire.hostName),
+  requests: bindingScope,
   attach: secretAttachment,
   roles: nonEmptyList(wire.roleName),
+});
+
+const credentialHandOut: Codec<CredentialHandOut> = tagged<CredentialHandOut, 'kind'>('kind', {
+  Never: {},
+  ToRoles: { roles: nonEmptyList(wire.roleName) },
+});
+
+const mintedCredential: Codec<MintedCredential> = tagged<MintedCredential, 'kind'>('kind', {
+  GitHubAppInstallation: {
+    id: wire.secretId,
+    apiHost: wire.hostName,
+    appId: string,
+    installationId: string,
+    privateKey: wire.secretId,
+    repositories: nonEmptyList(string),
+    permissions: nonEmptyList(fields<GitHubPermission>({ name: string, access: oneOf(['read', 'write']) })),
+    handOut: credentialHandOut,
+  },
+  OAuthClientCredentials: {
+    id: wire.secretId,
+    tokenUrl: httpsUrlText,
+    clientId: string,
+    clientSecret: wire.secretId,
+    clientAuthentication: oneOf(['Basic', 'Body']),
+    scopes: list(string),
+    unstatedLifetimeMs: wire.count,
+    handOut: credentialHandOut,
+  },
 });
 
 const egressBudget: Codec<EgressBudget> = fields<EgressBudget>({ requests: wire.count, bytes: wire.count, spend: wire.microUsd });
@@ -564,6 +633,7 @@ const egressBudget: Codec<EgressBudget> = fields<EgressBudget>({ requests: wire.
 const egressParameters: Codec<EgressParameters> = fields<EgressParameters>({
   rules: list(egressRule),
   bindings: list(secretBinding),
+  credentials: list(mintedCredential),
   budgets: fields({ perSession: egressBudget, perRole: list(fields({ role: wire.roleName, budget: egressBudget })) }),
   maxRedirects: wire.count,
   maxResponseBytes: wire.count,
@@ -617,20 +687,6 @@ export interface InjectedQuery {
   readonly name: string;
   readonly query: QueryInput;
 }
-
-function urlText(url: HttpsUrl): string {
-  return `https://${url.host}${url.path}${url.query === '' ? '' : `?${url.query}`}`;
-}
-
-/** An `https://` URL as text, parsed by the same parser the egress proxy uses (24.2). */
-const httpsUrlText: Codec<HttpsUrl> = refine(
-  string,
-  (text) => {
-    const parsed = parseHttpsUrl(text);
-    return parsed.ok ? parsed : err({ brand: 'HttpsUrl', expected: `an https:// URL (${describeDenial(parsed.error)})`, found: text });
-  },
-  urlText,
-);
 
 const recordSettings = fields<RecordSettings>({ maxAutomatic: wire.count });
 
@@ -885,13 +941,26 @@ export function describeConfigError(error: ConfigError): string {
   return `configuration is not valid:\n${error.problems.map((problem) => `  - ${problem}`).join('\n')}`;
 }
 
-/** The egress parameters agree with themselves, and every secret a binding names is in the store's list. */
+/**
+ * The egress parameters agree with themselves; every secret a binding names is
+ * in the store's list or is a credential, and every secret a credential is
+ * minted from is in the store's list. A credential's id is not one of the
+ * store's: a binding names one or the other.
+ */
 function checkEgressSettings(settings: EgressSettings): readonly string[] {
   const problems: string[] = [];
+  const listed = (id: SecretId): boolean => settings.secrets.names.some((entry) => entry.id === id);
+  const minted = (id: SecretId): boolean => settings.egress.credentials.some((credential) => credential.id === id);
   for (const problem of checkEgressParameters(settings.egress)) problems.push(`egress: ${describeParameterProblem(problem)}`);
   for (const binding of settings.egress.bindings) {
-    if (!settings.secrets.names.some((entry) => entry.id === binding.secret)) {
-      problems.push(`egress binding names secret "${binding.secret}", which the secret store does not list`);
+    if (!listed(binding.secret) && !minted(binding.secret)) {
+      problems.push(`egress binding names secret "${binding.secret}", which the secret store does not list and no credential is`);
+    }
+  }
+  for (const credential of settings.egress.credentials) {
+    if (listed(credential.id)) problems.push(`egress credential "${credential.id}" has the id of a secret the store lists; a binding could not tell which it names`);
+    for (const input of credentialInputs(credential)) {
+      if (!listed(input)) problems.push(`egress credential "${credential.id}" is minted from secret "${input}", which the secret store does not list`);
     }
   }
   return problems;
@@ -940,6 +1009,13 @@ function pathCovers(outer: RulePath, inner: RulePath): boolean {
   return outer.kind === 'Prefix' && pathWithinPrefix(inner.prefix, outer.prefix);
 }
 
+/** True when every request `inner` takes in, `outer` takes in too. */
+function scopeCoversScope(outer: BindingScope, inner: BindingScope): boolean {
+  if (outer.kind === 'Every') return true;
+  if (inner.kind === 'Every') return false;
+  return inner.methods.every((method) => outer.methods.includes(method)) && inner.paths.every((path) => outer.paths.some((other) => pathCovers(other, path)));
+}
+
 /**
  * L4 and section 11: a child holds no grant its parent lacks. Its tools and
  * paths are its catalogue role's narrowed to its parent's (`childParameters`),
@@ -965,9 +1041,17 @@ function checkDelegatedEgress(config: Config): readonly string[] {
       for (const binding of config.egress.bindings) {
         if (!binding.roles.includes(child.name)) continue;
         for (const host of binding.hosts) {
-          if (!config.egress.bindings.some((other) => other.secret === binding.secret && other.hosts.includes(host) && other.roles.includes(parent.name))) {
+          const parents = config.egress.bindings.filter((other) => other.secret === binding.secret && other.hosts.includes(host) && other.roles.includes(parent.name));
+          if (parents.length === 0) {
             problems.push(`secret "${binding.secret}" is bound to ${host} for role "${child.name}" and not for role "${parent.name}", which may start "${child.name}" with tools (L4)`);
+          } else if (!parents.some((other) => scopeCoversScope(other.requests, binding.requests))) {
+            problems.push(`secret "${binding.secret}" is bound to more of the requests to ${host} for role "${child.name}" than for role "${parent.name}", which may start "${child.name}" with tools (L4)`);
           }
+        }
+      }
+      for (const credential of config.egress.credentials) {
+        if (credential.handOut.kind === 'ToRoles' && credential.handOut.roles.includes(child.name) && !credential.handOut.roles.includes(parent.name)) {
+          problems.push(`the token of credential "${credential.id}" is handed out to role "${child.name}" and not to role "${parent.name}", which may start "${child.name}" with tools (L4)`);
         }
       }
     }
@@ -1187,6 +1271,11 @@ function checkSelfImprovement(config: Config): readonly string[] {
   }
   const { evaluator } = settings;
   for (const problem of checkRepositoryRules(repository, evaluator, config.egress.rules, config.egress.bindings)) problems.push(`selfImprovement.repository: ${problem}`);
+  // A token handed out is in the agent's conversation; the repository host's credential is the repository role's alone.
+  for (const credential of config.egress.credentials) {
+    const atRepository = config.egress.bindings.some((binding) => binding.secret === credential.id && binding.hosts.includes(repository.host));
+    if (atRepository && credential.handOut.kind === 'ToRoles') problems.push(`selfImprovement.repository: the token of credential "${credential.id}" is bound to the repository host and handed out; the repository host's credential is never handed out`);
+  }
   problems.push(...checkEvaluator(evaluator, repository, config));
   return problems;
 }

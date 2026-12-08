@@ -13,6 +13,7 @@ import type {
   EgressRequest,
   EgressRule,
   HttpMethod,
+  HttpsUrl,
   Option,
   RoleName,
   SecretBinding,
@@ -25,7 +26,7 @@ import { compileSecretPatterns } from './patterns.ts';
 import type { SecretPatterns, SecretValue } from './patterns.ts';
 import { redactTextWith, redactUrlTextWith } from './redact.ts';
 import { matchRule } from './rules.ts';
-import { findSecretInRequestWith, isBoundTo, selectBinding } from './secrets.ts';
+import { findSecretInRequestWith, mayCarry, selectBinding } from './secrets.ts';
 import { formatHttpsUrl, isNormalHttpsUrl } from './url.ts';
 
 export type EgressDecision =
@@ -44,9 +45,10 @@ export function requestSize(request: EgressRequest): number {
 }
 
 /**
- * Decides one request. `secrets` are all the secret values the proxy holds;
- * those the destination is not bound to, for this role, are looked for in the
- * request (E6).
+ * Decides one request. `secrets` are all the secret values the proxy holds,
+ * the tokens it has minted among them. The request is refused if it holds any
+ * of them that its caller may not send (E6, `mayCarry`): the one the proxy
+ * attaches is put in after this, in place of whatever the caller sent there.
  */
 export function decide(
   parameters: EgressParameters,
@@ -68,9 +70,9 @@ export function decide(
   }
   const overBudget = checkBudgets(parameters.budgets, request.role, usage, requestSize(request));
   if (overBudget.kind === 'Some') return { kind: 'Deny', denial: overBudget.value, rule };
-  const binding = selectBinding(parameters.bindings, request.role, request.url.host);
-  const unbound = secrets.filter((secret) => !isBoundTo(parameters.bindings, secret.id, request.role, request.url.host));
-  const leaked = findSecretInRequestWith(compileSecretPatterns(unbound), request);
+  const binding = selectBinding(parameters.bindings, request.role, request.method, request.url);
+  const forbidden = secrets.filter((secret) => !mayCarry(parameters, request, secret.id));
+  const leaked = findSecretInRequestWith(compileSecretPatterns(forbidden), request);
   if (leaked.kind === 'Some') {
     return { kind: 'Deny', denial: { kind: 'SecretInRequest', secret: leaked.value, host: request.url.host }, rule };
   }
@@ -114,6 +116,23 @@ export type Hop =
     }
   /** A request was formed and nothing was sent. */
   | { readonly kind: 'NotSent'; readonly request: EgressRequest; readonly rule: Option<EgressRule>; readonly refusal: Refusal }
+  /**
+   * The proxy's own request for a credential's token (24.3), made for a
+   * request of `role` and charged to it. It carried the credential's input
+   * secret, `input`, as itself or as the signature it made.
+   */
+  | {
+      readonly kind: 'Exchange';
+      readonly caller: EgressCaller;
+      readonly role: RoleName;
+      readonly credential: SecretId;
+      readonly input: SecretId;
+      readonly method: HttpMethod;
+      readonly url: HttpsUrl;
+      readonly disposition: EgressDisposition;
+      readonly requestBytes: number;
+      readonly responseBytes: number;
+    }
   /** The request went to the transport. */
   | {
       readonly kind: 'Sent';
@@ -146,8 +165,11 @@ export function redactDenial(patterns: SecretPatterns, denial: EgressDenial): Eg
       return { kind: 'NotHttps', url: redactUrlTextWith(patterns, denial.url).text };
     case 'MalformedUrl':
       return { kind: 'MalformedUrl', url: redactUrlTextWith(patterns, denial.url).text, detail: denial.detail };
+    case 'CredentialUnavailable':
+      return { ...denial, detail: redactTextWith(patterns, denial.detail).text };
     case 'SecretInRequest':
     case 'SecretUnavailable':
+    case 'PartialResponse':
     case 'BudgetExceeded':
     case 'TooManyRedirects':
     case 'ResponseTooLarge':
@@ -205,6 +227,20 @@ export function recordHop(patterns: SecretPatterns, hop: Hop): EgressRecord {
         secret: { kind: 'NoSecret' },
         redactions: 0,
       };
+    case 'Exchange':
+      return {
+        caller: hop.caller,
+        role: hop.role,
+        rule: { kind: 'Exchange', credential: hop.credential },
+        method: hop.method,
+        host: hop.url.host,
+        path: hop.url.path,
+        disposition: redactDisposition(patterns, hop.disposition),
+        requestBytes: hop.requestBytes,
+        responseBytes: hop.responseBytes,
+        secret: { kind: 'Attached', id: hop.input },
+        redactions: 0,
+      };
     case 'Sent':
       return {
         caller: hop.request.caller,
@@ -234,9 +270,13 @@ export function describeDenial(denial: EgressDenial): string {
     case 'MalformedUrl':
       return `egress denied: ${denial.detail}: ${denial.url}`;
     case 'SecretInRequest':
-      return `egress denied: the request to ${denial.host} contains the value of secret ${denial.secret}, which is not bound to that host`;
+      return `egress denied: the request to ${denial.host} contains the value of secret ${denial.secret}, which no request may carry there: the proxy attaches secrets, callers never send them`;
     case 'SecretUnavailable':
       return `egress denied: secret ${denial.secret} is bound in configuration but could not be read from the secret store, or its value is empty or holds a line break, a NUL or a character a header cannot carry`;
+    case 'CredentialUnavailable':
+      return `egress denied: the token of credential ${denial.secret} could not be obtained: ${denial.detail}`;
+    case 'PartialResponse':
+      return 'egress denied: the upstream answered with part of a resource (206) to a request that carried a secret; only whole responses are taken';
     case 'BudgetExceeded':
       return `egress denied: the ${budgetWord(denial.budget)} budget of the ${denial.scope === 'Session' ? 'session' : 'role'} is exhausted`;
     case 'TooManyRedirects':

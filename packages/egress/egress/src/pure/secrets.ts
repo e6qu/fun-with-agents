@@ -2,9 +2,12 @@
 
 import { none, some, toBase64, utf8Encode } from '@fwa/core';
 import type {
+  BindingScope,
+  EgressParameters,
   EgressRequest,
-  HostName,
   HttpHeader,
+  HttpMethod,
+  HttpsUrl,
   Option,
   RoleName,
   SecretAttachment,
@@ -14,23 +17,44 @@ import type {
 import { isHeaderValue, withoutHeaders } from './headers.ts';
 import { compileSecretPatterns, findSecretInBytes, findSecretInText } from './patterns.ts';
 import type { SecretPatterns, SecretValue } from './patterns.ts';
+import { pathAllowed } from './rules.ts';
 import { formatHttpsUrl } from './url.ts';
 
+/** True when a binding's scope takes in a request with this method and path. */
+export function scopeCovers(scope: BindingScope, method: HttpMethod, path: string): boolean {
+  return scope.kind === 'Every' || (scope.methods.includes(method) && scope.paths.some((allowed) => pathAllowed(path, allowed)));
+}
+
+/** True when `binding` attaches its secret to a request of `role` with this method to this URL. */
+export function bindingCovers(binding: SecretBinding, role: RoleName, method: HttpMethod, url: HttpsUrl): boolean {
+  return binding.hosts.includes(url.host) && binding.roles.includes(role) && scopeCovers(binding.requests, method, url.path);
+}
+
 /**
- * The binding whose hosts include `host` and whose roles include `role`: the
+ * The binding that covers the request's role, host, method and path: the
  * first in configuration order. `checkEgressParameters` reports configurations
- * in which two bindings cover the same host and role.
+ * in which two bindings could cover one request.
  */
-export function selectBinding(bindings: readonly SecretBinding[], role: RoleName, host: HostName): Option<SecretBinding> {
+export function selectBinding(bindings: readonly SecretBinding[], role: RoleName, method: HttpMethod, url: HttpsUrl): Option<SecretBinding> {
   for (const binding of bindings) {
-    if (binding.hosts.includes(host) && binding.roles.includes(role)) return some(binding);
+    if (bindingCovers(binding, role, method, url)) return some(binding);
   }
   return none;
 }
 
-/** True when some binding lets `secret` be sent to `host` on behalf of `role`. */
-export function isBoundTo(bindings: readonly SecretBinding[], secret: SecretId, role: RoleName, host: HostName): boolean {
-  return bindings.some((binding) => binding.secret === secret && binding.hosts.includes(host) && binding.roles.includes(role));
+/**
+ * Whether the caller may have put the value of `secret` in this request
+ * itself (E6). A caller is never given a secret, so the answer is no, with
+ * one exception: the token of a credential handed out to the request's role
+ * (24.3). That token may go where the credential's bindings take it, and in
+ * the requests that carry the role's conversation, to the model and to the
+ * decision service, since the conversation holds it once it was handed out.
+ */
+export function mayCarry(parameters: EgressParameters, request: EgressRequest, secret: SecretId): boolean {
+  const credential = parameters.credentials.find((candidate) => candidate.id === secret);
+  if (credential === undefined || credential.handOut.kind === 'Never' || !credential.handOut.roles.includes(request.role)) return false;
+  if (request.caller.kind === 'Model' || request.caller.kind === 'Decision') return true;
+  return parameters.bindings.some((binding) => binding.secret === secret && bindingCovers(binding, request.role, request.method, request.url));
 }
 
 /** The header an attachment writes the secret in. */
@@ -56,8 +80,16 @@ export function isAttachableSecret(bindings: readonly SecretBinding[], secret: S
 }
 
 /**
+ * The headers a caller may not send with a secret: a range asks for part of
+ * a response, and a secret a service echoes, cut into parts, is one the
+ * redactor cannot recognise (E7).
+ */
+const RANGE_HEADERS: readonly string[] = ['Range', 'If-Range'];
+
+/**
  * Puts the secret where the binding says, replacing every header of the same
- * name the caller supplied, whatever its case.
+ * name the caller supplied, whatever its case. A range the caller asked for is
+ * dropped, so the whole response comes back to be redacted.
  */
 export function attachSecret(
   headers: readonly HttpHeader[],
@@ -70,7 +102,7 @@ export function attachSecret(
       ? `Basic ${toBase64(utf8Encode(`${attachment.username}:${secretValue}`))}`
       : `${attachment.prefix}${secretValue}`;
   const fixed = attachment.kind === 'HeaderAndFixed' ? attachment.fixed.map((header) => ({ name: header.name, value: header.value })) : [];
-  return [...withoutHeaders(headers, attachedHeaderNames(attachment)), { name, value }, ...fixed];
+  return [...withoutHeaders(headers, [...attachedHeaderNames(attachment), ...RANGE_HEADERS]), { name, value }, ...fixed];
 }
 
 export function findSecretInRequestWith(patterns: SecretPatterns, request: EgressRequest): Option<SecretId> {
@@ -89,8 +121,8 @@ export function findSecretInRequestWith(patterns: SecretPatterns, request: Egres
 
 /**
  * The first of `secrets` whose value appears in the request's URL, in a header
- * or in the body: as it is, percent-encoded, or inside base64 or base64url
- * text. Used for the secrets the request's destination is not bound to (E6).
+ * or in the body: as it is, percent-encoded, in hexadecimal, or inside base64
+ * or base64url text (E6).
  */
 export function findSecretInRequest(request: EgressRequest, secrets: readonly SecretValue[]): Option<SecretId> {
   return findSecretInRequestWith(compileSecretPatterns(secrets), request);

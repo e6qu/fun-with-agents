@@ -40,6 +40,9 @@ const call: CallContext = {
     request: () => {
       throw new Error('the indexing tool does not use the network');
     },
+    handOut: () => {
+      throw new Error('the indexing tool hands out no token');
+    },
   },
   parameters: parameters(),
   signal: new AbortController().signal,

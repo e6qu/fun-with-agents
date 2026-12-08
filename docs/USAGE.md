@@ -168,6 +168,38 @@ deno run --no-prompt --allow-read=examples/config.claude.json,$HOME/.fwa-sandbox
 exits 0 only when the permission model refused every attempt: network, a process, a file outside its
 directory, the environment, a secret, code made from text, and a start when not confined.
 
+## Secrets and tokens
+
+The agent never holds a key: the egress proxy attaches it to the requests its binding covers
+(section 24.3). A binding's `requests` narrows that to some methods and paths on its hosts:
+
+```json
+{ "secret": "model-key", "hosts": ["api.anthropic.com"],
+  "requests": { "kind": "Only", "methods": ["POST"], "paths": [{ "pathPrefix": "/v1/messages" }] },
+  "attach": { "kind": "Header", "header": "x-api-key", "prefix": "" }, "roles": ["lead"] }
+```
+
+For a short-lived token in place of a static key, list a credential in `egress.credentials` and bind
+its id. The proxy mints the token from a secret only it reads, renews it before it expires, and
+records each request for one. A GitHub App installation token for one repository:
+
+```json
+{ "kind": "GitHubAppInstallation", "id": "github-app", "apiHost": "api.github.com",
+  "appId": "123456", "installationId": "7890123", "privateKey": "github-app-key",
+  "repositories": ["app"], "permissions": [{ "name": "contents", "access": "write" }],
+  "handOut": { "kind": "Never" } }
+```
+
+`github-app-key` is a secret of the store (the App's PEM key, in `secrets.names`); a binding names
+`github-app`. An OAuth 2.0 client is `OAuthClientCredentials`, with `tokenUrl`, `clientId`,
+`clientSecret`, `clientAuthentication` (`Basic` or `Body`), `scopes` and `unstatedLifetimeMs`. No rule
+may let a role reach a credential's token endpoint, and no binding may name what it is minted from.
+
+A program that must hold the token itself gets it when the credential says
+`"handOut": { "kind": "ToRoles", "roles": ["implementer"] }` and the role has the `credential_token`
+tool. The token lives at most an hour; a stored secret is never handed out. The agent may then send
+it to the model and where the credential's bindings go, and nowhere else.
+
 ## Decision models
 
 A decision model (section 27) screens tool calls, tool output and stops, and settles judged

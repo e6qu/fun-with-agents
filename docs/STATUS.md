@@ -58,6 +58,10 @@ New chunks written for a one-line edit in mid-file:
 ### Egress, policy and providers
 
 - **The egress proxy** carries all traffic, model calls included, attaches secrets and redacts them.
+- **Scoped bindings and minted credentials (24.3)**: a binding covers some methods and paths of its
+  hosts; GitHub App installation tokens and OAuth client-credentials tokens are minted, renewed,
+  recorded as `Exchange` requests and, where configured, handed out with `credential_token`
+  (`egress/test/credentials.test.ts`).
 - **Claude and OpenAI** through their official SDKs.
 - **`fwa policy --config <file>` (30.7, Y2)**, a pure function (`runtime/src/config/policy-report.ts`);
   `chat` and `serve` print its summary. Every denial names its rule or missing grant
@@ -379,6 +383,17 @@ already describes is not repeated.
 ### Egress and the proxy
 
 - **A missing bound secret is a typed denial** (`SecretUnavailable`), not retried.
+- **Minted credentials are GitHub App installations and OAuth client credentials only.** No
+  refresh-token grant (it needs a person once, and a stored token that lives on), no request
+  signing (AWS SigV4 and the like), and no token attached as a query parameter.
+- **Tokens are tested against a fake GitHub and token endpoint**, not the real ones: the JSON Web
+  Token is checked with the key's public half, and the request shapes against GitHub's and RFC
+  6749's documentation.
+- **A GitHub App token on the wasmtime host is untested**: signing needs WebCrypto to import an RSA
+  key as PKCS #8, which the engine ComponentizeJS builds on may not do; a key it does not take is a
+  `CredentialUnavailable` that says so. OAuth credentials sign nothing.
+- **A token handed out works for its hour wherever the agent puts it**; the scan refuses it in a
+  request elsewhere only in the forms it knows (24.3).
 - **Egress hooks (26.3, M7)** judge each request as its caller made it; a redirect re-enters the
   rules, not the hooks, and in `relay` mode the relay follows redirects unseen. Model and judge
   calls are not exempt; filter a hook by host to skip them.

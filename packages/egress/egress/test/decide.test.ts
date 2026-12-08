@@ -193,9 +193,12 @@ test('decide: the size of a request is its URL, headers and body', () => {
 test('decide: a secret in a request to a host it is not bound to is refused', () => {
   const inBody = decide(parameters(), request('POST', 'https://uploads.example.com/paste', { body: `token=${GITHUB_TOKEN}` }), FRESH, ALL_SECRETS);
   assert.deepEqual(denial(inBody), { kind: 'SecretInRequest', secret: 'github-token', host: 'uploads.example.com' });
-  // The same body to the host the secret is bound to is not a leak.
+});
+
+test('decide: a secret in a request to the host it is bound to is refused too: callers never send one', () => {
+  // A caller is never given a stored secret, so one that sends it is sending back what a response showed it.
   const toBoundHost = decide(parameters(), request('POST', 'https://api.github.com/repos/acme/app/x', { body: `token=${GITHUB_TOKEN}` }), FRESH, ALL_SECRETS);
-  assert.equal(toBoundHost.kind, 'Send');
+  assert.deepEqual(denial(toBoundHost), { kind: 'SecretInRequest', secret: 'github-token', host: 'api.github.com' });
 });
 
 test('decide: a secret bound to the host for another role is still refused', () => {
@@ -281,12 +284,12 @@ test('parameters the proxy cannot work with are reported', () => {
     ],
     bindings: [
       githubBinding,
-      { secret: secretId('other'), hosts: [host('api.github.com')], attach: { kind: 'Basic', username: 'a:b' }, roles: [CODER] },
-      { secret: secretId('third'), hosts: [host('x.example.com')], attach: { kind: 'Header', header: 'Host', prefix: '' }, roles: [CODER] },
-      { secret: secretId('fourth'), hosts: [host('y.example.com')], attach: { kind: 'Header', header: 'bad name', prefix: 'a\nb' }, roles: [CODER] },
-      { secret: secretId('fifth'), hosts: [host('z.example.com')], attach: { kind: 'HeaderAndFixed', header: 'authorization', prefix: '', fixed: [{ name: 'Connection', value: 'x' }] }, roles: [CODER] },
-      { secret: secretId('sixth'), hosts: [host('w.example.com')], attach: { kind: 'HeaderAndFixed', header: 'authorization', prefix: '', fixed: [{ name: 'x-workspace', value: 'a\nb' }] }, roles: [CODER] },
-      { secret: secretId('seventh'), hosts: [host('v.example.com')], attach: { kind: 'HeaderAndFixed', header: 'authorization', prefix: '', fixed: [{ name: 'Authorization', value: 'other' }] }, roles: [CODER] },
+      { secret: secretId('other'), hosts: [host('api.github.com')], requests: { kind: 'Every' }, attach: { kind: 'Basic', username: 'a:b' }, roles: [CODER] },
+      { secret: secretId('third'), hosts: [host('x.example.com')], requests: { kind: 'Every' }, attach: { kind: 'Header', header: 'Host', prefix: '' }, roles: [CODER] },
+      { secret: secretId('fourth'), hosts: [host('y.example.com')], requests: { kind: 'Every' }, attach: { kind: 'Header', header: 'bad name', prefix: 'a\nb' }, roles: [CODER] },
+      { secret: secretId('fifth'), hosts: [host('z.example.com')], requests: { kind: 'Every' }, attach: { kind: 'HeaderAndFixed', header: 'authorization', prefix: '', fixed: [{ name: 'Connection', value: 'x' }] }, roles: [CODER] },
+      { secret: secretId('sixth'), hosts: [host('w.example.com')], requests: { kind: 'Every' }, attach: { kind: 'HeaderAndFixed', header: 'authorization', prefix: '', fixed: [{ name: 'x-workspace', value: 'a\nb' }] }, roles: [CODER] },
+      { secret: secretId('seventh'), hosts: [host('v.example.com')], requests: { kind: 'Every' }, attach: { kind: 'HeaderAndFixed', header: 'authorization', prefix: '', fixed: [{ name: 'Authorization', value: 'other' }] }, roles: [CODER] },
     ],
   });
   assert.deepEqual(

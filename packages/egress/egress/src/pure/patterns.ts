@@ -8,6 +8,8 @@
 //     again with a space written as `+`;
 //   - the value as it is written inside a JSON string, with and without the
 //     optional `\/` escape;
+//   - the value's bytes in hexadecimal, lower- and upper-case, as a service
+//     that echoes a request may show them (a dump of its bytes);
 //   - the value inside base64 and base64url text. Base64 encodes three bytes
 //     at a time, so a value can sit at three alignments. For each alignment the
 //     pattern is the run of characters fixed by the value alone, which is found
@@ -103,6 +105,12 @@ function base64Forms(bytes: Uint8Array): readonly string[] {
   return forms;
 }
 
+function hexOf(bytes: Uint8Array, digits: string): string {
+  let out = '';
+  for (const byte of bytes) out += `${digits.charAt(byte >> 4)}${digits.charAt(byte & 15)}`;
+  return out;
+}
+
 function toBase64Url(text: string): string {
   return text.replaceAll('+', '-').replaceAll('/', '_');
 }
@@ -121,6 +129,7 @@ export function secretPatterns(secret: SecretValue): readonly SecretPattern[] {
   }
   if (secret.value.includes(' ')) derived.push(secret.value.replaceAll(' ', '+'));
   derived.push(jsonEscape(secret.value, false), jsonEscape(secret.value, true));
+  derived.push(hexOf(raw, HEX_LOWER), hexOf(raw, HEX_UPPER));
   for (const form of base64Forms(raw)) derived.push(form, toBase64Url(form));
   for (const text of derived) {
     if (text.length < MIN_ENCODED_PATTERN_BYTES || seen.includes(text)) continue;

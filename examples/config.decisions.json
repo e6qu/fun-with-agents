@@ -1018,6 +1018,17 @@
         "hosts": [
           "api.anthropic.com"
         ],
+        "requests": {
+          "kind": "Only",
+          "methods": [
+            "POST"
+          ],
+          "paths": [
+            {
+              "pathPrefix": "/v1/messages"
+            }
+          ]
+        },
         "attach": {
           "kind": "Header",
           "header": "authorization",
@@ -1037,6 +1048,17 @@
         "hosts": [
           "api.typesafe.ai"
         ],
+        "requests": {
+          "kind": "Only",
+          "methods": [
+            "POST"
+          ],
+          "paths": [
+            {
+              "pathExact": "/v1/systemone"
+            }
+          ]
+        },
         "attach": {
           "kind": "Header",
           "header": "authorization",
@@ -1047,6 +1069,7 @@
         ]
       }
     ],
+    "credentials": [],
     "budgets": {
       "perSession": {
         "requests": 2000,

@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
-import { environmentSecrets, fetchTransport, relayHandler, signalRedactor } from '@fwa/egress';
+import { createCredentialMint, environmentSecrets, fetchTransport, relayHandler, signalRedactor } from '@fwa/egress';
 import type { Telemetry } from '@fwa/ports';
 import { describeConfigError, parseRelaySettings, relayObserver } from '@fwa/runtime';
 import { buildVersion, openProcessSignals, sampleMemoryEvery, stderrTelemetry } from '../observability/process-signals.ts';
@@ -66,10 +66,13 @@ export async function startRelay(options: RelayStart): Promise<RunningServer> {
     attributes: [],
     now: options.now,
   });
+  const transport = fetchTransport(options.fetch);
   const handler = await relayHandler({
     parameters: config.egress,
     secrets,
-    transport: fetchTransport(options.fetch),
+    transport,
+    // One mint for the relay: the calls it serves share the tokens it holds (24.3).
+    mint: createCredentialMint({ transport, now: options.now }),
     appOrigin: config.browser.appOrigin,
     token: options.token,
     maxRequestBytes: options.maxRequestBytes,

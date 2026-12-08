@@ -16,7 +16,7 @@ import { get as getSecret } from 'fwa:host/secrets@0.1.0';
 import { Millis, err, none, ok } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
-import { createEgressProxy, fetchTransport, signalRedactor } from '@fwa/egress';
+import { createCredentialMint, createEgressProxy, fetchTransport, signalRedactor } from '@fwa/egress';
 import type { Secrets } from '@fwa/egress';
 import { QUICKJS_STACK_BYTES, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
 import type { AssembledSession } from '@fwa/host-node/assemble';
@@ -162,13 +162,15 @@ export function sessionExport(providers: readonly ModelProvider[]): {
       hostSecrets(config),
     );
     const telemetry = observed(consoleTelemetry(console, SIGNALS_KEPT), config.observability, redact);
+    const transport = fetchTransport(outbound);
+    const mint = createCredentialMint({ transport, now: timers.now });
     const assembled = await assembleSession({
       session: opening.session,
       config,
       self: self.value,
       store,
       facts,
-      egress: (initialUsage) => createEgressProxy({ parameters: config.egress, secrets: hostSecrets(config), transport: fetchTransport(outbound), initialUsage }),
+      egress: (initialUsage) => createEgressProxy({ parameters: config.egress, secrets: hostSecrets(config), transport, mint, initialUsage }),
       // No executors run here (7.3): no WASI tools, no compiled Python package can load, and no type check.
       profile: {
         wasiTools: 'NotOnThisHost',

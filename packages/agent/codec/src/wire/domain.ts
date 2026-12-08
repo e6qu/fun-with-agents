@@ -465,7 +465,7 @@ export const httpMethod = oneOf(HTTP_METHODS);
 export const httpsUrl: Codec<HttpsUrl> = fields<HttpsUrl>({ host: hostName, path: string, query: string });
 export const httpHeader: Codec<HttpHeader> = fields<HttpHeader>({ name: string, value: string });
 
-const egressCaller: Codec<EgressCaller> = tagged<EgressCaller, 'kind'>('kind', {
+export const egressCaller: Codec<EgressCaller> = tagged<EgressCaller, 'kind'>('kind', {
   Tool: { effect: effectId },
   Model: { effect: effectId },
   Sandbox: { execution: effectId },
@@ -489,6 +489,8 @@ export const egressDenial: Codec<EgressDenial> = tagged<EgressDenial, 'kind'>('k
   MalformedUrl: { url: string, detail: string },
   SecretInRequest: { secret: secretId, host: string },
   SecretUnavailable: { secret: secretId },
+  CredentialUnavailable: { secret: secretId, detail: string },
+  PartialResponse: {},
   BudgetExceeded: { scope: oneOf(['Session', 'Role']), budget: oneOf(['Requests', 'Bytes', 'Spend']) },
   TooManyRedirects: { limit: integer },
   ResponseTooLarge: { limit: integer },
@@ -504,7 +506,7 @@ const egressDisposition: Codec<EgressDisposition> = tagged<EgressDisposition, 'k
 export const egressRecord: Codec<EgressRecord> = fields<EgressRecord>({
   caller: egressCaller,
   role: roleName,
-  rule: tagged<EgressRecord['rule'], 'kind'>('kind', { Matched: { id: string }, NoRule: {} }),
+  rule: tagged<EgressRecord['rule'], 'kind'>('kind', { Matched: { id: string }, NoRule: {}, Exchange: { credential: secretId } }),
   method: httpMethod,
   host: string,
   path: string,

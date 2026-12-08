@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import { CORRELATION, EffectId, RoleName, SIGNAL_COMPONENTS, attributeOf, formatTraceparent, none, some, textPayload } from '@fwa/core';
 import type { EgressRequest, Option, Signal, SignalQuery, TraceContext } from '@fwa/core';
 import { client, otlp, parseJson } from '@fwa/codec';
-import { environmentSecrets, fetchTransport, parseHttpsUrl, relayEgressProxy, relayHandler, signalRedactor } from '@fwa/egress';
+import { createCredentialMint, environmentSecrets, fetchTransport, parseHttpsUrl, relayEgressProxy, relayHandler, signalRedactor } from '@fwa/egress';
 import { readListed, readSignalDirectory, scanDirectory, silentTelemetry } from '@fwa/host-node';
 import { startRelay } from '@fwa/host-node/relay';
 import { anthropicProvider } from '@fwa/provider-anthropic';
@@ -466,6 +466,7 @@ test("a relay's signals continue the caller's trace and hold no secret's value, 
     parameters: settings.value.egress,
     secrets,
     transport: fetchTransport(echoing),
+    mint: createCredentialMint({ transport: fetchTransport(echoing), now: Date.now }),
     appOrigin: APP,
     token: RELAY_TOKEN,
     maxRequestBytes: 100_000,

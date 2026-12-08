@@ -25,6 +25,7 @@ import {
   REVIEWER,
   secretId,
   text,
+  url,
 } from './support.ts';
 
 const bearer: SecretAttachment = { kind: 'Header', header: 'Authorization', prefix: 'Bearer ' };
@@ -33,11 +34,11 @@ const base64url = (value: string): string => Buffer.from(value).toString('base64
 
 test('a binding is selected by destination host and role', () => {
   const bindings = [githubBinding, modelBinding];
-  assert.deepEqual(selectBinding(bindings, CODER, host('api.github.com')), { kind: 'Some', value: githubBinding });
-  assert.deepEqual(selectBinding(bindings, CODER, host('api.model.example')), { kind: 'Some', value: modelBinding });
-  assert.deepEqual(selectBinding(bindings, CODER, host('uploads.github.com')), { kind: 'None' });
-  assert.deepEqual(selectBinding(bindings, REVIEWER, host('api.github.com')), { kind: 'None' });
-  assert.deepEqual(selectBinding([], CODER, host('api.github.com')), { kind: 'None' });
+  assert.deepEqual(selectBinding(bindings, CODER, 'GET', url('https://api.github.com/repos/acme/app')), { kind: 'Some', value: githubBinding });
+  assert.deepEqual(selectBinding(bindings, CODER, 'POST', url('https://api.model.example/v1/messages')), { kind: 'Some', value: modelBinding });
+  assert.deepEqual(selectBinding(bindings, CODER, 'GET', url('https://uploads.github.com/')), { kind: 'None' });
+  assert.deepEqual(selectBinding(bindings, REVIEWER, 'GET', url('https://api.github.com/')), { kind: 'None' });
+  assert.deepEqual(selectBinding([], CODER, 'GET', url('https://api.github.com/')), { kind: 'None' });
 });
 
 test('attaching a header secret replaces whatever the caller put there, in any case', () => {

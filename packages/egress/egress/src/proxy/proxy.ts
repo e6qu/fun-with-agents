@@ -4,9 +4,11 @@
 //
 // `request` and `fetchFor` share one path, `hop`: every request and every
 // redirect is decided by `decideHop`, the secret is attached immediately before
-// the transport is called, and the response leaves through the redactor.
+// the transport is called, and the response leaves through the redactor. A
+// binding that names a minted credential has its token from the mint, which
+// the host gives every proxy it makes (24.3).
 
-import { absurd, concatBytes, HTTP_METHODS, isNonEmpty, MediaType, none, OCTET_STREAM, some } from '@fwa/core';
+import { absurd, concatBytes, credentialInputs, HANDED_OUT_MAX_LIFETIME_MS, HTTP_METHODS, isNonEmpty, MediaType, none, OCTET_STREAM, some } from '@fwa/core';
 import type {
   EgressCaller,
   EgressDenial,
@@ -19,6 +21,7 @@ import type {
   HttpHeader,
   HttpMethod,
   MicroUsd,
+  MintedCredential,
   NonEmptyArray,
   Option,
   RoleName,
@@ -28,6 +31,7 @@ import {
   addUsage,
   attachSecret,
   boundSecret,
+  checkBudgets,
   checkEgressParameters,
   compileSecretPatterns,
   createRedactorWith,
@@ -48,9 +52,12 @@ import {
   redirectStep,
   requestSize,
   returnableHeaders,
+  usageOfRecord,
   ZERO_USAGE,
 } from '../pure/index.ts';
-import type { Hop, SecretPatterns, SecretValue } from '../pure/index.ts';
+import type { Hop, SecretValue } from '../pure/index.ts';
+import type { MintedToken } from './exchange.ts';
+import type { CredentialMint, ExchangeWatch } from './mint.ts';
 import type { Secrets } from './secrets.ts';
 import type { Transport, TransportResponse } from './transport.ts';
 
@@ -64,9 +71,41 @@ export interface EgressProxyOptions {
   readonly parameters: EgressParameters;
   readonly secrets: Secrets;
   readonly transport: Transport;
+  /** Where minted credentials' tokens come from: the host's one mint, shared by every proxy it makes. */
+  readonly mint: CredentialMint;
   /** The counters to continue from: zero for a new session, the logged totals after a recovery. */
   readonly initialUsage: EgressUsageSnapshot;
 }
+
+/** An agent's request for the token of a credential the configuration hands out (24.3). */
+export interface HandOutRequest {
+  readonly caller: EgressCaller;
+  readonly role: RoleName;
+  readonly credential: SecretId;
+}
+
+export type HandOutAnswer =
+  /** `expiresAt` is when the token stops working, in milliseconds since the epoch. */
+  | { readonly kind: 'HandedOut'; readonly token: string; readonly expiresAt: number }
+  | { readonly kind: 'Withheld'; readonly detail: string };
+
+/** A hand-out, with the records of the proxy's own request for a new token, when it made one. */
+export type HandOutOutcome = HandOutAnswer & { readonly records: readonly EgressRecord[] };
+
+/** A hand-out whose records are told as they are made, as `OpenEgress` tells a request's. */
+export type OpenHandOut = (
+  request: HandOutRequest,
+  signal: AbortSignal,
+  onRecord: (record: EgressRecord) => void,
+  onSending: (record: EgressRecord) => void,
+) => Promise<HandOutAnswer>;
+
+/**
+ * How much longer than an hour a token handed out may seem to live, for a
+ * clock here that is behind the issuer's: GitHub makes its tokens live exactly
+ * an hour by its own clock.
+ */
+export const HAND_OUT_CLOCK_LEEWAY_MS = 300_000;
 
 export interface EgressProxy {
   /** One logical request, buffered. Never rejects for a domain failure. */
@@ -87,6 +126,12 @@ export interface EgressProxy {
    * one that holds a secret. The values are read once, when this is called.
    */
   readonly redactor: () => Promise<(text: string) => { readonly text: string; readonly redactions: number }>;
+  /**
+   * The current token of a minted credential, for an agent of a role the
+   * configuration hands it out to, with at most an hour to live (24.3). A
+   * stored secret is never handed out. Never rejects for a domain failure.
+   */
+  readonly handOut: (request: HandOutRequest, signal: AbortSignal) => Promise<HandOutOutcome>;
 }
 
 /**
@@ -95,6 +140,7 @@ export interface EgressProxy {
  */
 export interface StreamingEgressProxy extends EgressProxy {
   readonly open: OpenEgress;
+  readonly openHandOut: OpenHandOut;
 }
 
 /**
@@ -134,9 +180,9 @@ export class EgressTransportError extends Error {
 }
 
 interface Loaded {
+  /** The secrets of the store the proxy uses: those bindings name, and those credentials are minted from. */
   readonly values: readonly SecretValue[];
-  readonly patterns: SecretPatterns;
-  /** Why the proxy cannot work: a secret named by a binding could not be read, or cannot be attached as it is. */
+  /** Why the proxy cannot work: a secret it uses could not be read, or a bound one cannot be attached as it is. */
   readonly unavailable: Option<SecretId>;
 }
 
@@ -351,7 +397,7 @@ export function egressOver(open: OpenEgress, unroutable: (hop: Extract<Hop, { re
 }
 
 export function createEgressProxy(options: EgressProxyOptions): StreamingEgressProxy {
-  const { parameters, secrets, transport } = options;
+  const { parameters, secrets, transport, mint } = options;
 
   const problems = checkEgressParameters(parameters);
   if (problems.length > 0) {
@@ -371,31 +417,82 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
     perRole.set(role, addUsage(roleUsage(role), delta));
   };
 
+  const credentialOf = (id: SecretId): MintedCredential | undefined => parameters.credentials.find((credential) => credential.id === id);
+  const inputIds = parameters.credentials.flatMap(credentialInputs);
   const secretIds: SecretId[] = [];
-  for (const binding of parameters.bindings) {
-    if (!secretIds.includes(binding.secret)) secretIds.push(binding.secret);
+  for (const id of [...parameters.bindings.map((binding) => binding.secret), ...inputIds]) {
+    if (credentialOf(id) === undefined && !secretIds.includes(id)) secretIds.push(id);
   }
 
-  /** Reads every bound secret. Values live only in the returned object, for one logical request. */
+  /**
+   * Reads every secret of the store the proxy uses. Values live only in the
+   * returned object, for one logical request. A credential's input is never
+   * attached, so only a bound secret has to be one a header can carry.
+   */
   const loadSecrets = async (): Promise<Loaded> => {
     const reads = await Promise.all(secretIds.map(async (id) => ({ id, read: await secrets.read(id) })));
     const values: SecretValue[] = [];
     let unavailable: Option<SecretId> = none;
     for (const { id, read } of reads) {
-      if (read.ok && read.value !== '' && isAttachableSecret(parameters.bindings, id, read.value)) {
+      if (read.ok && read.value !== '' && (inputIds.includes(id) || isAttachableSecret(parameters.bindings, id, read.value))) {
         values.push({ id, value: read.value });
       } else if (unavailable.kind === 'None') {
         unavailable = some(id);
       }
     }
-    return { values, patterns: compileSecretPatterns(values), unavailable };
+    return { values, unavailable };
   };
+
+  /** Every secret value the proxy holds now: those of the store, and every token minted that has not expired. */
+  const known = (loaded: Loaded): readonly SecretValue[] => [...loaded.values, ...mint.held()];
 
   const secretValue = (loaded: Loaded, id: SecretId): string => {
     const found = loaded.values.find((secret) => secret.id === id);
     if (found === undefined) throw new Error(`egress: secret ${id} was not loaded`);
     return found.value;
   };
+
+  const inputOf = (loaded: Loaded, credential: MintedCredential): string => {
+    const [input] = credentialInputs(credential);
+    if (input === undefined) throw new Error(`egress: credential ${credential.id} has no input`);
+    return secretValue(loaded, input);
+  };
+
+  /** Records and charges the requests for a token that a caller's request made. */
+  const watchFor = (caller: EgressCaller, role: RoleName, credential: SecretId, loaded: Loaded, emit: (record: EgressRecord) => void, sending: (record: EgressRecord) => void): ExchangeWatch => ({
+    sending: (exchange, input) => {
+      sending(
+        recordHop(compileSecretPatterns(known(loaded)), {
+          kind: 'Exchange',
+          caller,
+          role,
+          credential,
+          input,
+          method: exchange.method,
+          url: exchange.url,
+          disposition: { kind: 'TransportFailed', detail: 'the request was sent and its end was not recorded' },
+          requestBytes: exchange.countedBytes,
+          responseBytes: 0,
+        }),
+      );
+    },
+    ended: (exchange) => {
+      const record = recordHop(compileSecretPatterns(known(loaded)), {
+        kind: 'Exchange',
+        caller,
+        role,
+        credential,
+        input: exchange.input,
+        method: exchange.request.method,
+        url: exchange.request.url,
+        disposition: exchange.disposition,
+        requestBytes: exchange.request.countedBytes,
+        responseBytes: exchange.responseBytes,
+      });
+      charge(role, usageOfRecord(record));
+      emit(record);
+    },
+  });
 
   const hop = async (
     loaded: Loaded,
@@ -405,7 +502,8 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
     emit: (record: EgressRecord) => void,
     sending: (record: EgressRecord) => void,
   ): Promise<EgressStream> => {
-    const { patterns } = loaded;
+    let values = known(loaded);
+    let patterns = compileSecretPatterns(values);
     const refuse = (refused: Hop): Closed => {
       const record = recordHop(patterns, refused);
       emit(record);
@@ -421,17 +519,39 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
       });
     }
 
-    // From the decision to the charge there is no `await`: two requests cannot both take the last of a budget.
-    const usage = { session, role: roleUsage(request.role) };
-    const decision = decideHop(parameters, request, usage, loaded.values, redirectsFollowed);
+    let decision = decideHop(parameters, request, { session, role: roleUsage(request.role) }, values, redirectsFollowed);
     if (decision.kind === 'Deny') {
       return refuse({ kind: 'NotSent', request, rule: decision.rule, refusal: { kind: 'Denied', denial: decision.denial } });
     }
+    // A minted credential's token is had only for a request that would be sent with it.
+    const credential = decision.binding.kind === 'Some' ? credentialOf(decision.binding.value.secret) : undefined;
+    let minted: Option<MintedToken> = none;
+    if (credential !== undefined) {
+      const watch = watchFor(request.caller, request.role, credential.id, loaded, emit, sending);
+      const token = await mint.token(credential, inputOf(loaded, credential), watch, signal);
+      values = known(loaded);
+      patterns = compileSecretPatterns(values);
+      if (!token.ok) {
+        return refuse({
+          kind: 'NotSent',
+          request,
+          rule: some(decision.rule),
+          refusal: { kind: 'Denied', denial: { kind: 'CredentialUnavailable', secret: credential.id, detail: token.error } },
+        });
+      }
+      minted = some(token.value);
+      // Decided again, with the token among the values looked for, and the budgets as they are now.
+      decision = decideHop(parameters, request, { session, role: roleUsage(request.role) }, values, redirectsFollowed);
+      if (decision.kind === 'Deny') {
+        return refuse({ kind: 'NotSent', request, rule: decision.rule, refusal: { kind: 'Denied', denial: decision.denial } });
+      }
+    }
+    // From the last decision to the charge there is no `await`: two requests cannot both take the last of a budget.
     const { rule, binding } = decision;
     const forwardable = forwardableHeaders(request.headers);
     const headers =
       binding.kind === 'Some'
-        ? attachSecret(forwardable, binding.value.attach, secretValue(loaded, binding.value.secret))
+        ? attachSecret(forwardable, binding.value.attach, minted.kind === 'Some' ? minted.value.value : secretValue(loaded, binding.value.secret))
         : forwardable;
     if (malformedHeader(headers).kind === 'Some') {
       return refuse({
@@ -478,6 +598,17 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
     received(headersSize(response.headers));
     if (!Number.isInteger(status) || status < 200 || status > 599) {
       return refuse(sent({ kind: 'TransportFailed', detail: `the transport returned status ${String(status)}` }));
+    }
+    // A token the upstream no longer takes is not used again: the next request gets a new one.
+    if (status === 401 && credential !== undefined && minted.kind === 'Some') mint.invalidate(credential, minted.value.value);
+    // Part of a response could hold part of a reflected secret, which the redactor cannot recognise (E7).
+    if (status === 206 && binding.kind === 'Some') {
+      try {
+        await response.body.cancel();
+      } catch {
+        // Refused whether or not the body could be cancelled.
+      }
+      return refuse(sent({ kind: 'Denied', denial: { kind: 'PartialResponse' } }));
     }
 
     const redirect = redirectStep(request, status, response.headers);
@@ -587,22 +718,51 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
   };
 
   const open: OpenEgress = async (first, signal, onRecord, onSending) => hop(await loadSecrets(), first, 0, signal, onRecord, onSending);
-  const { request, fetchFor } = egressOver(open, async (unroutableHop) => recordHop((await loadSecrets()).patterns, unroutableHop));
+  const { request, fetchFor } = egressOver(open, async (unroutableHop) => recordHop(compileSecretPatterns(known(await loadSecrets())), unroutableHop));
+
+  const openHandOut: OpenHandOut = async (asked, signal, onRecord, onSending) => {
+    const loaded = await loadSecrets();
+    const withheld = (detail: string): HandOutAnswer => ({ kind: 'Withheld', detail: redactTextWith(compileSecretPatterns(known(loaded)), detail).text });
+    const credential = credentialOf(asked.credential);
+    if (credential === undefined) return withheld(`there is no credential ${asked.credential}: only a minted credential's token is handed out, never a stored secret`);
+    if (credential.handOut.kind === 'Never') return withheld(`the configuration hands out no token of credential ${credential.id}: the proxy attaches it to the requests its bindings cover`);
+    if (!credential.handOut.roles.includes(asked.role)) return withheld(`the configuration does not hand the token of credential ${credential.id} out to role ${asked.role}`);
+    if (loaded.unavailable.kind === 'Some') return withheld(describeDenial({ kind: 'SecretUnavailable', secret: loaded.unavailable.value }));
+    // A new token may have to be asked for, and that request is charged to the role.
+    const overBudget = checkBudgets(parameters.budgets, asked.role, { session, role: roleUsage(asked.role) }, 0);
+    if (overBudget.kind === 'Some') return withheld(describeDenial(overBudget.value));
+    const watch = watchFor(asked.caller, asked.role, credential.id, loaded, onRecord, onSending);
+    const token = await mint.token(credential, inputOf(loaded, credential), watch, signal);
+    if (!token.ok) return withheld(describeDenial({ kind: 'CredentialUnavailable', secret: credential.id, detail: token.error }));
+    const remaining = token.value.expiresAt - mint.now();
+    if (remaining > HANDED_OUT_MAX_LIFETIME_MS + HAND_OUT_CLOCK_LEEWAY_MS) {
+      return withheld(`the token of credential ${credential.id} lives ${String(Math.ceil(remaining / 60_000))} minutes more, and a token is handed out only with at most ${String(HANDED_OUT_MAX_LIFETIME_MS / 60_000)} minutes to live`);
+    }
+    return { kind: 'HandedOut', token: token.value.value, expiresAt: token.value.expiresAt };
+  };
+  const handOut: EgressProxy['handOut'] = async (asked, signal) => {
+    const records: EgressRecord[] = [];
+    const answer = await openHandOut(asked, signal, (record) => records.push(record), unnoticed);
+    return { ...answer, records };
+  };
 
   return {
     request,
     fetchFor,
     open,
+    openHandOut,
     usage: () => ({ session, perRole: [...perRole].map(([role, usage]) => ({ role, usage })) }),
     recordSpend: (role, amount) => {
       charge(role, { requests: 0, bytes: 0, spend: amount });
     },
+    handOut,
     redactor: async () => {
       const loaded = await loadSecrets();
       // Without every secret's value nothing can be shown to be free of them.
       if (loaded.unavailable.kind === 'Some') throw new Error(`egress: secret ${loaded.unavailable.value} could not be read or cannot be attached as it is, so nothing can be redacted`);
+      const patterns = compileSecretPatterns(known(loaded));
       return (text) => {
-        const redacted = redactTextWith(loaded.patterns, text);
+        const redacted = redactTextWith(patterns, text);
         return { text: redacted.text, redactions: redacted.redactions };
       };
     },

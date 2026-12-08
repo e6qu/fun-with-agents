@@ -14,7 +14,7 @@ import { dirname, join, resolve } from 'node:path';
 import { none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import type { client } from '@fwa/codec';
-import { createEgressProxy, environmentSecrets, fetchTransport, signalRedactor } from '@fwa/egress';
+import { createCredentialMint, createEgressProxy, environmentSecrets, fetchTransport, signalRedactor } from '@fwa/egress';
 import { openNodeSqlStore } from '@fwa/facts/node';
 import { MAIN_AGENT, RealmClient } from '@fwa/runtime';
 import type { Config, EvaluationPort, Observer, OpenedRealm, Session, SessionNotice, SessionToolHost } from '@fwa/runtime';
@@ -189,19 +189,15 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
     });
   };
 
+  const transport = fetchTransport(options.fetch);
+  const mint = createCredentialMint({ transport, now: nodeTimers.now });
   const assembled = await assembleSession({
     session: options.session,
     config,
     self: readSelfSources(options.host.name, options.host.commit),
     store,
     facts: factStore.value,
-    egress: (initialUsage) =>
-      createEgressProxy({
-        parameters: config.egress,
-        secrets,
-        transport: fetchTransport(options.fetch),
-        initialUsage,
-      }),
+    egress: (initialUsage) => createEgressProxy({ parameters: config.egress, secrets, transport, mint, initialUsage }),
     profile: RUN_TIME_PROFILE,
     quickjs: some(await compileQuickJs(readFileSync(quickjsPath))),
     pyodideLock: () => readFile(join(pyodide, 'pyodide-lock.json'), 'utf8'),

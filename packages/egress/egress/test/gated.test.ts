@@ -4,7 +4,7 @@ import { HookName } from '@fwa/core';
 import type { EgressRecord } from '@fwa/core';
 import { EgressDeniedError, EgressTransportError, createEgressProxy, gatedEgress } from '../src/index.ts';
 import type { EgressGate, GatedRequest, TransportRequest } from '../src/index.ts';
-import { CODER, caller, fakeTransport, NO_USAGE, parameters, request, secrets } from './support.ts';
+import { CODER, caller, fakeTransport, NO_USAGE, noMint, parameters, request, secrets } from './support.ts';
 import type { Reply } from './support.ts';
 
 const never = new AbortController().signal;
@@ -32,7 +32,7 @@ function noPost(): { readonly gate: EgressGate; readonly seen: string[] } {
 
 function gated(respond: (sent: TransportRequest) => Reply): { readonly egress: ReturnType<typeof gatedEgress>; readonly sent: TransportRequest[]; readonly seen: string[] } {
   const fake = fakeTransport(respond);
-  const proxy = createEgressProxy({ parameters: parameters(), secrets, transport: fake.transport, initialUsage: NO_USAGE });
+  const proxy = createEgressProxy({ parameters: parameters(), secrets, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE });
   const { gate, seen } = noPost();
   return { egress: gatedEgress(proxy, gate), sent: fake.sent, seen };
 }
