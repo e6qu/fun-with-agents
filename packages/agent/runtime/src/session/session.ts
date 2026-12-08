@@ -272,10 +272,6 @@ function toolStatus(outcome: ToolRunOutcome): SpanStatus {
 }
 
 /** A run asked for in a span carries it to the realm (OB2); one asked for outside any is sent without. */
-function traceArgument(trace: Option<TraceContext>): [] | [TraceContext] {
-  return trace.kind === 'Some' ? [trace.value] : [];
-}
-
 function retryable(failure: ModelFailure): boolean {
   return failure.kind === 'ProviderError' && (failure.status === 0 || failure.status === 408 || failure.status === 429 || failure.status >= 500);
 }
@@ -1408,7 +1404,7 @@ export class Session {
               // The realm's shell calls no tools; a call that came anyway is refused, never run as the hook.
               workspace.hostReturn(request.execution, call.index, call.index, { kind: 'Failed', content: textPayload('a command hook cannot call tools') });
             },
-            span.context,
+            { trace: some(span.context), started: () => runner.workStarted(effect.id) },
           ),
         );
         const answer: HookAnswer = { kind: 'Ran', end: result.end, stdout: octetPayload(result.stdout), stderr: octetPayload(result.stderr), changes: result.changes };
@@ -1469,7 +1465,7 @@ export class Session {
                 { kind: 'WorkspaceResult', at: timers.now(), effect: effect.id, body: { kind: 'HostCall', index: call.index, invocation, argHash: invocationHash(invocation) } },
                 false,
               );
-              }, span.context));
+              }, { trace: some(span.context), started: () => runner.workStarted(effect.id) }));
             } finally {
               running();
             }
@@ -1840,6 +1836,14 @@ export class Session {
    * limits. A call made from a running program names that program, which
    * waits for the answer.
    */
+  /**
+   * A program a tool call runs has started: the call's deadline counts from here (K4). A call made from
+   * a running program has no deadline of its own; that program's is already running.
+   */
+  private callStarted(call: CallContext): void {
+    if (call.caller.kind !== 'Code') this.agent(call.agent).runner.workStarted(call.effect);
+  }
+
   private async runIndexer(call: CallContext, language: IndexedLanguage, files: readonly WorkspacePath[]): Promise<IndexerRun> {
     const { workspace } = this.deps;
     const { parameters } = this.agent(call.agent);
@@ -1862,7 +1866,7 @@ export class Session {
       },
       // An indexer has no tools. One that asks for a tool is not the indexer.
       () => workspace.kill(execution, 'Ask'),
-      ...traceArgument(this.deps.traces.get(call.effect)),
+      { trace: this.deps.traces.get(call.effect), started: () => this.callStarted(call) },
     );
     if (signal.aborted) return { kind: 'Abandoned' };
     return { kind: 'Ended', end: result.end, value: result.value, stderr: result.stderr };
@@ -1897,7 +1901,7 @@ export class Session {
       },
       // The checker has no tools. One that asks for a tool is not the checker.
       () => workspace.kill(execution, 'Ask'),
-      ...traceArgument(trace),
+      { trace, started: () => this.callStarted(call) },
     );
     if (signal.aborted) return { kind: 'Abandoned' };
     if (result.end.kind !== 'Exited' || result.end.code !== 0 || result.value.kind === 'None') {

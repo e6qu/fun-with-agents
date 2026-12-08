@@ -15,7 +15,7 @@ import type { Observer } from '../observability/observer.ts';
 import { parseJson } from '@fwa/codec';
 import type { GitReply, GitRequest } from '@fwa/git';
 import { realmMessage, realmRequest } from '@fwa/ports';
-import type { HostCallRequest, KillMode, MountPiece, MountPlan, ProcessResult, RealmMessageBody, RealmRequestBody, WheelInstallRequest, Workspace } from '@fwa/ports';
+import type { ExecWatch, HostCallRequest, KillMode, MountPiece, MountPlan, ProcessResult, RealmMessageBody, RealmRequestBody, WheelInstallRequest, Workspace } from '@fwa/ports';
 
 /** What the client is told about one realm it started. */
 export interface RealmLinkEvents {
@@ -195,7 +195,7 @@ export class RealmClient implements Workspace {
     throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
   }
 
-  async exec(request: ExecRequest, onHostCall: (call: HostCallRequest) => void, trace?: TraceContext): Promise<ProcessResult> {
+  async exec(request: ExecRequest, onHostCall: (call: HostCallRequest) => void, watch?: ExecWatch): Promise<ProcessResult> {
     const empty = new Uint8Array(0);
     // The hard limit: kill the realm (7.1). It counts from when the program starts to run, not from
     // when it was asked for: programs run one at a time, and one that waits its turn is not running.
@@ -207,9 +207,10 @@ export class RealmClient implements Workspace {
       timer = setTimeout(() => realm.link.kill(), request.limits.wallMs + this.options.hardKillGraceMs);
       run.realm = realm;
       if (run.killed) this.escalate(run);
+      watch?.started();
     };
     try {
-      const reply = await this.request({ kind: 'Exec', request, prelude: this.options.prelude() }, onHostCall, arm, trace === undefined ? none : some(trace));
+      const reply = await this.request({ kind: 'Exec', request, prelude: this.options.prelude() }, onHostCall, arm, watch?.trace ?? none);
       if (reply.kind === 'ProcessDone') {
         return {
           end: reply.end,

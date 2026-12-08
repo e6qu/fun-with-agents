@@ -99,6 +99,32 @@ test('a tool call from code leaves the sandbox as a host call and its result ret
   assert.deepEqual(JSON.parse(result.value.value), { a: { answer: '{"q":"one"}' }, b: { answer: '{"q":"two"}' }, found: 1 });
 });
 
+test('K4: a program waiting its turn behind another is reported started only when it starts to run', async () => {
+  const order: string[] = [];
+  const first = exec(root, { kind: 'JavaScript', code: 'return await tools.lookup({q:"held"});' });
+  let answerFirst = (): void => {};
+  const asked = new Promise<void>((resolve) => {
+    answerFirst = resolve;
+  });
+  const running = workspace.exec(
+    first,
+    () => {
+      order.push('first asks');
+      // Held: the first program waits for its tool call, and the second waits its turn behind it.
+      void asked.then(() => workspace.hostReturn(first.execution, 0, 0, { kind: 'Returned', content: jsonPayload('"done"') }));
+    },
+    { trace: { kind: 'None' }, started: () => order.push('first started') },
+  );
+  const second = workspace.exec(exec(root, { kind: 'JavaScript', code: 'return 2;' }), () => undefined, { trace: { kind: 'None' }, started: () => order.push('second started') });
+  while (!order.includes('first asks')) await new Promise((resolve) => setTimeout(resolve, 5));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(order, ['first started', 'first asks'], 'the second has not started while the first runs');
+  answerFirst();
+  assert.deepEqual((await running).end, { kind: 'Exited', code: 0 });
+  assert.deepEqual((await second).end, { kind: 'Exited', code: 0 });
+  assert.deepEqual(order, ['first started', 'first asks', 'second started']);
+});
+
 test('a denied call returns a typed result the code can handle; a failed one throws', async () => {
   const request = exec(root, { kind: 'JavaScript', code: 'const d = await tools.lookup({q:"x"}); let thrown = ""; try { await tools.lookup({q:"y"}); } catch (e) { thrown = e.message; } return { d, thrown };' });
   const result = await workspace.exec(request, (call) => {

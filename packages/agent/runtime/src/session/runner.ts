@@ -68,7 +68,8 @@ export class ActorRunner<S, M, E> {
   private started = false;
   /** True while the session's shell moves this actor's workspace (30.4): a message that arrives waits in the mailbox. */
   private held = false;
-  private readonly open = new Map<string, () => void>();
+  /** The awaited effects not yet answered: each one's deadline, and what cancels its timer (K4). */
+  private readonly open = new Map<string, { readonly deadlineMs: number; readonly cancel: () => void }>();
 
   constructor(binding: ActorBinding<S, M, E>, host: RunnerHost<E>) {
     this.id = binding.id;
@@ -196,12 +197,41 @@ export class ActorRunner<S, M, E> {
     this.pump();
   }
 
+  /**
+   * The work of an awaited effect has started: its deadline counts again, whole, from now (K4). Work
+   * that waits its turn is not running: a program queued behind others in the realm is not timed out
+   * by them. The wait itself is bounded by the limits of what runs before it. An effect already
+   * answered or expired is left alone.
+   */
+  workStarted(effect: EffectId): void {
+    const open = this.open.get(effect);
+    if (open === undefined) return;
+    open.cancel();
+    this.open.set(effect, { deadlineMs: open.deadlineMs, cancel: this.expireAfter(effect, open.deadlineMs) });
+  }
+
   private close(effect: string): void {
-    const cancel = this.open.get(effect);
-    if (cancel !== undefined) {
-      cancel();
+    const open = this.open.get(effect);
+    if (open !== undefined) {
+      open.cancel();
       this.open.delete(effect);
     }
+  }
+
+  /** K4: an effect not answered by its deadline produces a failure message. */
+  private expireAfter(effect: EffectId, deadlineMs: number): () => void {
+    const { store, timers } = this.host;
+    return timers.after(deadlineMs, () => {
+      if (!this.open.has(effect)) return;
+      this.open.delete(effect);
+      store.transaction(() => {
+        store.settleEffect(this.id, effect);
+        const failed = this.binding.effectFailed(timers.now(), effect, { kind: 'DeadlineExceeded' });
+        store.enqueue(this.id, 'Next', this.binding.messages.encode(failed));
+      });
+      this.host.expired(this.id, effect);
+      this.pump();
+    });
   }
 
   private decode(stored: StoredEvent): E {
@@ -322,19 +352,7 @@ export class ActorRunner<S, M, E> {
     const { store, timers } = this.host;
     if (effect.mode === 'Awaited') {
       this.close(effect.id);
-      // K4: an effect not answered by its deadline produces a failure message.
-      const cancel = timers.after(effect.deadlineMs, () => {
-        if (!this.open.has(effect.id)) return;
-        this.open.delete(effect.id);
-        store.transaction(() => {
-          store.settleEffect(this.id, effect.id);
-          const failed = this.binding.effectFailed(timers.now(), effect.id, { kind: 'DeadlineExceeded' });
-          store.enqueue(this.id, 'Next', this.binding.messages.encode(failed));
-        });
-        this.host.expired(this.id, effect.id);
-        this.pump();
-      });
-      this.open.set(effect.id, cancel);
+      this.open.set(effect.id, { deadlineMs: effect.deadlineMs, cancel: this.expireAfter(effect.id, effect.deadlineMs) });
     }
     this.host.perform(this.id, effect).then(
       () => {

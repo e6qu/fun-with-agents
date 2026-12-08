@@ -236,7 +236,7 @@ from the milestone that delivers the component it measures.
 | K1 | There is no shutdown code: no shutdown hooks, no flush on exit, no cleanup path. Stopping an agent records a `Stopped` state and kills it. |
 | K2 | Startup and recovery are the same code path. |
 | K3 | A message is committed to the recipient's mailbox before it is acknowledged to the sender. |
-| K4 | Every effect carries a deadline. An effect not answered by its deadline produces a failure message. |
+| K4 | Every effect carries a deadline. An effect not answered by its deadline produces a failure message. Work that waits its turn before it starts (a program queued behind others in the realm) has its whole deadline counted again from when it starts. |
 | K5 | Restart units are named: executor process, workspace realm, actor. Killing any of them loses no committed data. |
 | K6 | A fault in the pure core is not retried. The session halts with an error and a bug record carrying the reproducing sequence. |
 | K7 | If recovery fails at the same log position more than the configured number of times, the actor stops and reports. |
