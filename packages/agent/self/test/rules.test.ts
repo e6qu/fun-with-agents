@@ -2,14 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseJson, wire } from '@fwa/codec';
 import { HostName, RoleName, SecretId } from '@fwa/core';
-import type { AgentEvent, EgressRule, HttpMethod, NonEmptyArray, RulePath, SecretBinding } from '@fwa/core';
+import type { AgentEvent, EgressRule, HttpMethod, MintedCredential, NonEmptyArray, RulePath, SecretBinding } from '@fwa/core';
 import {
   AUTOMATIC_PREFIX,
   PROPOSE_TOOL_NAMES,
   REPEAT_THRESHOLD,
   REPORT_TOOL_NAMES,
   SELF_IMPROVEMENT_TOOL_NAMES,
-  checkRepositoryRules,
+  checkRepositoryRules as checkRules,
   fileRecord,
   repositoryRequests,
   retrospect,
@@ -18,6 +18,11 @@ import {
 } from '../src/index.ts';
 import type { EvaluatorRequests, RepositoryIdentity } from '../src/index.ts';
 import { IDENTITY, actor, hookFailed, millis, seq } from './support.ts';
+
+/** The checks with no minted credentials, as most of these tests need. */
+function checkRepositoryRules(repository: RepositoryIdentity, evaluator: EvaluatorRequests, rules: readonly EgressRule[], bindings: readonly SecretBinding[]): readonly string[] {
+  return checkRules(repository, evaluator, rules, bindings, []);
+}
 
 function role(text: string): RoleName {
   if (RoleName.is(text)) return text;
@@ -100,6 +105,27 @@ test('M7: the repository credential bound a second time, to another host, is a c
   assert.deepEqual(checkRepositoryRules(repository, LOCAL, needed, [both]), ['the secret "repository-token" is the repository host\'s credential and is also bound to github.example.com']);
   // Another secret at another host is no concern of the repository's.
   assert.deepEqual(checkRepositoryRules(repository, LOCAL, needed, [binding, { ...gitHost, secret: secret('other-token') }]), []);
+});
+
+test('M4, X7: a credential minted from the key the repository host\'s credential is minted from is that credential: bound to another host, it is refused', () => {
+  const app = (id: string): MintedCredential => ({
+    kind: 'GitHubAppInstallation',
+    id: secret(id),
+    apiHost: host('api.github.com'),
+    appId: '1',
+    installationId: '2',
+    privateKey: secret('app-key'),
+    repositories: ['r'],
+    permissions: [{ name: 'contents', access: 'write' }],
+    handOut: { kind: 'Never' },
+  });
+  const minted = [app('repository-token'), app('lead-app')];
+  const lead: SecretBinding = { ...binding, secret: secret('lead-app'), hosts: [host('github.example.com')], roles: [role('lead')] };
+  assert.deepEqual(checkRules(repository, LOCAL, needed, [binding, lead], minted), [
+    'the secret "lead-app" is minted from the same key as "repository-token", the repository host\'s credential, and is bound to github.example.com',
+  ]);
+  // From a key of its own, it is another credential.
+  assert.deepEqual(checkRules(repository, LOCAL, needed, [binding, lead], [app('repository-token'), { ...app('lead-app'), privateKey: secret('other-key') } as MintedCredential]), []);
 });
 
 test('a request the flow makes with no rule for it is reported at parse, not at the moment of the push (18.3)', () => {

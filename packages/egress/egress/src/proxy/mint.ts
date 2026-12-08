@@ -17,6 +17,14 @@ import type { Transport } from './transport.ts';
 
 /** How long before its expiry a token is renewed, at most: half its life, for a token that lives less than twice this. */
 export const RENEW_BEFORE_MS = 300_000;
+/**
+ * How long a token must have been held before a 401 to it makes the next
+ * request mint another. A token refused within this of being minted is
+ * refused for a reason a new one shares (the installation, the client, its
+ * permissions), and every request would otherwise mint one, each live at the
+ * upstream for its hour.
+ */
+export const REMINT_AFTER_REFUSAL_MS = 60_000;
 
 /**
  * What a caller of `token` is told of the request for a new token, when its
@@ -46,7 +54,11 @@ export interface CredentialMint {
    * nothing. Never rejects: why there is no token is the error.
    */
   readonly token: (credential: MintedCredential, input: string, watch: ExchangeWatch, signal: AbortSignal) => Promise<Result<MintedToken, string>>;
-  /** The token stopped working before its time (the upstream answered 401 to it): the next call gets a new one. */
+  /**
+   * The token stopped working before its time (the upstream answered 401 to
+   * it): the next call gets a new one, unless it was minted less than
+   * `REMINT_AFTER_REFUSAL_MS` ago.
+   */
   readonly invalidate: (credential: MintedCredential, value: string) => void;
   /**
    * Every token minted that has not expired, renewed or not, by the id of its
@@ -71,6 +83,8 @@ interface Held {
   readonly token: MintedToken;
   /** When it is due for renewal. */
   readonly renewAt: number;
+  /** When it arrived. */
+  readonly mintedAt: number;
 }
 
 interface Minting {
@@ -217,7 +231,7 @@ export function createCredentialMint(options: CredentialMintOptions): Credential
     const token = exchangeToken(credential, response.status, concatBytes(parts), receivedAt);
     if (!token.ok) return { kind: 'Failed', detail: token.error, cancelled: false };
     const life = token.value.expiresAt - receivedAt;
-    return { kind: 'Minted', token: { id: credential.id, token: token.value, renewAt: token.value.expiresAt - Math.min(RENEW_BEFORE_MS, life / 2) } };
+    return { kind: 'Minted', token: { id: credential.id, token: token.value, renewAt: token.value.expiresAt - Math.min(RENEW_BEFORE_MS, life / 2), mintedAt: receivedAt } };
   };
 
   const token: CredentialMint['token'] = async (credential, input, watch, signal) => {
@@ -253,7 +267,8 @@ export function createCredentialMint(options: CredentialMintOptions): Credential
     token,
     invalidate: (credential, value) => {
       const key = keyOf(credential);
-      if (current.get(key)?.token.value === value) current.delete(key);
+      const held = current.get(key);
+      if (held?.token.value === value && options.now() - held.mintedAt >= REMINT_AFTER_REFUSAL_MS) current.delete(key);
     },
     held: () => {
       const now = options.now();

@@ -154,6 +154,28 @@ export function credentialInputs(credential: MintedCredential): readonly SecretI
   }
 }
 
+/**
+ * The secrets of the store a binding's secret comes from: a stored secret is
+ * its own, a minted credential's are those it is minted from.
+ */
+export function secretSources(secret: SecretId, credentials: readonly MintedCredential[]): readonly SecretId[] {
+  const minted = credentials.find((credential) => credential.id === secret);
+  return minted === undefined ? [secret] : credentialInputs(minted);
+}
+
+/**
+ * Whether two binding secrets come from the same secret of the store: the
+ * same secret, or credentials minted from one key (M4). Two credentials minted
+ * from one GitHub App key can each be given any repository and permission of
+ * the installation, so a check that a credential is one role's alone holds for
+ * every credential that shares its source.
+ */
+export function sameSecretSource(a: SecretId, b: SecretId, credentials: readonly MintedCredential[]): boolean {
+  if (a === b) return true;
+  const sources = secretSources(b, credentials);
+  return secretSources(a, credentials).some((source) => sources.includes(source));
+}
+
 /** Where a credential's token is asked for: the one request the proxy makes for it, and that no rule may let an agent make. */
 export function credentialTokenEndpoint(credential: MintedCredential): { readonly method: HttpMethod; readonly url: HttpsUrl } {
   switch (credential.kind) {

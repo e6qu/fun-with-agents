@@ -4,7 +4,7 @@
 // part of it and are out of the agent's reach: nothing in the core's closed
 // sets of messages, effects or tools carries a change to them (L3).
 
-import { Count, IMAGE_MEDIA_TYPES, WorkspacePath, credentialInputs, err, hookFilterProblems, instructionFilePaths, isInstructionFileName, none, ok, patternProblem, some } from '@fwa/core';
+import { Count, IMAGE_MEDIA_TYPES, WorkspacePath, credentialInputs, err, sameSecretSource, hookFilterProblems, instructionFilePaths, isInstructionFileName, none, ok, patternProblem, some } from '@fwa/core';
 import type {
   InstructionFiles,
   PromptTemplates,
@@ -1270,10 +1270,11 @@ function checkSelfImprovement(config: Config): readonly string[] {
     }
   }
   const { evaluator } = settings;
-  for (const problem of checkRepositoryRules(repository, evaluator, config.egress.rules, config.egress.bindings)) problems.push(`selfImprovement.repository: ${problem}`);
-  // A token handed out is in the agent's conversation; the repository host's credential is the repository role's alone.
+  for (const problem of checkRepositoryRules(repository, evaluator, config.egress.rules, config.egress.bindings, config.egress.credentials)) problems.push(`selfImprovement.repository: ${problem}`);
+  // A token handed out is in the agent's conversation; the repository host's credential is the repository role's alone,
+  // and so is every credential minted from the same key.
   for (const credential of config.egress.credentials) {
-    const atRepository = config.egress.bindings.some((binding) => binding.secret === credential.id && binding.hosts.includes(repository.host));
+    const atRepository = config.egress.bindings.some((binding) => sameSecretSource(binding.secret, credential.id, config.egress.credentials) && binding.hosts.includes(repository.host));
     if (atRepository && credential.handOut.kind === 'ToRoles') problems.push(`selfImprovement.repository: the token of credential "${credential.id}" is bound to the repository host and handed out; the repository host's credential is never handed out`);
   }
   problems.push(...checkEvaluator(evaluator, repository, config));

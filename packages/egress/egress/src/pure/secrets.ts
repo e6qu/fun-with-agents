@@ -45,15 +45,21 @@ export function selectBinding(bindings: readonly SecretBinding[], role: RoleName
 /**
  * Whether the caller may have put the value of `secret` in this request
  * itself (E6). A caller is never given a secret, so the answer is no, with
- * one exception: the token of a credential handed out to the request's role
- * (24.3). That token may go where the credential's bindings take it, and in
- * the requests that carry the role's conversation, to the model and to the
- * decision service, since the conversation holds it once it was handed out.
+ * one exception: the token of a credential that is handed out (24.3). That
+ * token may go where the credential's bindings take it for a role it is
+ * handed out to, and in the requests that carry that role's conversation, to
+ * its model, since the conversation holds it once it was handed out. A
+ * decision is asked as the decision service's own role (DM3), about the state
+ * of an agent of another role, which holds the token when that agent was
+ * handed it: a decision request may carry a token that is handed out at all.
+ * Only the session makes one, to the one endpoint its service has.
  */
 export function mayCarry(parameters: EgressParameters, request: EgressRequest, secret: SecretId): boolean {
   const credential = parameters.credentials.find((candidate) => candidate.id === secret);
-  if (credential === undefined || credential.handOut.kind === 'Never' || !credential.handOut.roles.includes(request.role)) return false;
-  if (request.caller.kind === 'Model' || request.caller.kind === 'Decision') return true;
+  if (credential === undefined || credential.handOut.kind === 'Never') return false;
+  if (request.caller.kind === 'Decision') return true;
+  if (!credential.handOut.roles.includes(request.role)) return false;
+  if (request.caller.kind === 'Model') return true;
   return parameters.bindings.some((binding) => binding.secret === secret && bindingCovers(binding, request.role, request.method, request.url));
 }
 

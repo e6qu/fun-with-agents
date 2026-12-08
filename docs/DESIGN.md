@@ -2767,18 +2767,31 @@ handed out, and only with at most an hour to live (five minutes more are allowed
 clock here that is behind the issuer's); a stored secret never is.
 
 - The token is then in the agent's conversation and its log, so E6 makes room for it:
-  the roles it is handed to may send it to the model and the decision service, which
-  carry the conversation, and in the requests its bindings cover. Anywhere else it is
-  refused like any secret. A role it is handed to must have a binding of it.
+  the roles it is handed to may send it to their model, which carries the
+  conversation, and in the requests its bindings cover. A decision request may carry
+  it too: it is asked as the decision service's own role (DM3) about the state of the
+  agent that holds it, and only the session makes one, to its service's one endpoint.
+  Anywhere else it is refused like any secret. A role it is handed to must have a
+  binding of it.
 - A token handed out is still attached by the proxy where its bindings cover a
   request: `web_fetch` needs none.
 - L4 holds as for bindings: a role that may start another with tools must be handed
   out every token that one is. The repository host's credential is never handed out
-  (X7).
+  (X7), and neither is a credential minted from the same key: two credentials minted
+  from one GitHub App key, or one client secret, are one credential to every check
+  that a credential is one role's alone (X7, DM3), since either can be given what the
+  other has.
 - The egress hooks are not asked: the hand-out sends nothing of the agent's.
 
 **What remains.** These are what the design does not prevent, and the reasons.
 
+- The tokens minted are known to the proxy that minted them, for as long as it runs.
+  Another process (a session opened again, a relay started again, another session in
+  the same named sandbox) does not look for a token handed out before it, and does not
+  redact it, for the rest of its hour. This is the same hour as the one below.
+- A token the upstream refuses with 401 is not used again once it has been held a
+  minute: one refused as soon as it was minted is refused for a reason a new one
+  would share, and minting one for every request would leave each live for its hour.
 - A token handed out works for its hour wherever it is used: an agent that writes it
   where the proxy cannot see, or encodes it in a way the scan does not know, has a
   credential for that hour. Hand out only what an hour of misuse would cost little to
