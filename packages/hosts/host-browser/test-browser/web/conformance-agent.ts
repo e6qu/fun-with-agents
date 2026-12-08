@@ -26,6 +26,7 @@ import {
   hooksConformanceCases,
   modelProviderConformanceCases,
   runnerConformanceCases,
+  runnerConformanceCasesApart,
   secretsConformanceCases,
   sqlStoreConformanceCases,
   storeConformanceCases,
@@ -128,6 +129,15 @@ register(
   onPool(
     runnerConformanceCases(() => {
       const database = newDatabase('runner');
+      return { store: sqlStore(storeConnection(database.open()), database.name), reopen: () => sqlStore(storeConnection(database.open()), database.name) };
+    }),
+  ),
+);
+register(
+  'ActorRunner on OPFS, one database per actor',
+  onPool(
+    runnerConformanceCasesApart(() => {
+      const database = newDatabase('apart');
       return { store: sqlStore(storeConnection(database.open()), database.name), reopen: () => sqlStore(storeConnection(database.open()), database.name) };
     }),
   ),

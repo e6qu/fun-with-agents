@@ -2,6 +2,10 @@
 // conformance suite and the actor runner's (the actor contract, DESIGN 8.4),
 // each case in a Durable Object of its own, on the object's SQL storage as the
 // agent's object keeps its log there.
+//
+// `runnerConformanceCasesApart` is not run here: it gives each actor a database
+// of its own, synchronously, in one process, and an object has one database and
+// reaches another only by an asynchronous call.
 
 import { DurableObject } from 'cloudflare:workers';
 import { sqlStore } from '@fwa/runtime';
