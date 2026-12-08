@@ -169,7 +169,6 @@ async function egressFor(config: Config, browser: BrowserConfig): Promise<(recov
     const relayToken = await secret(RELAY_TOKEN_NAME);
     // It was asked for and kept before this is called: a token that is gone again is a fault, not an empty token.
     if (relayToken === undefined) throw new Error('the relay token was given, and the app origin no longer holds it');
-    // The relay hands tokens out and looks for them: one started again does not know those it handed out before (E4.2).
     return (recovered, traces) =>
       relayEgressProxy({
         relay,
@@ -177,6 +176,9 @@ async function egressFor(config: Config, browser: BrowserConfig): Promise<(recov
         fetch: (input, init) => fetch(input, init),
         parameters: config.egress,
         initialUsage: recovered.usage,
+        // The relay hands tokens out and looks for them; one started again learns those it handed out before from each call (E4.2).
+        handedOut: recovered.handedOut,
+        now: Date.now,
         // The relay continues the trace of the span each request is made in (OB2).
         traceparent: (request) => traces.traceparentOf(request.caller),
       });

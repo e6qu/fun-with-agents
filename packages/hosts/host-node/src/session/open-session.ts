@@ -156,6 +156,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
   // Loaded only for a session in a named sandbox: one with a sandbox of its own starts as it did (3.8).
   const named = placement.kind === 'Named' ? some(await import('../sandbox/sandbox-client.ts')) : none;
   const notices = named.kind === 'Some' ? some(new named.value.SandboxNotices()) : none;
+  const tokens = named.kind === 'Some' ? some(new named.value.SandboxTokens(nodeTimers.now)) : none;
 
   const openWorkspace = (prelude: () => string, log: Observer): Promise<OpenedRealm> => {
     if (placement.kind === 'Own') {
@@ -174,7 +175,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
       });
     }
     const sandbox = placement.sandbox;
-    if (named.kind === 'None' || notices.kind === 'None') throw new Error('the sandbox client was not loaded');
+    if (named.kind === 'None' || notices.kind === 'None' || tokens.kind === 'None') throw new Error('the sandbox client was not loaded');
     return RealmClient.open({
       start: named.value.sandboxRealmStarter({
         sandbox,
@@ -183,6 +184,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
         settings: named.value.sandboxSettingsOf(config),
         bind: (joined) => bindTo(store, sandbox, joined),
         notices: notices.value,
+        tokens: tokens.value,
       }),
       prelude,
       hardKillGraceMs: config.processKillGraceMs,
@@ -198,7 +200,11 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
     self: readSelfSources(options.host.name, options.host.commit),
     store,
     facts: factStore.value,
-    egress: (recovered) => createEgressProxy({ parameters: config.egress, secrets, transport, mint, initialUsage: recovered.usage, handedOut: recovered.handedOut }),
+    egress: (recovered) => {
+      const proxy = createEgressProxy({ parameters: config.egress, secrets, transport, mint, initialUsage: recovered.usage, handedOut: recovered.handedOut });
+      // In a named sandbox the other sessions' tokens are looked for too, and this one's are passed to them (E4.2).
+      return tokens.kind === 'Some' ? tokens.value.through(proxy, recovered.handedOut) : proxy;
+    },
     profile: RUN_TIME_PROFILE,
     quickjs: some(await compileQuickJs(readFileSync(quickjsPath))),
     pyodideLock: () => readFile(join(pyodide, 'pyodide-lock.json'), 'utf8'),

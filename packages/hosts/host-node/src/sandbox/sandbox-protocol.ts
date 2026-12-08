@@ -7,14 +7,17 @@
 import { fields, integer, list, oneOf, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { LayerId } from '@fwa/core';
+import { handedOutToken } from '@fwa/egress';
+import type { HandedOutToken } from '@fwa/egress';
 import type { SandboxSettings } from './pure/sandbox-rules.ts';
 
 /**
  * The version of these frames. A sandbox process refuses a session that speaks another.
  * 2: realm requests carry the traceparent of the span they are made in (31, OB2).
  * 3: a session's settings carry `chunking`, and the workspace takes retained snapshots and describes them (6.2, 6.3).
+ * 4: tokens handed out to a session's agents pass to the others (`HandedOut`, E4.2).
  */
-export const SANDBOX_PROTOCOL = 3;
+export const SANDBOX_PROTOCOL = 4;
 
 export const REALM_LINE = 'R';
 export const SANDBOX_LINE = 'S';
@@ -36,6 +39,12 @@ export type ToSandbox =
   | { readonly kind: 'Ack'; readonly notice: number }
   /** The hard time limit of one of the session's programs passed (7.1): the realm is killed. */
   | { readonly kind: 'KillRealm' }
+  /**
+   * Tokens handed out to the session's agents that have not expired, sealed:
+   * all of them when it joins, and each one after (E4.2). A program of the
+   * session can leave one in the tree, where the others' programs can read it.
+   */
+  | { readonly kind: 'HandedOut'; readonly tokens: readonly HandedOutToken[] }
   /** From the command line: how the sandbox stands. Answered, then the connection is closed. */
   | { readonly kind: 'Status' }
   /** From the command line: kill the realm and end the process. */
@@ -73,6 +82,8 @@ export type FromSandbox =
     }
   | { readonly kind: 'Refused'; readonly detail: string }
   | { readonly kind: 'Notice'; readonly seq: number; readonly text: string }
+  /** Tokens handed out to the agents of the sandbox's sessions: those not expired when it joins, and each one after. */
+  | { readonly kind: 'HandedOut'; readonly tokens: readonly HandedOutToken[] }
   | { readonly kind: 'Status'; readonly status: SandboxStatus }
   | { readonly kind: 'Stopping' };
 
@@ -80,6 +91,7 @@ export const toSandbox: Codec<ToSandbox> = tagged<ToSandbox, 'kind'>('kind', {
   Join: { protocol: integer, directory: string, session: string, settings: sandboxSettings },
   Ack: { notice: integer },
   KillRealm: {},
+  HandedOut: { tokens: list(handedOutToken) },
   Status: {},
   Stop: {},
 });
@@ -97,6 +109,7 @@ export const fromSandbox: Codec<FromSandbox> = tagged<FromSandbox, 'kind'>('kind
   Joined: { sandbox: string, name: string, member: string, tree: wire.layerId, database: oneOf(['Created', 'Opened']) },
   Refused: { detail: string },
   Notice: { seq: integer, text: string },
+  HandedOut: { tokens: list(handedOutToken) },
   Status: { status: sandboxStatus },
   Stopping: {},
 });

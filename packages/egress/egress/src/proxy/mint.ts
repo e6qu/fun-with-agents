@@ -67,10 +67,10 @@ export interface CredentialMint {
    */
   readonly held: () => readonly SecretValue[];
   /**
-   * Tokens handed out before this process started, as the logs record them
-   * (E4.2): each is held, and so looked for and redacted, until it expires,
-   * as if this mint had made it. None is used: a request gets a token of its
-   * own.
+   * Tokens handed out that this mint did not make, or no longer holds (E4.2),
+   * whose seals the proxy has checked: each is held, and so looked for and
+   * redacted, until it expires, as if this mint had made it. None is used: a
+   * request gets a token of its own.
    */
   readonly remember: (handed: readonly HandedOutToken[]) => void;
   /** The clock tokens are timed by, in milliseconds since the epoch. */
@@ -83,6 +83,8 @@ export interface HandedOutToken {
   readonly value: string;
   /** Milliseconds since the epoch. */
   readonly expiresAt: number;
+  /** The seal of the proxy that handed it out, over the three above (`seal.ts`). */
+  readonly seal: string;
 }
 
 /** Every option is required; nothing has a default (principle 3). */

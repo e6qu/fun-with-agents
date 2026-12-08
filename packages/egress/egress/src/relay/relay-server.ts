@@ -17,9 +17,11 @@
 // The rules, the bindings, the budgets and the secrets are the options given
 // here, which the host reads from its own configuration and environment.
 // Nothing a caller sends can add to them. The one thing taken from the caller
-// is what its session has used so far, to hold the budgets against: the relay
-// keeps no session between calls, so a relay that is restarted loses nothing.
-// What it does keep is the host's mint, whose tokens every call shares (24.3).
+// is what its session has used so far, to hold the budgets against, and the
+// tokens handed out to it, which are held only once the relay's seal on each
+// is checked: the relay keeps no session between calls, so a relay that is
+// restarted loses nothing. What it does keep is the host's mint, whose tokens
+// every call shares (24.3).
 
 import { parseJson } from '@fwa/codec';
 import { none, some } from '@fwa/core';
@@ -28,7 +30,7 @@ import { createEgressProxy } from '../proxy/proxy.ts';
 import type { StreamingEgressProxy } from '../proxy/proxy.ts';
 import type { CredentialMint } from '../proxy/mint.ts';
 import { RELAY_PATH, RELAY_PROTOCOL_VERSION, relayCall, relayFrame } from './relay-protocol.ts';
-import type { RelayFrame } from './relay-protocol.ts';
+import type { RelayCall, RelayFrame } from './relay-protocol.ts';
 import type { Secrets } from '../proxy/secrets.ts';
 import type { Transport } from '../proxy/transport.ts';
 
@@ -105,11 +107,12 @@ export async function relayHandler(options: RelayOptions): Promise<(request: Req
   if (!Number.isInteger(options.maxRequestBytes) || options.maxRequestBytes < 1) throw new Error('the relay needs a largest call size of at least one byte');
   if (!Number.isInteger(options.maxConcurrent) || options.maxConcurrent < 1) throw new Error('the relay needs room for at least one call at a time');
   const expected = await digest(options.token);
-  const proxyFrom = (usage: Parameters<typeof createEgressProxy>[0]['initialUsage']): StreamingEgressProxy =>
-    // The relay reads no log, so it knows no token handed out before it started (E4.2): its mint holds those it hands out itself.
-    createEgressProxy({ parameters: options.parameters, secrets: options.secrets, transport: options.transport, mint: options.mint, initialUsage: usage, handedOut: [] });
+  const proxyFrom = (usage: RelayCall['usage'], handedOut: RelayCall['handedOut']): StreamingEgressProxy =>
+    // The relay reads no log: the tokens handed out before it started come with each call, and its mint holds
+    // those whose seals hold, with those it hands out itself (E4.2).
+    createEgressProxy({ parameters: options.parameters, secrets: options.secrets, transport: options.transport, mint: options.mint, initialUsage: usage, handedOut });
   // Rules that cannot be used stop the relay from starting, not its first call.
-  proxyFrom({ session: { requests: 0, bytes: 0, spend: 0 }, perRole: [] });
+  proxyFrom({ session: { requests: 0, bytes: 0, spend: 0 }, perRole: [] }, []);
 
   const cors = { 'access-control-allow-origin': options.appOrigin, vary: 'origin' };
   const plain = { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
@@ -162,7 +165,7 @@ export async function relayHandler(options: RelayOptions): Promise<(request: Req
       }
       let proxy: StreamingEgressProxy;
       try {
-        proxy = proxyFrom(call.value.usage);
+        proxy = proxyFrom(call.value.usage, call.value.handedOut);
       } catch (cause) {
         release();
         return refuse(400, cause instanceof Error ? cause.message : 'the usage in the call cannot be used', cors);
@@ -205,7 +208,7 @@ export async function relayHandler(options: RelayOptions): Promise<(request: Req
             async pull(started) {
               try {
                 const handed = await answering;
-                send([handed.kind === 'HandedOut' ? { kind: 'Token', token: handed.token, expiresAt: handed.expiresAt } : { kind: 'Withheld', detail: handed.detail }]);
+                send([handed.kind === 'HandedOut' ? { kind: 'Token', token: handed.token, expiresAt: handed.expiresAt, seal: handed.seal } : { kind: 'Withheld', detail: handed.detail }]);
                 live = false;
                 release();
                 started.close();

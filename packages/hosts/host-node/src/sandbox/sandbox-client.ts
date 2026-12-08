@@ -11,6 +11,7 @@ import type { Option } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { realmMessage } from '@fwa/ports';
 import type { RealmSettings, StartRealm } from '@fwa/runtime';
+import type { EgressProxy, HandedOutToken } from '@fwa/egress';
 import { onLines } from '../realm/lines.ts';
 import { sandboxNameProblem } from './pure/sandbox-rules.ts';
 import { sandboxDirectoryProblem } from './sandbox-ownership.ts';
@@ -75,6 +76,72 @@ export class SandboxNotices {
   }
 }
 
+/**
+ * Tokens handed out to the agents of the sandbox's sessions (24.3, E4.2). A
+ * program of one session can leave its token in the tree, where the others'
+ * programs read it, so every session's proxy looks for them all. This
+ * session's own go to the sandbox, every one at each join and each new one as
+ * it is handed out; the sandbox's go to this session's proxy, which holds each
+ * whose seal it can check. A token nobody's seal holds for is looked for by
+ * nobody: the sandbox cannot make this session look for other text.
+ */
+export class SandboxTokens {
+  private own: HandedOutToken[] = [];
+  private others: HandedOutToken[] = [];
+  private remember: Option<(tokens: readonly HandedOutToken[]) => void> = none;
+  private readonly links = new Set<(tokens: readonly HandedOutToken[]) => void>();
+  private readonly now: () => number;
+
+  constructor(now: () => number) {
+    this.now = now;
+  }
+
+  /**
+   * The session's proxy, with the tokens its log records: the sandbox is told
+   * of those, and of each its agents are handed from now on; the proxy is told
+   * of the other sessions'.
+   */
+  through(proxy: EgressProxy, logged: readonly HandedOutToken[]): EgressProxy {
+    this.handedOut(logged);
+    this.remember = some((tokens) => proxy.remember(tokens));
+    proxy.remember(this.others.splice(0));
+    return {
+      ...proxy,
+      handOut: async (request, signal) => {
+        const outcome = await proxy.handOut(request, signal);
+        if (outcome.kind === 'HandedOut') this.handedOut([{ credential: request.credential, value: outcome.token, expiresAt: outcome.expiresAt, seal: outcome.seal }]);
+        return outcome;
+      },
+    };
+  }
+
+  /** From the sandbox: other sessions' tokens. */
+  received(tokens: readonly HandedOutToken[]): void {
+    if (this.remember.kind === 'Some') this.remember.value(tokens);
+    else this.others.push(...tokens);
+  }
+
+  /** A connection has joined: it is sent this session's tokens, and each new one until `unlink`. */
+  linked(send: (tokens: readonly HandedOutToken[]) => void): () => void {
+    const live = this.live();
+    if (live.length > 0) send(live);
+    this.links.add(send);
+    return () => this.links.delete(send);
+  }
+
+  private handedOut(tokens: readonly HandedOutToken[]): void {
+    if (tokens.length === 0) return;
+    this.own.push(...tokens);
+    for (const send of this.links) send(tokens);
+  }
+
+  private live(): readonly HandedOutToken[] {
+    const now = this.now();
+    this.own = this.own.filter((token) => token.expiresAt > now);
+    return this.own;
+  }
+}
+
 export interface SandboxLinkOptions {
   readonly sandbox: NamedSandbox;
   /** Who the session is: its directory, absolute, and its name. The sandbox knows it as one member by these. */
@@ -84,6 +151,7 @@ export interface SandboxLinkOptions {
   /** Whether this session belongs in the sandbox that answered: why not, when it does not. */
   readonly bind: (joined: Joined) => Option<string>;
   readonly notices: SandboxNotices;
+  readonly tokens: SandboxTokens;
 }
 
 function frame(value: ToSandbox): string {
@@ -99,9 +167,11 @@ export function sandboxRealmStarter(options: SandboxLinkOptions): StartRealm {
   const paths = sandboxPaths(sandbox.sandboxes, sandbox.name);
   return (events) => {
     let over = false;
+    let unlink: () => void = () => undefined;
     const end = (detail: string): void => {
       if (over) return;
       over = true;
+      unlink();
       events.ended(detail);
     };
     // C1: the process that answers on the socket is sent every program of this session; it must be this user's.
@@ -146,6 +216,9 @@ export function sandboxRealmStarter(options: SandboxLinkOptions): StartRealm {
               return;
             }
             joined = true;
+            unlink = options.tokens.linked((tokens) => {
+              if (!over && !socket.destroyed) socket.write(frame({ kind: 'HandedOut', tokens }));
+            });
             // What a realm of the session's own says when it is ready; the tree is where the main agent works.
             events.line(realmMessage.encode({ id: 0, body: { kind: 'Ready', root: value.tree, database: value.database } }));
             return;
@@ -158,6 +231,9 @@ export function sandboxRealmStarter(options: SandboxLinkOptions): StartRealm {
             options.notices.received(value.text, () => {
               if (!socket.destroyed) socket.write(frame({ kind: 'Ack', notice: value.seq }));
             });
+            return;
+          case 'HandedOut':
+            if (joined) options.tokens.received(value.tokens);
             return;
           case 'Status':
           case 'Stopping':

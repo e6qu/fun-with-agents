@@ -221,7 +221,6 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
         self: self.value,
         store,
         facts,
-        // The egress Worker hands tokens out and looks for them: one started again does not know those it handed out before (E4.2).
         egress: (recovered, traces) =>
           relayEgressProxy({
             relay: EGRESS_ORIGIN,
@@ -229,6 +228,9 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
             fetch: egressFetch,
             parameters: config.egress,
             initialUsage: recovered.usage,
+            // The egress Worker hands tokens out and looks for them; one started again learns those it handed out before from each call (E4.2).
+            handedOut: recovered.handedOut,
+            now: () => timers.now(),
             // The egress Worker continues the trace of the span each request is made in (OB2).
             traceparent: (request) => traces.traceparentOf(request.caller),
           }),

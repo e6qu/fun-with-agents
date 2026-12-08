@@ -49,6 +49,8 @@ async function join(respond: (request: TransportRequest) => Reply, options: Join
     },
     parameters: options.clientParameters ?? parameters(),
     initialUsage: options.initialUsage ?? NO_USAGE,
+    handedOut: [],
+    now: () => 0,
     traceparent: () => none,
   });
   return { proxy, fake, handler, calls };
@@ -102,7 +104,7 @@ test('the relay denies what its own rules do not allow, whatever rules the brows
 
 test('a call cannot bring rules, bindings or secrets of its own: the call has no place for them', async () => {
   const joined = await join(() => ({ status: 200, body: 'ok' }));
-  const call = relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: NO_USAGE, ask: { kind: 'Egress', request: request('GET', 'https://evil.example/') } });
+  const call = relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: NO_USAGE, handedOut: [], ask: { kind: 'Egress', request: request('GET', 'https://evil.example/') } });
   const withRules = JSON.stringify({ ...JSON.parse(call), rules: [{ id: 'all', roles: ['coder'], host: 'evil.example', methods: ['GET'], pathPrefix: '/' }], parameters: { rules: [] } });
   const response = await joined.handler(new Request(`${RELAY}${RELAY_PATH}`, { method: 'POST', headers: { origin: APP, authorization: `Bearer ${TOKEN}` }, body: withRules }));
   const answer = await response.text();
@@ -183,6 +185,8 @@ test('the budgets are the relay\'s, held against what the session has used so fa
     parameters: parameters(),
     // A reopened session: one request is already in its log.
     initialUsage: { session: { requests: 1, bytes: 100, spend: 0 }, perRole: [{ role: CODER, usage: { requests: 1, bytes: 100, spend: 0 } }] },
+    handedOut: [],
+    now: () => 0,
     traceparent: () => none,
   });
   const first = await proxy.request(request('GET', 'https://docs.example.com/a'), never);
@@ -207,6 +211,8 @@ test('E9: through the relay, a request that was sent counts against the budgets 
     },
     parameters: parameters(),
     initialUsage: NO_USAGE,
+    handedOut: [],
+    now: () => 0,
     traceparent: () => none,
   });
   for (const url of ['https://docs.example.com/a', 'https://docs.example.com/b']) {
@@ -233,6 +239,8 @@ async function joinOver(transport: Transport, connect: (answer: Response) => Res
     },
     parameters: parameters(),
     initialUsage: NO_USAGE,
+    handedOut: [],
+    now: () => 0,
     traceparent: () => none,
   });
 }
@@ -322,12 +330,12 @@ test('E8, E9: a hop whose relay connection ends before the upstream answered is 
 });
 
 test('a relay that cannot be reached, or answers with something else, leaves a record and a failure', async () => {
-  const unreachable = relayEgressProxy({ relay: RELAY, token: () => TOKEN, fetch: () => Promise.reject(new TypeError('Failed to fetch')), parameters: parameters(), initialUsage: NO_USAGE, traceparent: () => none });
+  const unreachable = relayEgressProxy({ relay: RELAY, token: () => TOKEN, fetch: () => Promise.reject(new TypeError('Failed to fetch')), parameters: parameters(), initialUsage: NO_USAGE, handedOut: [], now: () => 0, traceparent: () => none });
   const lost = await unreachable.request(request('GET', 'https://docs.example.com/a'), never);
   assert.ok(lost.kind === 'TransportFailed' && lost.detail.includes('could not be reached'));
   assert.equal(lost.records.length, 1);
 
-  const garbled = relayEgressProxy({ relay: RELAY, token: () => TOKEN, fetch: () => Promise.resolve(new Response('<html>not the relay</html>\n', { status: 200 })), parameters: parameters(), initialUsage: NO_USAGE, traceparent: () => none });
+  const garbled = relayEgressProxy({ relay: RELAY, token: () => TOKEN, fetch: () => Promise.resolve(new Response('<html>not the relay</html>\n', { status: 200 })), parameters: parameters(), initialUsage: NO_USAGE, handedOut: [], now: () => 0, traceparent: () => none });
   const odd = await garbled.request(request('GET', 'https://docs.example.com/a'), never);
   assert.ok(odd.kind === 'TransportFailed' && odd.detail.includes('not its protocol'), serialise(odd));
   assert.equal(odd.records.length, 1);
@@ -359,7 +367,7 @@ test('a call whose URL is not in the normal form the rules are judged on is refu
   ];
   for (const url of crafted) {
     const base = request('GET', 'https://api.github.com/repos/acme/app/x');
-    const call = relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: NO_USAGE, ask: { kind: 'Egress', request: { ...base, url: { ...base.url, ...url } } } });
+    const call = relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: NO_USAGE, handedOut: [], ask: { kind: 'Egress', request: { ...base, url: { ...base.url, ...url } } } });
     const response = await joined.handler(new Request(`${RELAY}${RELAY_PATH}`, { method: 'POST', headers: { origin: APP, authorization: `Bearer ${TOKEN}` }, body: call }));
     const answer = await response.text();
     assert.ok(response.status === 400 || answer.includes('"MalformedUrl"'), `${JSON.stringify(url)}: ${answer}`);

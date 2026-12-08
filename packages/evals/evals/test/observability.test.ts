@@ -420,6 +420,8 @@ test("a relay's signals continue the caller's trace and hold no secret's value, 
       },
       parameters: settings.value.egress,
       initialUsage: { session: { requests: 0, bytes: 0, spend: 0 }, perRole: [] },
+      handedOut: [],
+      now: () => 0,
       traceparent: () => some(formatTraceparent(caller)),
     }).request(modelRequest(url), new AbortController().signal);
 

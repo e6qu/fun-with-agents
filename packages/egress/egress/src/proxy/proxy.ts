@@ -58,6 +58,7 @@ import {
 import type { Hop, SecretValue } from '../pure/index.ts';
 import type { MintedToken } from './exchange.ts';
 import type { CredentialMint, ExchangeWatch, HandedOutToken } from './mint.ts';
+import { checkHandedOutSeal, sealHandedOut } from './seal.ts';
 import type { Secrets } from './secrets.ts';
 import type { Transport, TransportResponse } from './transport.ts';
 
@@ -76,10 +77,11 @@ export interface EgressProxyOptions {
   /** The counters to continue from: zero for a new session, the logged totals after a recovery. */
   readonly initialUsage: EgressUsageSnapshot;
   /**
-   * Tokens handed out before this proxy was made, as the logs record them:
-   * the mint holds them until they expire, so that they are looked for and
-   * redacted as the ones it hands out itself (E4.2). None for a proxy that
-   * reads no log.
+   * Tokens handed out before this proxy was made, as the logs record them, or
+   * as the host a relay serves sends them with a call (E4.2). Each whose seal
+   * holds is held by the mint until it expires, so that it is looked for and
+   * redacted as the ones it hands out itself; one whose seal does not is
+   * dropped. None for a proxy that reads no log and serves no agent.
    */
   readonly handedOut: readonly HandedOutToken[];
 }
@@ -102,8 +104,8 @@ export interface HandOutRequest {
 }
 
 export type HandOutAnswer =
-  /** `expiresAt` is when the token stops working, in milliseconds since the epoch. */
-  | { readonly kind: 'HandedOut'; readonly token: string; readonly expiresAt: number }
+  /** `expiresAt` is when the token stops working, in milliseconds since the epoch; `seal` is the proxy's (`seal.ts`). */
+  | { readonly kind: 'HandedOut'; readonly token: string; readonly expiresAt: number; readonly seal: string }
   | { readonly kind: 'Withheld'; readonly detail: string };
 
 /** A hand-out, with the records of the proxy's own request for a new token, when it made one. */
@@ -149,6 +151,12 @@ export interface EgressProxy {
    * stored secret is never handed out. Never rejects for a domain failure.
    */
   readonly handOut: (request: HandOutRequest, signal: AbortSignal) => Promise<HandOutOutcome>;
+  /**
+   * Tokens another proxy handed out, as another session in the same named
+   * sandbox was told them (E4.2): each whose seal holds is looked for and
+   * redacted from then on, as `handedOut` at the start.
+   */
+  readonly remember: (tokens: readonly HandedOutToken[]) => void;
 }
 
 /**
@@ -420,7 +428,6 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
   if (problems.length > 0) {
     throw new Error(`egress parameters are not usable: ${problems.map(describeParameterProblem).join('; ')}`);
   }
-  mint.remember(options.handedOut);
 
   let session = options.initialUsage.session;
   const perRole = new Map<RoleName, EgressUsage>();
@@ -447,7 +454,7 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
    * returned object, for one logical request. A credential's input is never
    * attached, so only a bound secret has to be one a header can carry.
    */
-  const loadSecrets = async (): Promise<Loaded> => {
+  const readSecrets = async (): Promise<Loaded> => {
     const reads = await Promise.all(secretIds.map(async (id) => ({ id, read: await secrets.read(id) })));
     const values: SecretValue[] = [];
     let unavailable: Option<SecretId> = none;
@@ -459,6 +466,39 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
       }
     }
     return { values, unavailable };
+  };
+
+  /**
+   * Tokens handed out elsewhere, held by the mint once their seals are
+   * checked. Every request reads the secrets first, and waits for the tokens
+   * given before it, so that none is sent before the tokens it might carry
+   * are looked for.
+   */
+  let remembered: Promise<void> = Promise.resolve();
+  const remember = (tokens: readonly HandedOutToken[]): void => {
+    if (tokens.length === 0) return;
+    remembered = remembered.then(async () => {
+      const loaded = await readSecrets();
+      const checked: HandedOutToken[] = [];
+      for (const token of tokens) {
+        const credential = credentialOf(token.credential);
+        // Without the credential, or the secret it is minted from, a seal cannot be checked, and nothing unchecked is held.
+        if (credential === undefined) continue;
+        const [input] = credentialInputs(credential);
+        const value = loaded.values.find((secret) => secret.id === input)?.value;
+        if (value !== undefined && (await checkHandedOutSeal(value, token.credential, token.value, token.expiresAt, token.seal))) checked.push(token);
+      }
+      mint.remember(checked);
+    }).catch(() => {
+      // A batch that could not be checked is not held; the requests after it must not fail for it.
+    });
+  };
+  remember(options.handedOut);
+
+  const loadSecrets = async (): Promise<Loaded> => {
+    const loaded = await readSecrets();
+    await remembered;
+    return loaded;
   };
 
   /** Every secret value the proxy holds now: those of the store, and every token minted that has not expired. */
@@ -756,7 +796,8 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
     if (remaining > HANDED_OUT_MAX_LIFETIME_MS + HAND_OUT_CLOCK_LEEWAY_MS) {
       return withheld(`the token of credential ${credential.id} lives ${String(Math.ceil(remaining / 60_000))} minutes more, and a token is handed out only with at most ${String(HANDED_OUT_MAX_LIFETIME_MS / 60_000)} minutes to live`);
     }
-    return { kind: 'HandedOut', token: token.value.value, expiresAt: token.value.expiresAt };
+    const seal = await sealHandedOut(inputOf(loaded, credential), credential.id, token.value.value, token.value.expiresAt);
+    return { kind: 'HandedOut', token: token.value.value, expiresAt: token.value.expiresAt, seal };
   };
   const handOut: EgressProxy['handOut'] = async (asked, signal) => {
     const records: EgressRecord[] = [];
@@ -774,6 +815,7 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
       charge(role, { requests: 0, bytes: 0, spend: amount });
     },
     handOut,
+    remember,
     redactor: async () => {
       const loaded = await loadSecrets();
       // Without every secret's value nothing can be shown to be free of them.
