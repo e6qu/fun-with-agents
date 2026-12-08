@@ -39,6 +39,7 @@ import type { Plan, PlanRecord, ReleasedTask } from '../delegation/plan.ts';
 import { absurd, err, nonEmpty, none, ok, some } from '../base/result.ts';
 import type { NonEmptyArray, Option, Result } from '../base/result.ts';
 import type { AgentState, Aside, Gate, Slot } from './state.ts';
+import { agentsStarted } from './state.ts';
 import type { FileOp, ToolInvocation, WaitTarget } from '../domain/tools.ts';
 import type { ExecRequest, FileChange, FileSeen, FsReply, FsRequest, Program, ProgramAccess } from '../domain/workspace.ts';
 import type { ImageRef } from '../domain/images.ts';
@@ -1007,10 +1008,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       hitBound(tx, { bound: 'SpawnDepth', limit: parameters.bounds.spawnDepth, value: depthOf() + 1 });
       return;
     }
-    if (tx.state.counters.spawns >= parameters.bounds.spawnsPerAgent) {
-      hitBound(tx, { bound: 'SpawnsPerAgent', limit: parameters.bounds.spawnsPerAgent, value: tx.state.counters.spawns + 1 });
-      return;
-    }
+    if (!withinSpawns(tx, 1)) return;
     const fits = fitsWhatIsLeft(tx, 'the brief', { tokens: brief.budget.tokens, spend: brief.budget.spend, wallMs: brief.budget.wallMs, modelTurns: brief.stepCap });
     if (!fits.ok) {
       denySlot(tx, slot, fits.error);
@@ -1074,6 +1072,14 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     completeSlot(tx, slot, textPayload(`spawned ${child} as "${brief.role.role}". It runs in the background in its own layer; its result arrives as mail. Use wait to block until it reports.`), true, [], 0);
   }
 
+  /** Whether `more` agents may be started within `spawnsPerAgent` (R1); the bound is hit when not. */
+  function withinSpawns(tx: Tx, more: number): boolean {
+    const after = agentsStarted(tx.state.counters) + more;
+    if (after <= parameters.bounds.spawnsPerAgent) return true;
+    hitBound(tx, { bound: 'SpawnsPerAgent', limit: parameters.bounds.spawnsPerAgent, value: after });
+    return false;
+  }
+
   /** Spawning a workflow (MA6): seal this agent's layer as the workflow's starting snapshot, then start the workflow actor. */
   function beginSpawnWorkflow(tx: Tx, slot: Slot, workflow: Workflow): void {
     // Nesting counts against the depth limit (20.5): the workflow is one level, its nodes another.
@@ -1081,10 +1087,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       hitBound(tx, { bound: 'SpawnDepth', limit: parameters.bounds.spawnDepth, value: depthOf() + 2 });
       return;
     }
-    if (tx.state.counters.spawns >= parameters.bounds.spawnsPerAgent) {
-      hitBound(tx, { bound: 'SpawnsPerAgent', limit: parameters.bounds.spawnsPerAgent, value: tx.state.counters.spawns + 1 });
-      return;
-    }
+    // The workflow is one agent started, and each of its nodes another (20.8).
+    if (!withinSpawns(tx, 1 + workflow.nodes.length)) return;
     const fits = fitsWhatIsLeft(tx, 'the workflow', { tokens: workflow.budget.tokens, spend: workflow.budget.spend, wallMs: workflow.budget.wallMs, modelTurns: 0 });
     if (!fits.ok) {
       denySlot(tx, slot, fits.error);
@@ -1151,11 +1155,10 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
           hitBound(tx, { bound: 'SpawnDepth', limit: parameters.bounds.spawnDepth, value: depthOf() + 2 });
           return;
         }
-        if (tx.state.counters.spawns >= parameters.bounds.spawnsPerAgent) {
-          hitBound(tx, { bound: 'SpawnsPerAgent', limit: parameters.bounds.spawnsPerAgent, value: tx.state.counters.spawns + 1 });
-          return;
-        }
       }
+      // The plan's workflow, the first time, is one agent started, and each task handed on another (20.8).
+      const delegatedNow = handing.filter((id) => plan.tasks.some((task) => task.id === id && task.work.kind === 'Delegated')).length;
+      if (!withinSpawns(tx, (record.workflow.kind === 'None' ? 1 : 0) + delegatedNow)) return;
       // What the tasks handed on now may use is reserved from what this agent has left, until each reports.
       const shares = sharesOf(plan, handing);
       const fits = fitsWhatIsLeft(tx, `the tasks handed on (${handing.join(', ')})`, { tokens: shares.tokens, spend: shares.spend, wallMs: 0, modelTurns: 0 });

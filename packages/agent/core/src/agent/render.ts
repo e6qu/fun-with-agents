@@ -3,6 +3,9 @@
 import type { Brief } from '../delegation/brief.ts';
 import type { Payload } from '../base/payload.ts';
 import { hashText } from '../base/payload.ts';
+import { none, some } from '../base/result.ts';
+import type { Option } from '../base/result.ts';
+import type { HookEvent } from '../control/hooks.ts';
 import type { Sha256, ToolName } from '../base/brand.ts';
 import type { ToolDescriptor, ToolInvocation, ToolSourceStyle, FileOp } from '../domain/tools.ts';
 import type { FsError, Program } from '../domain/workspace.ts';
@@ -218,6 +221,22 @@ function patchDigest(patch: FilePatch): string {
 
 function payloadDigest(payload: Payload): string {
   return `${payload.mediaType}:${toHex(sha256Bytes(payload.bytes))}`;
+}
+
+/**
+ * What a hook at a point before an action is asked about, as a hash: the call
+ * at `BeforeToolCall`, the brief at `BeforeSpawn`. A hook's budget counts the
+ * distinct ones it denied (27.4). None at the other points.
+ */
+export function hookSubject(event: HookEvent): Option<Sha256> {
+  switch (event.point) {
+    case 'BeforeToolCall':
+      return some(invocationHash(event.invocation));
+    case 'BeforeSpawn':
+      return some(briefHash(event.brief));
+    default:
+      return none;
+  }
 }
 
 /** A hash of a call's arguments: equal for equal calls, used by loop checks and replay. */

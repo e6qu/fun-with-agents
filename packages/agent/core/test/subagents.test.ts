@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ANY_FILTER, CONFIGURED_DECISIONS, NodeId, childParameters, fold, makeAgent, textPayload } from '../src/index.ts';
+import { ANY_FILTER, CONFIGURED_DECISIONS, NodeId, childParameters, fold, makeAgent, parseWorkflow, textPayload } from '../src/index.ts';
 import type { AgentEvent, AgentMessage, Brief, Effect, RoleDefinition, ToolInvocation } from '../src/index.ts';
 import { Driver, TOOLS, actorId, count, descriptor, hook, layer, leadRole, millis, must, parameters, path, roleName, text, tokens, tool, usd, use, write } from './support.ts';
 
@@ -242,4 +242,78 @@ test('8.5, D52, 26.4: a command hook beside the main line runs in the layer it w
   const again = revived.send({ kind: 'Resumed', at: millis(9_000), unanswered: [asked.id] });
   assert.deepEqual(again.events, []);
   assert.deepEqual(again.effects, [asked]);
+});
+
+test('D4.4: mail that reopens a completed root goes on with its user turn: the bound on model turns per user turn holds over every turn a child\'s messages open', () => {
+  const driver = new Driver({ ...params, bounds: { ...params.bounds, modelTurnsPerUserTurn: count(3) } });
+  driver.user('Delegate.');
+  spawnChild(driver, 'c1', brief());
+  driver.reply([text('Started a helper.')]);
+  assert.ok(driver.state.phase.kind === 'Stopped' && driver.state.phase.reason.kind === 'Completed');
+  assert.equal(driver.state.counters.userTurns, 1);
+  assert.equal(driver.state.counters.modelTurnsThisUserTurn, 2);
+
+  // The child writes; the root's turn reopens, with its count of model turns as it was.
+  driver.send({ kind: 'Mail', at: driver.at(), from: actorId('main.1'), body: { kind: 'Text', text: 'ping' } });
+  assert.equal(driver.state.counters.userTurns, 1, 'mail is not a user turn');
+  assert.equal(driver.state.counters.modelTurnsThisUserTurn, 2);
+  driver.reply([text('Nothing yet.')]);
+  assert.equal(driver.state.counters.modelTurnsThisUserTurn, 3);
+
+  // A second message: the third model turn was the last this user turn allows.
+  const woke = driver.send({ kind: 'Mail', at: driver.at(), from: actorId('main.1'), body: { kind: 'Text', text: 'ping again' } });
+  assert.equal(effectsOf(woke.effects, 'CallModel').length, 0, 'no model turn past the bound');
+  assert.deepEqual(driver.state.phase, { kind: 'Stopped', reason: { kind: 'LimitReached', bound: 'ModelTurnsPerUserTurn' } });
+
+  // The user's next message starts a user turn of its own.
+  driver.user('Go on.');
+  assert.equal(driver.state.counters.userTurns, 2);
+  assert.equal(driver.state.counters.modelTurnsThisUserTurn, 0);
+});
+
+test('R1, 20.8: a plan\'s workflow and each task it hands on count against spawnsPerAgent; tasks past the bound are not handed on', () => {
+  const planTool = descriptor('plan');
+  const planner = parameters({ role: leadRole({ tools: [...lead.tools, planTool.name] }), catalogue: [lead, reader], tools: [...tools, planTool] });
+  const small = { tokens: tokens(1_000), spend: usd(1_000), wallMs: count(60_000) };
+  const task = (id: string) => ({ id: must(NodeId.parse(id)), text: id, after: [], work: { kind: 'Delegated', brief: brief({ budget: small }), base: { kind: 'Planner' }, retries: count(0), cancelled: false } }) as const;
+  const planOf = (ids: readonly [string, ...string[]]) => ({ tasks: [task(ids[0]), ...ids.slice(1).map(task)] as const, concurrency: count(ids.length), budget: { tokens: tokens(100_000), spend: usd(2_000_000), wallMs: count(600_000) } });
+
+  // Four agents allowed: the workflow and three tasks.
+  const fits = new Driver({ ...planner, bounds: { ...planner.bounds, spawnsPerAgent: count(4) } });
+  fits.user('plan it');
+  fits.reply([use('c1', { kind: 'Plan', tool: planTool.name, plan: planOf(['a', 'b', 'c']) })]);
+  const handed = fits.fs(fits.last('WorkspaceOp').id, { kind: 'Snapshotted', sealed: layer('L1'), opened: layer('L2') });
+  assert.ok(handed.events.some((event) => event.kind === 'plan_released'));
+  assert.equal(fits.state.counters.spawns + fits.state.counters.delegated, 4);
+
+  const over = new Driver({ ...planner, bounds: { ...planner.bounds, spawnsPerAgent: count(3) } });
+  over.user('plan it');
+  const asked = over.reply([use('c1', { kind: 'Plan', tool: planTool.name, plan: planOf(['a', 'b', 'c']) })]);
+  assert.equal(effectsOf(asked.effects, 'WorkspaceOp').length, 0, 'nothing is handed on');
+  assert.deepEqual(over.state.phase, { kind: 'Stopped', reason: { kind: 'LimitReached', bound: 'SpawnsPerAgent' } });
+});
+
+test('R1, 20.8: a workflow counts as one agent and each of its nodes as another', () => {
+  const small = { tokens: tokens(1_000), spend: usd(1_000), wallMs: count(60_000) };
+  const node = (id: string) => ({ id: must(NodeId.parse(id)), brief: brief({ budget: small }), inputs: [], base: { kind: 'Start' as const }, retries: count(0) });
+  const a = node('a');
+  const parsed = parseWorkflow({ nodes: [a, node('b')], edges: [], inputs: [], results: [a.id], onFailure: 'cancel_running', concurrency: count(2), budget: { tokens: tokens(10_000), spend: usd(10_000), wallMs: count(600_000) }, plan: false });
+  assert.ok(parsed.ok);
+  const workflow = parsed.value;
+  const flowTool = descriptor('workflow');
+  const flows = parameters({ role: leadRole({ tools: [...lead.tools, flowTool.name] }), catalogue: [lead, reader], tools: [...tools, flowTool] });
+  const over = new Driver({ ...flows, bounds: { ...flows.bounds, spawnsPerAgent: count(2) } });
+  over.user('run it');
+  over.reply([use('c1', { kind: 'SpawnWorkflow', tool: flowTool.name, workflow })]);
+  assert.deepEqual(over.state.phase, { kind: 'Stopped', reason: { kind: 'LimitReached', bound: 'SpawnsPerAgent' } });
+
+  const fits = new Driver({ ...flows, bounds: { ...flows.bounds, spawnsPerAgent: count(3) } });
+  fits.user('run it');
+  fits.reply([use('c1', { kind: 'SpawnWorkflow', tool: flowTool.name, workflow })]);
+  assert.equal(fits.state.counters.delegated, 2, 'its nodes are counted when it is asked for');
+  fits.fs(fits.last('WorkspaceOp').id, { kind: 'Snapshotted', sealed: layer('L1'), opened: layer('L2') });
+  assert.equal(fits.state.counters.spawns + fits.state.counters.delegated, 3);
+  // A further spawn is past the bound.
+  fits.reply([use('c2', spawn(brief()))]);
+  assert.deepEqual(fits.state.phase, { kind: 'Stopped', reason: { kind: 'LimitReached', bound: 'SpawnsPerAgent' } });
 });

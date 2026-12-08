@@ -301,7 +301,7 @@ the agent uses one.
 | DM3 | Each service is reached only through the egress proxy, as a role that holds no tools, allowed one method on one exact path at the service's host, by a rule of its own. Its key is bound to the roles of decision services, at decision service hosts, alone. An agent's role may reach the same host only with a key of its own. Services share a role only when they share the endpoint. |
 | DM4 | A decision can only deny an action before it happens, or add context after one. It never allows what policy denies, never changes arguments or results, and never chooses a model, a tool or an argument. |
 | DM5 | What is decided is computed from the returned probabilities and the configured thresholds, never from a confidence the service reports. A decision is the agent's own machinery and is never shown to its model. |
-| DM6 | The state is written by pure code from the event in question and the log, and from nothing else. It is sent whole or not at all: a state over the configured limit is not cut, nothing is sent, and the point is undecided. |
+| DM6 | The state is written by pure code from the event in question and the log, and from nothing else. It is sent whole or not at all: a state over the configured limit is not cut and nothing is sent. That is no answer, so the point's `whenUnavailable` says what follows, as when the service cannot be reached: a state the model padded past the limit does not pass a gate that stops then. |
 | DM7 | A model-judged acceptance check may be put to the decision model first. A decided answer settles the check and the judge model is not asked; otherwise the judge model decides as without a decision model. The result says which decided. MA13 is unchanged. |
 | DM8 | Every decision point has a mode. `Shadow`: the question is asked and recorded, and the agent does exactly what it would have done without it. `Act`: the answer is followed. |
 | DM9 | Every decision is an event holding the point, the service asked, the probabilities, the outcome, the mode, the tokens, the cost and the time, enough to fit thresholds again from the log. Its tokens and cost count against the bounds of the agent it was asked for, and are also reported apart. |
@@ -2265,7 +2265,10 @@ calls `plan` with the whole plan each time; the tool replaces the plan it had.
   handed on, or from the layer of a delegated task it comes after.
 - **Checks.** The plan must be a graph of known tasks with no cycle; an own task cannot
   be done before what it comes after; delegated tasks keep to the lead's authority,
-  depth and spawn limits; and two delegated tasks may share a write scope only when one
+  depth and spawn limits (the plan's workflow is one spawn and each task handed on
+  another, so `spawnsPerAgent` bounds how many agents a plan can run, at once or in
+  all; a workflow spawned with `spawn_workflow` counts one and each node another); and
+  two delegated tasks may share a write scope only when one
   comes after the other, through any task (MA14). A plan written again keeps every task
   handed on and every own task done as it was, may raise its budget but not lower it,
   and keeps its concurrency once a task has been handed on. A plan that fails a check
@@ -2293,7 +2296,12 @@ calls `plan` with the whole plan each time; the tool replaces the plan it had.
   aside from the lead's budget when it is handed on, and released when its report
   comes, with what every attempt used counted as spent. The plan's budget bounds what its tasks
   may be given in all.
-- **Waiting.** A report opens a turn when the lead has stopped. `wait` on the plan's
+- **Waiting.** A report opens a turn when the lead has stopped. That turn is part of
+  the user turn that set the plan going: the bounds per user turn (R1), the hooks'
+  budgets (27.4) and the counts of denials go on from where they were, and only the
+  wall time per user turn is counted afresh. Only the user's message starts a user
+  turn; otherwise a child that kept writing would give its parent a fresh set of
+  bounds for each message. `wait` on the plan's
   workflow ends when no task handed on is still running, and `wait` for any child ends
   with the next report.
 - **Context.** Each report reaches the lead's context as it comes: a task's output as
@@ -3409,6 +3417,12 @@ for both kinds.
   sandbox can be rewound (S5). The bound on tool denials (R1) still holds over every
   hook together. The calls of one round may each be answered before any is counted,
   so they can overrun a budget.
+  A budget counts distinct calls and briefs: one the hook already denied in the user
+  turn is asked about again in the hook's own mode and denied again, and spends
+  nothing. Otherwise a model could repeat a denied call until the budget was spent and
+  the next try passed. A budget still makes a gate pass a new call once it is spent,
+  so a gate on what leaves the sandbox (`git_push`), which cannot be rewound, is
+  better without one.
 - **The uses it is for.** The example configuration
   (`examples/config.decisions.json`) has seven, all in shadow mode, with placeholder
   thresholds that are not fitted:
@@ -3444,9 +3458,9 @@ judge's configuration has a required `decideFirst`: `Off`, or `passAtLeast`,
 - In `Act`, a decided "yes" passes the check and a decided "no" fails it, with a
   reason naming the decision model and its probability. The judge model is not asked;
   that is the saving.
-- Undecided, a state over the limit, no answer with `whenUnavailable: Undecided`, and
-  shadow mode all go to the judge model exactly as without a decision model. With
-  `whenUnavailable: Stop`, no answer fails the check.
+- Undecided, no answer with `whenUnavailable: Undecided`, and shadow mode all go to
+  the judge model exactly as without a decision model. With `whenUnavailable: Stop`,
+  no answer fails the check. A state over the limit is no answer.
 - In shadow mode both are asked and both recorded, so agreement can be measured
   before the point acts.
 
@@ -3520,6 +3534,14 @@ cannot change what it is checked by.
 - **What the agent sees.** As for a configured hook (H1, L5): `self_state` and
   `self_events` show a hook the user changed or wrote by name, with its question and
   its probes' questions as `[not shown]`, as `self_config` does.
+- **Nor the numbers a decision is made by.** `self_config`, `self_state` and
+  `self_events` show a decision hook's thresholds and budget, the judge's
+  `passAtLeast` and `failAtMost`, and a service's `maxStateBytes` as `[not shown]`,
+  and a decision's record as the point and service that asked, its answer `[not
+  shown]`. An agent that read the probability its call got could change the call a
+  little at a time until it fell below the threshold, and one that read the limit
+  could pad its call past it. What a decision did reaches the agent anyway, as a
+  denial, added context or a stopped turn. The user sees all of it.
 
 ### 27.8 Deliberately not built
 

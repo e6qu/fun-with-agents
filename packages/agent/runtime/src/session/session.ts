@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, CONFIGURED_DECISIONS, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, budgetedMode, effectiveDecideFirst, hookActs, probeStep, currentRequest, reportOutcome, reportRecords, sameDecisionSettings, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, haltEvents, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, CONFIGURED_DECISIONS, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, budgetedMode, deniedBefore, effectiveDecideFirst, hookActs, hookSubject, probeStep, currentRequest, reportOutcome, reportRecords, sameDecisionSettings, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, haltEvents, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   DecisionHookSpec,
   DecisionMode,
@@ -82,6 +82,7 @@ import { factErrorCodec, queryOutputCodec } from '@fwa/facts/pure';
 import { actorSpec } from './actor-spec.ts';
 import { chooseModel, modelOffer } from './model-choice.ts';
 import type { ModelOffer } from './model-choice.ts';
+import { configShown, eventShown, stateShown } from './self-view.ts';
 import { agentParameters, decideFirstThresholds, decisionService, hiddenDecisionSettings, publicConfigJson } from '../config/config.ts';
 import type { Config } from '../config/config.ts';
 import { applyDecisionChange, decisionsView } from './decision-changes.ts';
@@ -1357,11 +1358,14 @@ export class Session {
           const records: EgressRecord[] = [];
           const counters = this.stateOf(actor).counters;
           // 27.4: past its budget for the user turn, a hook is asked in shadow: recorded, and it does nothing.
-          const own: HookAsk = { spec: hook.spec, ...budgetedMode(hook.spec, hookActs(counters, hook.spec.name)) };
+          // A budget counts distinct calls: one this hook already denied is asked about in its own mode, and denied again.
+          const subject = hookSubject(body.event);
+          const budgeted = (spec: DecisionHookSpec) => budgetedMode(spec, hookActs(counters, spec.name), subject.kind === 'Some' && deniedBefore(counters, spec.name, subject.value));
+          const own: HookAsk = { spec: hook.spec, ...budgeted(hook.spec) };
           // The decision hooks next at this gate that ask the same service are asked in the same request.
           const others: HookAsk[] = body.alongside.flatMap((name) => {
             const next = this.decisionHookFor(actor, name);
-            return next.kind === 'Decision' && next.spec.service === hook.spec.service ? [{ spec: next.spec, ...budgetedMode(next.spec, hookActs(counters, name)) }] : [];
+            return next.kind === 'Decision' && next.spec.service === hook.spec.service ? [{ spec: next.spec, ...budgeted(next.spec) }] : [];
           });
           // The controller `decide` registered is removed however this ends: reading the records can throw after the answer came.
           const [decided, ...further] = await this.inSpan(span, effect.id, records, () => this.decideHooks(actor, effect.id, [own, ...others], body.event, parameters, records)).finally(() => this.aborts.delete(effect.id));
@@ -1937,11 +1941,11 @@ export class Session {
           .search(query, limit, agent)
           .map((hit) => ({ conversation: hit.actor, seq: hit.seq, kind: hit.kind, excerpt: hit.excerpt })),
       selfManifest: () => this.deps.manifest,
-      selfConfig: () => publicConfigJson(config),
+      selfConfig: () => configShown(publicConfigJson(config)),
       // H1, L5: the hooks the user wrote or changed (27.7) are shown by name, as `self_config` shows the configuration's.
       selfState: (agent) => {
         const state = this.agent(agent).runner.state;
-        return wire.agentState.encode({ ...state, decisionSettings: hiddenDecisionSettings(state.decisionSettings) });
+        return stateShown(wire.agentState.encode({ ...state, decisionSettings: hiddenDecisionSettings(state.decisionSettings) }));
       },
       selfEvents: (agent, fromSeq, limit, kind: Option<string>) => {
         const lines: string[] = [];
@@ -1951,7 +1955,8 @@ export class Session {
           for (const stored of page) {
             if (kind.kind === 'Some' && stored.kind !== kind.value) continue;
             // A checkpoint repeats the whole state; it is named, not shown.
-            lines.push(stored.kind === 'checkpoint' ? `{"kind":"checkpoint","seq":${stored.seq}}` : stored.kind === 'decision_settings' ? hiddenSettingsEvent(stored) : wire.upgradedEventText(stored.body, stored.version));
+            // D4.3: nor the numbers a decision was made by.
+            lines.push(stored.kind === 'checkpoint' ? `{"kind":"checkpoint","seq":${stored.seq}}` : eventShown(stored.kind === 'decision_settings' ? hiddenSettingsEvent(stored) : wire.upgradedEventText(stored.body, stored.version)));
             if (lines.length >= limit) break;
           }
           if (page.length < EVENT_PAGE) break;

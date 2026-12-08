@@ -1302,6 +1302,7 @@ const counters: Codec<Counters> = fields<Counters>({
   tokens: integer,
   spend: integer,
   spawns: integer,
+  delegated: withDefault(integer, 0),
   stopDenialsThisUserTurn: integer,
   toolDenialsThisUserTurn: integer,
   userTurnStartedAt: millis,
@@ -1313,7 +1314,7 @@ const counters: Codec<Counters> = fields<Counters>({
   decisions: integer,
   decisionTokens: integer,
   decisionSpend: integer,
-  hookActsThisUserTurn: withDefault(list(fields<HookActs>({ hook: hookName, acts: integer })), []),
+  hookActsThisUserTurn: withDefault(list(fields<HookActs>({ hook: hookName, acts: integer, denied: withDefault(list(sha256), []) })), []),
 });
 
 const fingerprint: Codec<Fingerprint> = fields<Fingerprint>({ tool: string, args: sha256, result: sha256, ok: boolean, polling: boolean });
