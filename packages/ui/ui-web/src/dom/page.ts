@@ -24,7 +24,7 @@ import { CHAT, formatRoute, parseRoute } from '../pure/route.ts';
 import type { Centre, CentreViewName } from '../pure/route.ts';
 import { emptyView, fileChanges, foldFrames } from '../pure/view.ts';
 import type { ConversationView } from '../pure/view.ts';
-import { ApiError } from './api.ts';
+import { ApiError, endingWith } from './api.ts';
 import type { ClientApi } from './api.ts';
 import { CentreTabs } from './centre.ts';
 import { Chat } from './chat.ts';
@@ -51,7 +51,11 @@ const NARROW = '(max-width: 72rem)';
 const PHONE = '(max-width: 40rem)';
 
 /** What every host's page does once, before it shows anything: a theme button in each place kept for one, and the skip link. */
+/** `#app` as the document has it before any page fills it, so that each page after the first starts from it (`Page.dispose`). */
+let pristineApp: Node | undefined;
+
 export function preparePage(): void {
+  pristineApp = need('#app', HTMLElement).cloneNode(true);
   for (const slot of document.querySelectorAll('.theme-slot')) slot.replaceChildren(themeButton());
   const skip = document.querySelector('.fwa-skip-link');
   if (skip instanceof HTMLAnchorElement) wireSkipLink(skip, 'chat-panel');
@@ -111,6 +115,8 @@ export class Page {
   private graph: DirectoryState = EMPTY_GRAPH;
   private view: ConversationView;
   private selection = new AbortController();
+  /** Aborted when the page is disposed: its listeners on the document and the window go, and its API answers nothing more. */
+  private readonly lifetime = new AbortController();
   private pending: client.Frame[] = [];
   private scheduled = false;
   private listsScheduled = false;
@@ -144,7 +150,9 @@ export class Page {
   private readonly titleEnd: string;
 
   constructor(api: ClientApi, info: client.SessionInfo, options: { readonly suggestion?: string; readonly home?: HomeApi } = {}) {
-    this.api = api;
+    // A page that has ended is not answered: whatever it still waits for cannot draw into the page after it.
+    this.api = endingWith(api, this.lifetime.signal);
+    api = this.api;
     this.info = info;
     this.titleEnd = options.home?.current === undefined ? APP_NAME : `${options.home.current} · ${APP_NAME}`;
     this.view = emptyView(info.main);
@@ -277,7 +285,8 @@ export class Page {
     makeIconButton(this.density, 'density', 'Verbose', 'Ctrl O');
     this.density.addEventListener('click', () => this.toggleDensity());
 
-    document.addEventListener('keydown', (event) => this.key(event));
+    const signal = this.lifetime.signal;
+    document.addEventListener('keydown', (event) => this.key(event), { signal });
     const followAddress = (): void => {
       const route = parseRoute(location.hash);
       if (route.run !== undefined) {
@@ -287,8 +296,29 @@ export class Page {
       const conversation = route.conversation !== undefined && ActorIdBrand.is(route.conversation) ? route.conversation : info.main;
       this.apply(conversation, route.centre);
     };
-    window.addEventListener('popstate', followAddress);
-    window.addEventListener('hashchange', followAddress);
+    window.addEventListener('popstate', followAddress, { signal });
+    window.addEventListener('hashchange', followAddress, { signal });
+  }
+
+  /**
+   * Ends the page, so that another can show a session in this document: its
+   * listeners on the document and the window go, what it put in the body goes,
+   * nothing it asked of the API is answered any more, and `#app` is put back as
+   * the document had it, without the content and listeners this page gave it.
+   */
+  dispose(): void {
+    if (pristineApp === undefined) throw new Error('a page is disposed of only after preparePage');
+    this.lifetime.abort();
+    this.selection.abort();
+    this.announcer.element.remove();
+    this.card.element.remove();
+    this.status.dispose();
+    this.palette.dispose();
+    this.phone.dispose();
+    const fresh = pristineApp.cloneNode(true);
+    if (!(fresh instanceof HTMLElement)) throw new Error('#app is not an element');
+    for (const slot of fresh.querySelectorAll('.theme-slot')) slot.replaceChildren(themeButton());
+    this.app.replaceWith(fresh);
   }
 
   /**

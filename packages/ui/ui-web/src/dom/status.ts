@@ -96,6 +96,11 @@ export class Status {
     );
   }
 
+  /** Removes what this put in the body (`Page.dispose`). */
+  dispose(): void {
+    this.popover.element.remove();
+  }
+
   /** Opens the usage popover (the phone's More sheet asks for it). */
   openUsage(): void {
     this.usage.hidden = false;

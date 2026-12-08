@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { client, parseJson } from '@fwa/codec';
-import { formatAgo, homeGroups, sessionMeta } from '../src/pure/index.ts';
+import { formatAgo, freshSessionName, homeGroups, sessionMeta } from '../src/pure/index.ts';
 
 const NOW = Date.UTC(2026, 11, 4, 12, 0, 0);
 
@@ -57,4 +57,13 @@ test('32.6: the home\'s requests and answers read back as they were written, and
   assert.deepEqual(parseJson(client.homeAnswer, client.homeAnswer.encode(answer)), { ok: true, value: answer });
   for (const name of ['ok', 'A-1_b', '9']) assert.equal(client.homeNameProblem('session', name).kind, 'None', name);
   for (const name of ['', '../x', '.hidden', 'a/b', 'a.b', '-a', 'x'.repeat(65)]) assert.equal(client.homeNameProblem('workspace', name).kind, 'Some', name);
+});
+
+test('32.6: a new session is named for the person: chat- and one more than the highest such number, whatever else is named', () => {
+  const home = (names: readonly string[]): client.Home => ({ sessions: names.map((name) => session(name, undefined)), workspaces: { kind: 'NotOffered', reason: 'none here' } });
+  assert.equal(freshSessionName(home([])), 'chat-1');
+  assert.equal(freshSessionName(home(['main', 'chat-1', 'chat-3'])), 'chat-4');
+  // Names that only look like one are not counted.
+  assert.equal(freshSessionName(home(['chat-0', 'chat-07', 'chat-x', 'mychat-9', 'chat-2-old'])), 'chat-1');
+  assert.ok(client.homeNameProblem('session', freshSessionName(home(['chat-999999999']))).kind === 'None', 'the name is one a session may have');
 });

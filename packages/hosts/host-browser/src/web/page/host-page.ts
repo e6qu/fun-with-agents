@@ -110,6 +110,12 @@ export interface HostPage {
    * it opens its database files; it settles once the Worker is ended.
    */
   readonly stop: (why: string) => Promise<void>;
+  /**
+   * Ends the agent's Worker and its realm, as `stop` does, and removes the
+   * session's views without showing the gate, so that this document can show
+   * another session. Nothing of this one draws on the page afterwards.
+   */
+  readonly close: () => Promise<void>;
   /** Starts the agent's Worker anew, as at the first start; it recovers the session from its log (K1). */
   readonly restart: () => void;
 }
@@ -142,6 +148,8 @@ export function startHostPage(options: HostPageOptions): HostPage {
   let frame: HTMLIFrameElement | undefined;
   let failedStarts = 0;
   let shown: Page | undefined;
+  /** Set by `close`: from then on this host page shows nothing. */
+  let closed = false;
   /** Whether the sandbox is an opaque frame, whose realm holds the workspace in memory. */
   let opaqueSandbox = false;
 
@@ -233,6 +241,7 @@ export function startHostPage(options: HostPageOptions): HostPage {
     // After the agent was started again the views are already there, and follow again by themselves (A4).
     if (shown !== undefined) return;
     const info = await api.session();
+    if (closed) return;
     shown = new Page(api, info, { ...(options.suggestion === undefined ? {} : { suggestion: options.suggestion }), ...(options.home === undefined ? {} : { home: options.home }) });
     shown.start();
   }
@@ -359,7 +368,14 @@ export function startHostPage(options: HostPageOptions): HostPage {
           unwatched();
           readyAt = Date.now();
           askToKeepStorage();
-          openViews().then(options.opened, (cause: unknown) => showGate(paragraph(`Couldn't open session: ${message(cause)}`, 'alert')));
+          openViews().then(
+            () => {
+              if (!closed) options.opened();
+            },
+            (cause: unknown) => {
+              if (!closed) showGate(paragraph(`Couldn't open session: ${message(cause)}`, 'alert'));
+            },
+          );
           return;
         case 'Reply':
           api.deliver(from.id, from.reply);
@@ -374,18 +390,30 @@ export function startHostPage(options: HostPageOptions): HostPage {
     });
   }
 
+  /** Ends the agent's Worker, once it has closed, and the sandbox frame. */
+  async function halt(why: string): Promise<void> {
+    const running = worker;
+    // From here the Worker is told nothing more and is not started again, whatever it does.
+    worker = undefined;
+    if (running !== undefined) {
+      await closeAgent(running);
+      running.terminate();
+    }
+    end(why);
+  }
+
   startAgent();
   return {
     stop: async (why) => {
-      const running = worker;
-      // From here the Worker is told nothing more and is not started again, whatever it does.
-      worker = undefined;
-      if (running !== undefined) {
-        await closeAgent(running);
-        running.terminate();
-      }
-      end(why);
+      await halt(why);
       showGate(paragraph(why, 'status'));
+    },
+    close: async () => {
+      closed = true;
+      // The views go first, so that nothing of this session reacts to its agent ending.
+      shown?.dispose();
+      shown = undefined;
+      await halt('another session is shown');
     },
     restart: () => {
       failedStarts = 0;

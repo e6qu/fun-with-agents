@@ -35,6 +35,20 @@ export function homeGroups(home: client.Home): HomeGroups {
   };
 }
 
+/**
+ * A name for a new session that no session of the home has: `chat-` and one
+ * more than the highest number such a name has. The person does not name a new
+ * session; its first message titles it in the list.
+ */
+export function freshSessionName(home: client.Home): string {
+  let highest = 0;
+  for (const entry of home.sessions) {
+    const numbered = /^chat-([1-9][0-9]{0,8})$/.exec(entry.name);
+    if (numbered !== null) highest = Math.max(highest, Number(numbered[1]));
+  }
+  return `chat-${highest + 1}`;
+}
+
 /** How long ago `at` was, said briefly: "now", "5 min", "3 h", "2 d", or the date past a week. */
 export function formatAgo(at: number, now: number): string {
   const seconds = Math.max(0, Math.round((now - at) / 1000));

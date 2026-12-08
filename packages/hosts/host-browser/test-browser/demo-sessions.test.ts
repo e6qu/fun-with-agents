@@ -1,9 +1,11 @@
 // The demo's sessions (DESIGN 32.6, 28.9): the browser keeps many, each with a
 // workspace and a log of its own. The Sessions side bar of a session lists
-// them, pins them and makes a new one, which the chooser starts as it starts
-// the first; `?session=<name>` opens one, a visit without it opens the one
-// opened last, and `?sessions` lists them alone. "Clear data" removes them
-// all. Served as GitHub Pages serves the demo (`demo-support.ts`).
+// them, pins them and makes a new one, named for the visitor and started as
+// the one before it, in the same document; `?session=<name>` opens one, a
+// visit without it opens the one opened last, Back returns to the one before,
+// and `?sessions` lists them alone. The top bar starts a session the other
+// way. "Clear data" removes them all. Served as GitHub Pages serves the demo
+// (`demo-support.ts`).
 
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
@@ -46,24 +48,15 @@ test('32.6, 28.9 on the demo: a second session is made from the side bar and sta
   assert.deepEqual(await listed(page, '#sessions-all'), ['main (here)']);
   assert.match(await page.locator('#view-sessions [data-session="main"]').innerText(), /Show me what you can do\./);
 
-  // The name of a session there is is refused, and said; a new one makes the session and opens it.
+  // New session asks nothing: it is named for the visitor, started as the one before it (scripted), and shown in this document.
+  await page.evaluate('window.fwaSameDocument = true');
   await page.click('#view-sessions #sessions-new');
-  await page.fill('#new-session-name', 'main');
-  await page.keyboard.press('Enter');
-  await page.locator('.fwa-announcer', { hasText: 'there is already a session called main' }).waitFor({ state: 'attached', timeout: 30_000 });
-  assert.equal(new URL(page.url()).search, '', 'nothing was opened');
-  await page.click('#view-sessions #sessions-new');
-  await page.fill('#new-session-name', 'second');
-  await page.keyboard.press('Enter');
-  await page.waitForURL((url) => url.search === '?session=second', { timeout: 30_000 });
-
-  // The chooser starts it, and says which session it is.
-  await page.waitForSelector('#demo-mode-scripted', { timeout: 60_000 });
-  assert.equal(await page.locator('#demo-session-line').innerText(), 'Session second');
-  assert.equal(await page.isVisible('#demo-all-sessions'), true);
-  await page.click('#gate button[type="submit"]');
+  await page.waitForURL((url) => url.search === '?session=chat-1', { timeout: 30_000 });
   await demoShown(page, demo.console);
   await page.locator('#empty', { hasText: 'No messages yet' }).waitFor({ timeout: 60_000 });
+  assert.equal(await page.locator('dialog[open]').count(), 0, 'no dialog asked for a name');
+  assert.equal(await page.evaluate('window.fwaSameDocument === true'), true, 'the page was not loaded again');
+  assert.equal(await page.locator('#app').count(), 1, 'one session shown');
   // Its workspace is its own: the first session's program is not in it.
   await page.click('#strip-files');
   await page.locator('#view-files').waitFor({ timeout: 30_000 });
@@ -75,20 +68,33 @@ test('32.6, 28.9 on the demo: a second session is made from the side bar and sta
   await page.reload();
   await demoShown(page, demo.console);
   await page.locator('#items', { hasText: DEMO_DONE }).waitFor({ timeout: 60_000 });
-  assert.equal(new URL(page.url()).search, '?session=second');
+  assert.equal(new URL(page.url()).search, '?session=chat-1');
 
-  // Pinning the first puts it above, and opening it from the side bar shows its own conversation.
+  // Pinning the first puts it above, and opening it from the side bar shows its own conversation, in this document.
+  await page.evaluate('window.fwaSameDocument = true');
   await page.keyboard.press('Alt+Digit3');
-  await page.waitForSelector('#view-sessions [data-session="second"] [aria-current="page"]', { timeout: 30_000 });
+  await page.waitForSelector('#view-sessions [data-session="chat-1"] [aria-current="page"]', { timeout: 30_000 });
   await page.locator('#view-sessions [data-key="pin:Session:main"]').click();
   await page.waitForSelector('#view-sessions #sessions-pinned [data-session="main"]', { timeout: 30_000 });
   assert.deepEqual(await listed(page, '#sessions-pinned'), ['main']);
-  assert.deepEqual(await listed(page, '#sessions-all'), ['second (here)']);
+  assert.deepEqual(await listed(page, '#sessions-all'), ['chat-1 (here)']);
   await page.locator('#view-sessions [data-key="session:main"]').click();
   await page.waitForURL((url) => url.search === '?session=main', { timeout: 30_000 });
   await demoShown(page, demo.console);
   await page.locator('#items', { hasText: DEMO_DONE }).waitFor({ timeout: 60_000 });
   assert.equal(await page.locator('#items', { hasText: FIRST }).count(), 1, 'one conversation, the first session\'s');
+  assert.equal(await page.evaluate('window.fwaSameDocument === true'), true, 'the page was not loaded again');
+
+  // Back returns to the session shown before, in this document; Forward to this one again.
+  await page.goBack();
+  await page.waitForURL((url) => url.search === '?session=chat-1', { timeout: 30_000 });
+  await demoShown(page, demo.console);
+  await page.locator('#items', { hasText: DEMO_DONE }).waitFor({ timeout: 60_000 });
+  await page.goForward();
+  await page.waitForURL((url) => url.search === '?session=main', { timeout: 30_000 });
+  await demoShown(page, demo.console);
+  await page.locator('#items', { hasText: DEMO_DONE }).waitFor({ timeout: 60_000 });
+  assert.equal(await page.evaluate('window.fwaSameDocument === true'), true, 'Back and Forward did not load the page again');
 
   // A visit without a session named opens the one opened last.
   await page.goto(demo.url);
@@ -99,12 +105,12 @@ test('32.6, 28.9 on the demo: a second session is made from the side bar and sta
   // Each session's log is a directory of its own.
   const files = (await stored(demo.context, demo.origin, 'nothing-holds-this')).files;
   assert.ok(files.some((path) => path.startsWith('/fwa-agent/')), JSON.stringify(files));
-  assert.ok(files.some((path) => path.startsWith('/fwa-agent-second/')), JSON.stringify(files));
+  assert.ok(files.some((path) => path.startsWith('/fwa-agent-chat-1/')), JSON.stringify(files));
 
   // `?sessions` lists them alone, pinned first, with no session shown; Clear data there removes every one.
   await page.goto(`${demo.url}?sessions`);
   await page.waitForSelector('#gate #sessions-pinned .session-row', { timeout: 60_000 });
-  assert.deepEqual(await page.locator('#gate .session-row').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-session'))), ['main', 'second']);
+  assert.deepEqual(await page.locator('#gate .session-row').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-session'))), ['main', 'chat-1']);
   assert.equal(await page.locator('#gate [aria-current="page"]').count(), 0);
   await page.click('#demo-clear');
   await page.click('dialog.fwa-dialog button[data-value="clear"]');
@@ -114,6 +120,40 @@ test('32.6, 28.9 on the demo: a second session is made from the side bar and sta
   const left = await stored(demo.context, demo.origin, 'nothing-holds-this');
   assert.deepEqual(left.files, []);
   assert.deepEqual(left.other.filter((entry) => entry.includes('fwa-demo') || entry.includes('fwa-agent')), []);
+  assert.deepEqual(demo.problems, []);
+  await page.close();
+});
+
+test('32.6 on the demo: the top bar starts a session the other way, in this document; the chooser says what calling the API from the browser takes', { timeout: 600_000 }, async () => {
+  await demo.closePages();
+  const page = await demo.open();
+  await clearIfStored(page);
+  await page.click('#gate button[type="submit"]');
+  await demoShown(page, demo.console);
+  await page.evaluate('window.fwaSameDocument = true');
+
+  // From the scripted demo, the API key: a new session, with the chooser on "Your API key" and the CORS note.
+  await page.click('#demo-switch-mode');
+  await page.waitForURL((url) => url.search === '?session=chat-1', { timeout: 30_000 });
+  await page.waitForSelector('#demo-key-fields:not([hidden])', { timeout: 60_000 });
+  assert.equal(await page.isChecked('#demo-mode-key'), true);
+  await page.click('#demo-cors summary');
+  const note = await page.locator('#demo-cors').innerText();
+  assert.match(note, /Access-Control-Allow-Origin/);
+  assert.match(note, /anthropic-dangerous-direct-browser-access: true/);
+  assert.match(note, /backend/);
+
+  // And back to the scripted demo, which starts at once in a session of its own.
+  await page.click('#demo-mode-scripted');
+  await page.click('#gate button[type="submit"]');
+  await demoShown(page, demo.console);
+  assert.equal(await page.locator('#demo-switch-mode').innerText(), 'Use your API key');
+  // Back shows the first session, which its address names now that it was started.
+  await page.evaluate('history.back()');
+  await page.waitForURL((url) => url.search === '?session=main', { timeout: 30_000 });
+  await demoShown(page, demo.console);
+  assert.equal(await page.evaluate('window.fwaSameDocument === true'), true, 'the page was not loaded again');
+  await clearIfStored(page);
   assert.deepEqual(demo.problems, []);
   await page.close();
 });

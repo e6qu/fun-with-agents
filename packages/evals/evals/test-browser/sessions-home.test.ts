@@ -74,22 +74,20 @@ test('32.6: the home page lists the sessions, pins one so that every page shows 
     await other.waitForSelector('#sessions-pinned [data-session="alpha"]', { timeout: WAIT_MS });
     await other.close();
 
-    // A new session, named in the dialog, opens on its own page.
+    // A new session asks nothing: it is named for the person, and opens on its own page.
     await page.click('#sessions-new');
-    await page.fill('#new-session-name', 'gamma');
-    // Enter in the name field does what Create does.
-    await page.keyboard.press('Enter');
-    await page.waitForURL(/\/sessions\/gamma\/$/, { timeout: WAIT_MS });
+    await page.waitForURL(/\/sessions\/chat-1\/$/, { timeout: WAIT_MS });
+    assert.equal(await page.locator('dialog[open]').count(), 0, 'no dialog asked for a name');
     await page.waitForSelector('#app:not([hidden])', { timeout: WAIT_MS });
 
-    // Its page has the Sessions side bar (Alt 3), with gamma marked as the one shown.
+    // Its page has the Sessions side bar (Alt 3), with chat-1 marked as the one shown.
     await page.keyboard.press('Alt+Digit3');
-    await page.waitForSelector('#view-sessions [data-session="gamma"] [aria-current="page"]', { timeout: WAIT_MS });
+    await page.waitForSelector('#view-sessions [data-session="chat-1"] [aria-current="page"]', { timeout: WAIT_MS });
     assert.equal(await page.getAttribute('#app', 'data-left'), 'sessions');
     assert.equal(await page.getAttribute('#strip-sessions', 'aria-pressed'), 'true');
     assert.equal(await page.locator('#view-agents').isHidden(), true);
 
-    // Sending to gamma works through its own channel.
+    // Sending to chat-1 works through its own channel.
     await page.fill('#input', 'Hi');
     await page.keyboard.press('Enter');
     await page.waitForSelector('#items >> text=An answer.', { timeout: WAIT_MS });
@@ -100,12 +98,12 @@ test('32.6: the home page lists the sessions, pins one so that every page shows 
     await page.waitForSelector('#app:not([hidden])', { timeout: WAIT_MS });
     await page.waitForSelector('#items >> text=Start beta.', { timeout: WAIT_MS });
 
-    // The home lists gamma as opened here, with its first message as its title.
+    // The home lists chat-1 as opened here, with its first message as its title.
     const listed = await fetch(`${served.base}/v3/home`, { headers: { authorization: `Bearer ${TOKEN}` } });
     const home = JSON.parse(await listed.text()) as client.Home;
-    const gamma = home.sessions.find((entry) => entry.name === 'gamma');
-    assert.equal(gamma?.open, 'Here');
-    assert.equal(gamma?.title, 'Hi');
+    const made = home.sessions.find((entry) => entry.name === 'chat-1');
+    assert.equal(made?.open, 'Here');
+    assert.equal(made?.title, 'Hi');
     assert.deepEqual(problems, []);
   } finally {
     await browser.close();

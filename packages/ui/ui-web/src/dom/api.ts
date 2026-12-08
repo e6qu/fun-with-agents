@@ -255,3 +255,59 @@ export class Api implements ClientApi {
     }
   }
 }
+
+/**
+ * `api` as a page sees it until `ended` aborts. From then on nothing it asked
+ * is answered, settled or failed, and no frame is handed on: a page that has
+ * ended draws nothing more, even into the document another page now shows.
+ */
+export function endingWith(api: ClientApi, ended: AbortSignal): ClientApi {
+  const held = <T>(asked: () => Promise<T>): Promise<T> => {
+    if (ended.aborted) return new Promise<T>(() => undefined);
+    return new Promise<T>((resolve, reject) => {
+      asked().then(
+        (value) => {
+          if (!ended.aborted) resolve(value);
+        },
+        (cause: unknown) => {
+          if (!ended.aborted) reject(cause instanceof Error ? cause : new Error(String(cause)));
+        },
+      );
+    });
+  };
+  return {
+    session: () => held(() => api.session()),
+    graph: () => held(() => api.graph()),
+    page: (conversation, from, limit) => held(() => api.page(conversation, from, limit)),
+    send: (text, images, priority) => held(() => api.send(text, images, priority)),
+    fits: (text, images) => api.fits(text, images),
+    stop: () => held(() => api.stop()),
+    follow: (conversation, from, onFrame, signal) =>
+      held(() =>
+        api.follow(
+          conversation,
+          from,
+          (frame) => {
+            if (!ended.aborted) onFrame(frame);
+          },
+          AbortSignal.any([signal, ended]),
+        ),
+      ),
+    files: (conversation, path) => held(() => api.files(conversation, path)),
+    file: (conversation, path, offset, length) => held(() => api.file(conversation, path, offset, length)),
+    commands: () => held(() => api.commands()),
+    command: (line, priority) => held(() => api.command(line, priority)),
+    agent: (conversation) => held(() => api.agent(conversation)),
+    layer: (conversation) => held(() => api.layer(conversation)),
+    sendTo: (conversation, text, priority) => held(() => api.sendTo(conversation, text, priority)),
+    cancel: (conversation) => held(() => api.cancel(conversation)),
+    turns: () => held(() => api.turns()),
+    turnDiff: (turn) => held(() => api.turnDiff(turn)),
+    rewind: (turn) => held(() => api.rewind(turn)),
+    signals: (query) => held(() => api.signals(query)),
+    signalSource: () => held(() => api.signalSource()),
+    decisions: () => held(() => api.decisions()),
+    changeDecisions: (change) => held(() => api.changeDecisions(change)),
+    terminal: (request) => held(() => api.terminal(request)),
+  };
+}

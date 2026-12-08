@@ -822,6 +822,11 @@ the limits and the upload size are later work.
   scripts can read a remembered key, the log and the workspace; the key's tooltip says to use a key
   with a low spending limit.
 - That Anthropic reads `anthropic-workspace-id` was taken from the brief.
+- CORS for the demo's own key: `api.anthropic.com` answered a preflight from another origin, asking
+  for the headers the demo sends, with `Access-Control-Allow-Origin: *` and those headers
+  (2026-12-08); whether a real call then succeeds was not run. Whether `api.openai.com` answers
+  CORS was not checked: the host is not reachable from where this was built. The chooser says what
+  the preflight needs and that a backend (`fwa relay`) is what works in practice.
 
 ### The views of 32.3
 

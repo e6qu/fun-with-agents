@@ -4975,8 +4975,12 @@ Deno launcher grants one session directory.
   sessions), the other workspaces with their sessions, then the sessions with a sandbox
   of their own, most recent first. A session's page has the same list as the
   **Sessions** side bar (Alt+3, and Sessions in Jump to), with its own session marked
-  as the current page. A new session or workspace is named in a dialog; Enter in the
-  name does what Create does. On a phone, Sessions in Jump to goes to the home page.
+  as the current page. **New session** asks nothing: the session is named `chat-<n>`,
+  one more than the highest such number, and opened; its first message titles it in
+  the list. A workspace's own button makes one in that workspace. A name another page
+  took meanwhile is passed over once, with the list read afresh. A new workspace is
+  named in a dialog; Enter in the name does what Create does. On a phone, Sessions in
+  Jump to goes to the home page.
   Each pin is a toggle button with `aria-pressed`, and what it did is said politely.
 - **The demo.** The demo keeps many sessions in the browser, each with its own log
   directory in the origin private file system (`fwa-agent` for the first, called
@@ -4985,10 +4989,16 @@ Deno launcher grants one session directory.
   browser (28.9), so the list says so and a pin can only be put on a session. The page
   answers the same home protocol itself, from a list kept in `localStorage`, and the
   Sessions side bar is the same. `?session=<name>` opens a session, a visit without
-  it opens the one opened last, and `?sessions` shows the list alone, as on a phone. A
-  new session is listed empty, and the chooser starts it as it starts the first. A
-  session that cannot be resumed is removed whole and taken off the list. "Clear data"
-  removes every session.
+  it opens the one opened last, and `?sessions` shows the list alone, as on a phone.
+  Another session is shown in the same document, with no reload: the session shown is
+  closed and its views removed (the web client's page puts `#app` back as the document
+  had it and answers nothing more), and the address changes as a link would change it,
+  so Back and Forward move between sessions. A started session's address names it. A
+  new session is started as the one before it when nothing need be asked (the scripted
+  demo, or a remembered key); otherwise the chooser starts it. The session's top bar
+  offers the other way to get a model, in a new session, since a session keeps the way
+  it was started. A session that cannot be resumed is removed whole and taken off the
+  list. "Clear data" removes every session.
 - **Not built.** Renaming, deleting or forking a session from the page
   (`fwa sessions fork` does the last), and a session's own title.
 

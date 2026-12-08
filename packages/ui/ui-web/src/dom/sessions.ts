@@ -1,11 +1,15 @@
 // The Sessions side bar (design 32.6): the sessions this server or this
 // browser keeps, the workspaces they share, and the pins on either. Opening a
-// session goes to its page; a new session or workspace is named in a dialog.
+// session goes to its page. A new session is made and opened at once, named
+// for the person and titled by its first message; a new workspace, which
+// sessions share by name, is named in a dialog.
 // A host that keeps one session has no home, and the view is not offered.
 
 import type { client } from '@fwa/codec';
+import { none, some } from '@fwa/core';
+import type { Option } from '@fwa/core';
 import { el, iconButton, keepFocus, openDialog, sideBar } from '@fwa/design';
-import { homeGroups, sessionMeta } from '../pure/home.ts';
+import { freshSessionName, homeGroups, sessionMeta } from '../pure/home.ts';
 import type { WorkspaceGroup } from '../pure/home.ts';
 
 /** What a page knows of the home it is part of. */
@@ -59,7 +63,7 @@ export class SessionsView {
     this.homeApi = homeApi;
     this.hooks = hooks;
     const tools = [
-      iconButton('plus', 'New session…', { onClick: () => void this.newSession(), attributes: { id: 'sessions-new' } }),
+      iconButton('plus', 'New session', { onClick: () => void this.newSession(), attributes: { id: 'sessions-new' } }),
       iconButton('workspace', 'New workspace…', { onClick: () => void this.newWorkspace(), attributes: { id: 'workspaces-new' } }),
       iconButton('refresh', 'Refresh sessions', { onClick: () => this.refresh(), attributes: { id: 'sessions-refresh' } }),
     ];
@@ -155,7 +159,7 @@ export class SessionsView {
       el(
         'span',
         { class: 'fwa-row-actions' },
-        iconButton('plus', `New session in ${workspace.name}…`, { onClick: () => void this.newSession(workspace.name), attributes: { 'data-key': `new-in:${workspace.name}` } }),
+        iconButton('plus', `New session in ${workspace.name}`, { onClick: () => void this.newSession(workspace.name), attributes: { 'data-key': `new-in:${workspace.name}` } }),
         this.pinButton({ kind: 'Workspace', name: workspace.name }, workspace.pinned),
       ),
     );
@@ -181,25 +185,35 @@ export class SessionsView {
     }
   }
 
+  /**
+   * Makes a session and opens it, with no question asked: its name is the next
+   * free one, and its first message titles it. In `workspace` when given, else
+   * with a sandbox of its own. A name another page took in the meantime is
+   * passed over once, with the home read afresh.
+   */
   private async newSession(workspace?: string): Promise<void> {
-    const name = el('input', { id: 'new-session-name', class: 'fwa-input', type: 'text', autocomplete: 'off', spellcheck: 'false', required: 'true', maxlength: '64', 'aria-describedby': 'new-session-help' });
-    const offered = this.home?.workspaces.kind === 'Offered' ? this.home.workspaces.workspaces : [];
-    const place = el(
-      'select',
-      { id: 'new-session-workspace', class: 'fwa-select' },
-      el('option', { value: '' }, 'Its own sandbox'),
-      ...offered.map((entry) => el('option', { value: entry.name, ...(entry.name === workspace ? { selected: 'true' } : {}) }, `Workspace ${entry.name}`)),
-    );
-    const body = [
-      el('div', { class: 'fwa-field' }, el('label', { for: 'new-session-name', class: 'fwa-field-label' }, 'Name'), name, el('p', { id: 'new-session-help', class: 'fwa-field-help' }, 'Letters, digits, - and _.')),
-      ...(offered.length > 0 ? [el('div', { class: 'fwa-field' }, el('label', { for: 'new-session-workspace', class: 'fwa-field-label' }, 'Where'), place)] : []),
-    ];
-    const chosen = await openDialog({ title: 'New session', body, field: enterCreates(name), actions: [{ label: 'Cancel', value: 'cancel' }, { label: 'Create', value: 'create', variant: 'primary' }] });
-    if (chosen !== 'create') return;
-    const named = name.value.trim();
-    const where = place.value;
-    const made = await this.run({ kind: 'NewSession', name: named, workspace: where === '' ? { kind: 'None' } : { kind: 'Some', value: where } }, `Made session ${named}`);
-    if (made) this.homeApi.open(named);
+    const where: Option<string> = workspace === undefined ? none : some(workspace);
+    try {
+      let home = this.home ?? (await this.homeApi.home());
+      for (let attempt = 0; ; attempt += 1) {
+        const name = freshSessionName(home);
+        const answer = await this.homeApi.ask({ kind: 'NewSession', name, workspace: where });
+        if (answer.kind === 'Done') {
+          this.generation += 1;
+          this.draw(answer.home);
+          this.hooks.say(`Made session ${name}`, false);
+          this.homeApi.open(name);
+          return;
+        }
+        home = await this.homeApi.home();
+        if (attempt > 0 || !home.sessions.some((entry) => entry.name === name)) {
+          this.hooks.say(answer.reason, true);
+          return;
+        }
+      }
+    } catch (cause) {
+      this.hooks.say(`Couldn't make a session: ${problemOf(cause)}`, true);
+    }
   }
 
   private async newWorkspace(): Promise<void> {
