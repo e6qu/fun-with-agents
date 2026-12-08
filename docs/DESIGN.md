@@ -238,8 +238,8 @@ from the milestone that delivers the component it measures.
 | K3 | A message is committed to the recipient's mailbox before it is acknowledged to the sender. |
 | K4 | Every effect carries a deadline. An effect not answered by its deadline produces a failure message. Work that waits its turn before it starts (a program queued behind others in the realm) has its whole deadline counted again from when it starts. |
 | K5 | Restart units are named: executor process, workspace realm, actor. Killing any of them loses no committed data. |
-| K6 | A fault in the pure core is not retried. The session halts with an error and a bug record carrying the reproducing sequence. |
-| K7 | If recovery fails at the same log position more than the configured number of times, the actor stops and reports. |
+| K6 | A fault in the pure core is not retried. The actor halts with an error and a bug record carrying the reproducing sequence; the rest of the session runs on. The shell reports for the halted actor: its spawner is told it failed, what it started is cancelled, and the directory records how it ended. |
+| K7 | If recovery fails at the same log position more than the configured number of times, the actor halts and is reported for, as under K6. |
 | K8 | Recovery meets a time budget. The core emits checkpoint events at a configured interval so folding starts from the latest one. |
 | K9 | Nothing is held in memory across a wait. Long tool runs, timers and pending results are states in the log. |
 
@@ -1134,7 +1134,10 @@ counted, because they were spent.
   or merge.
 - Depth limit, spawn-rate limit and budgets are configured. Exceeding one ends the
   subtree with a reported error.
-- On Cloudflare, each agent is its own Durable Object using hibernating WebSockets.
+- On Cloudflare, one Durable Object per session holds all its agents (7.3), and clients
+  connect over hibernating WebSockets. One object per agent is not built: mail between
+  agents would cross storage, and would be delivered at least once rather than exactly
+  once (`reports/Actor model for agents.md`).
 
 ### 9.2 Context management
 
@@ -2618,8 +2621,8 @@ suite (17.1), the configuration as it is and the fact tools removed from every r
 |---|---|
 | Expected failure: a tool error, a parse error, a failed check | A typed result or message. No crash |
 | Unexpected fault in the imperative shell | Kill the unit and recover |
-| Fault in the pure core (K6) | Halt the session, report, record a bug with the reproducing sequence. Replaying would hit the same fault |
-| Recovery failing repeatedly at one log position (K7) | Stop the actor and report |
+| Fault in the pure core (K6) | Halt the actor; tell its spawner it failed, cancel what it started, record how it ended in the directory, and record a bug with the reproducing sequence. Replaying would hit the same fault |
+| Recovery failing repeatedly at one log position (K7) | Halt the actor and report for it, as for K6, from what of its log could be read |
 | An external action that may or may not have happened | `tool_outcome_unknown`; restarting cannot settle it |
 
 ### 23.3 Consequences

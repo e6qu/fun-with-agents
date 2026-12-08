@@ -51,6 +51,7 @@ import type {
   Workflow,
   WorkflowEdge,
   WorkflowEvent,
+  WorkflowHaltReason,
   WorkflowMessage,
   WorkflowNode,
   WorkflowResult,
@@ -1668,12 +1669,14 @@ const nodeProgress: Codec<NodeProgress> = fields<NodeProgress>({ id: nodeId, sta
 
 export const workflowState: Codec<WorkflowState> = fields<WorkflowState>({
   seq: eventSeq,
-  status: oneOf(['NotStarted', 'Running', 'Finished']),
+  status: oneOf(['NotStarted', 'Running', 'Finished', 'Halted']),
   nodes: list(nodeProgress),
   tokens: integer,
   spend: integer,
   grown: optional(workflow),
 });
+
+const workflowHaltReason: Codec<WorkflowHaltReason> = tagged<WorkflowHaltReason, 'kind'>('kind', { CoreFault: { detail: string }, RecoveryFailed: { detail: string } });
 
 export const workflowEvent: Codec<WorkflowEvent> = tagged<WorkflowEvent, 'kind'>('kind', {
   workflow_started: { ...base },
@@ -1684,6 +1687,7 @@ export const workflowEvent: Codec<WorkflowEvent> = tagged<WorkflowEvent, 'kind'>
   node_skipped: { ...base, node: nodeId },
   node_cancelled: { ...base, node: nodeId, tokens: withDefault(integer, 0), spend: withDefault(integer, 0) },
   workflow_finished: { ...base, succeeded: boolean },
+  workflow_halted: { ...base, reason: workflowHaltReason },
   workflow_grown: { ...base, workflow },
 });
 

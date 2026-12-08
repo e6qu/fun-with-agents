@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { ActorId } from '@fwa/core';
@@ -115,3 +116,45 @@ for (const boundary of BOUNDARIES) {
     await Promise.all(NODES.map((node) => killedAt(`workflow:${boundary}:${node}`)));
   });
 }
+
+test('K7, MA10: a workflow whose recovery keeps failing is halted, and its spawner is told what became of each node', async () => {
+  const directory = tempDirectory('workflow-halt');
+  // Killed when the last node is being prepared: the first three have succeeded.
+  await runUntilKilled(directory, 'workflow:node_preparing:check');
+  // The workflow's last event no longer parses: every start fails at it.
+  const database = new DatabaseSync(join(directory, 'session.sqlite'));
+  let last: number;
+  try {
+    last = Number(database.prepare("SELECT max(seq) AS seq FROM events WHERE actor = 'main.w1'").get()?.['seq']);
+    database.prepare("UPDATE events SET body = ? WHERE actor = 'main.w1' AND seq = ?").run('{"kind":"node_preparing"}', last);
+  } finally {
+    database.close();
+  }
+  const scripted = scriptedProviderByAgent('anthropic', scripts);
+  const reopen = () => open(directory, config, scripted.provider);
+  // crashLoopLimit is 3: the first start and three more fail.
+  for (let attempt = 1; attempt <= 4; attempt++) await assert.rejects(reopen(), /does not parse/, `start ${attempt} fails at the event`);
+
+  const opened = await reopen();
+  try {
+    const state = await settled(opened, 120_000);
+    // The spawner is not left waiting: it was told, and finished its turn.
+    assert.deepEqual(state.phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    const told = scripted.requestsOf('main').at(-1)!.items;
+    const note = told.find((item) => item.kind === 'Note' && item.text.startsWith('Workflow main.w1 failed'));
+    assert.ok(note !== undefined && note.kind === 'Note', 'the spawner hears the workflow failed');
+    // The nodes that had succeeded are reported as they were; the one that had not ended, as failed for the halt.
+    const lines = note.text.split('\n').slice(1).map((line) => line.replace(/, layer .*$/, ''));
+    assert.deepEqual(lines, ['plan: Succeeded', 'build-a: Succeeded', 'build-b: Succeeded', `check: Failed (the workflow was halted: recovery failed 4 times at event ${last})`]);
+    const id = ActorId.parse('main.w1');
+    assert.ok(id.ok);
+    const info = opened.session.agentInfo(id.value);
+    assert.ok(info.ok && info.value.kind === 'Workflow');
+    assert.equal(info.value.status, 'Halted');
+    assert.deepEqual(info.value.cancel, { kind: 'NotNow', reason: 'the workflow was halted' });
+    // The directory records how it ended, which the halted workflow could not record itself.
+    assert.ok(opened.session.directoryState().conversations.some((entry) => entry.id === 'main.w1' && entry.state === 'RecoveryFailed'));
+  } finally {
+    await opened.workspace.terminate();
+  }
+});

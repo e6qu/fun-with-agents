@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { NodeId, fold, makeWorkflow, parseWorkflow, textPayload } from '../src/index.ts';
-import type { Brief, Effect, WorkflowEvent, WorkflowMessage, WorkflowNode, WorkflowSpec, WorkflowState } from '../src/index.ts';
+import { NodeId, fold, haltedWorkflowGrowth, haltedWorkflowReports, makeWorkflow, parseWorkflow, textPayload } from '../src/index.ts';
+import type { Brief, Effect, Workflow, WorkflowEvent, WorkflowMessage, WorkflowNode, WorkflowSpec, WorkflowState } from '../src/index.ts';
 import { actorId, count, layer, millis, must, path, roleName, tokens, usd } from './support.ts';
 
 const node = (text: string): NodeId => must(NodeId.parse(text));
@@ -270,4 +270,56 @@ test('the workflow actor is deterministic and its state is the fold of its log',
   const forks = other.start();
   const revived = other.send({ kind: 'Resumed', at: other.at(), unanswered: forks.filter((e) => e.mode === 'Awaited').map((e) => e.id) });
   assert.deepEqual(revived.map((e) => e.id), forks.filter((e) => e.mode === 'Awaited').map((e) => e.id));
+});
+
+function parsedWorkflow(spec: WorkflowSpec): Workflow {
+  const parsed = parseWorkflow(spec);
+  if (!parsed.ok) throw new Error(`invalid workflow: ${parsed.error.kind}`);
+  return parsed.value;
+}
+
+test('MA10, K6: a halted workflow cancels its running nodes and tells its spawner what became of every node that had not ended', () => {
+  const reason = { kind: 'CoreFault', detail: 'the core threw' } as const;
+  for (const plan of [false, true]) {
+    const spec = parsedWorkflow(threeStage({ plan }));
+    const parameters = { self: actorId('main.w1'), spawner: actorId('main'), workflow: spec, start: layer('S0'), depth: 1, deadlines: { workspaceOp: count(1000), delivery: count(1000) } };
+    const run = new Run(threeStage({ plan }));
+    run.forkAll(run.start());
+    run.report('main.w1.plan', 'ok');
+    assert.deepEqual(run.forkAll(run.effects.filter((effect) => effect.body.kind === 'WorkspaceOp')).sort(), ['main.w1.build-a', 'main.w1.build-b']);
+    const reports = haltedWorkflowReports(parameters, run.state, reason);
+    assert.deepEqual([...reports.cancel].sort(), ['main.w1.build-a', 'main.w1.build-b'], `plan ${plan}`);
+    const why = 'the workflow was halted: the core threw';
+    if (plan) {
+      // Each task that had not ended is reported to the planner; a running one counts its whole share.
+      assert.deepEqual(
+        reports.mail.map((body) => (body.kind === 'PlanTask' ? `${body.report.task}:${body.report.end}:${body.report.detail}:${body.report.tokens}` : body.kind)),
+        [`build-a:Failed:${why}:1000`, `build-b:Failed:${why}:1000`, `check:Failed:${why}:0`],
+      );
+    } else {
+      assert.equal(reports.mail.length, 1);
+      const body = reports.mail[0]!;
+      assert.ok(body.kind === 'WorkflowResult');
+      assert.equal(body.result.succeeded, false);
+      assert.deepEqual(body.result.nodes.map((entry) => `${entry.node}:${entry.state}:${entry.detail}`), ['plan:Succeeded:', `build-a:Failed:${why}`, `build-b:Failed:${why}`, `check:Failed:${why}`]);
+      assert.equal(body.result.tokens, run.state.tokens + 2000);
+    }
+  }
+});
+
+test('MA10, 20.8: a workflow halted after it sent its result sends nothing more; tasks added to a halted plan are reported failed', () => {
+  const spec = parsedWorkflow(threeStage());
+  const parameters = { self: actorId('main.w1'), spawner: actorId('main'), workflow: spec, start: layer('S0'), depth: 1, deadlines: { workspaceOp: count(1000), delivery: count(1000) } };
+  const finished: WorkflowState = { ...makeWorkflow(parameters).initial, status: 'Finished' };
+  assert.deepEqual(haltedWorkflowReports(parameters, finished, { kind: 'RecoveryFailed', detail: 'again' }).mail, []);
+
+  const planSpec = threeStage({ plan: true });
+  const plan = parsedWorkflow(planSpec);
+  const planParameters = { ...parameters, workflow: plan };
+  const grown = parsedWorkflow({ ...planSpec, nodes: [...planSpec.nodes, step('later', { inputs: [] })] as WorkflowSpec['nodes'] });
+  const reports = haltedWorkflowGrowth(planParameters, makeWorkflow(planParameters).initial, grown);
+  assert.deepEqual(
+    reports.map((body) => (body.kind === 'PlanTask' ? `${body.report.task}:${body.report.end}` : body.kind)),
+    ['later:Failed'],
+  );
 });

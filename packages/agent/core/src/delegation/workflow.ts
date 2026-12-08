@@ -8,7 +8,7 @@ import { ActorId, EffectId, EventSeq, WorkspacePath } from '../base/brand.ts';
 import type { Brand, BrandError, Count, LayerId, Millis } from '../base/brand.ts';
 import type { Brief, BudgetShare } from './brief.ts';
 import type { Payload } from '../base/payload.ts';
-import type { Effect, EffectFailure, Priority, Provenance, TaskResult } from '../agent/protocol.ts';
+import type { Effect, EffectFailure, MailBody, Priority, Provenance, TaskResult } from '../agent/protocol.ts';
 import { err, isNonEmpty, none, ok, some } from '../base/result.ts';
 import type { NonEmptyArray, Option, Result } from '../base/result.ts';
 import type { FsReply } from '../domain/workspace.ts';
@@ -293,7 +293,8 @@ export interface NodeProgress {
 
 export interface WorkflowState {
   readonly seq: EventSeq;
-  readonly status: 'NotStarted' | 'Running' | 'Finished';
+  /** `Halted` when the shell stopped it: its core faulted (K6) or its recovery kept failing (K7). */
+  readonly status: 'NotStarted' | 'Running' | 'Finished' | 'Halted';
   readonly nodes: readonly NodeProgress[];
   readonly tokens: number;
   readonly spend: number;
@@ -344,10 +345,15 @@ export type WorkflowEventBody =
       readonly spend: number;
     }
   | { readonly kind: 'workflow_finished'; readonly succeeded: boolean }
+  /** The shell halted it (K6, K7): it takes no more messages, and the shell reports for it (`haltedWorkflowReports`). */
+  | { readonly kind: 'workflow_halted'; readonly reason: WorkflowHaltReason }
   /** A plan's workflow grew to `workflow` (20.8): its new nodes wait on theirs, and a finished workflow runs again. */
   | { readonly kind: 'workflow_grown'; readonly workflow: Workflow };
 
 export type WorkflowEvent = WorkflowEventBody & Base;
+
+/** Why the shell halted a workflow. */
+export type WorkflowHaltReason = { readonly kind: 'CoreFault'; readonly detail: string } | { readonly kind: 'RecoveryFailed'; readonly detail: string };
 
 export interface WorkflowResultNode {
   readonly node: NodeId;
@@ -443,6 +449,8 @@ export function applyWorkflowEvent(state: WorkflowState, event: WorkflowEvent): 
       };
     case 'workflow_finished':
       return { ...next, status: 'Finished' };
+    case 'workflow_halted':
+      return { ...next, status: 'Halted' };
     case 'workflow_grown':
       return { ...next, status: state.status === 'NotStarted' ? 'NotStarted' : 'Running', grown: some(event.workflow), nodes: grownNodes(state, event.workflow) };
   }
@@ -452,6 +460,105 @@ export function applyWorkflowEvent(state: WorkflowState, event: WorkflowEvent): 
 /** A workflow's state before its first event: each node Ready, or Blocked on the nodes upstream of it. */
 export function initialWorkflowState(workflow: Workflow): WorkflowState {
   return { seq: seqOf(0), status: 'NotStarted', nodes: initialNodes(workflow), tokens: 0, spend: 0, grown: none };
+}
+
+/** The outputs of the workflow's declared result nodes that succeeded. */
+function resultsOf(workflow: Workflow, state: WorkflowState): WorkflowResult['results'] {
+  const results: WorkflowResult['results'][number][] = [];
+  for (const id of workflow.results) {
+    const node = state.nodes.find((candidate) => candidate.id === id);
+    if (node !== undefined && node.state.kind === 'Succeeded') results.push({ node: id, output: node.state.output, provenance: node.state.provenance });
+  }
+  return results;
+}
+
+/** A node as the workflow's result reports it. A node that had not ended is reported failed, for `unended`. */
+function resultNode(node: NodeProgress, unended: string): WorkflowResultNode {
+  switch (node.state.kind) {
+    case 'Succeeded':
+      return { node: node.id, state: 'Succeeded', detail: '', layer: { kind: 'Layer', id: node.state.layer } };
+    case 'Failed':
+      return { node: node.id, state: 'Failed', detail: node.state.reason, layer: { kind: 'NoLayer' } };
+    case 'Skipped':
+      return { node: node.id, state: 'Skipped', detail: 'an upstream node did not succeed', layer: { kind: 'NoLayer' } };
+    case 'Cancelled':
+      return { node: node.id, state: 'Cancelled', detail: '', layer: { kind: 'NoLayer' } };
+    case 'Blocked':
+    case 'Ready':
+    case 'Preparing':
+    case 'Running':
+      return { node: node.id, state: 'Failed', detail: unended, layer: { kind: 'NoLayer' } };
+  }
+}
+
+/** The events the shell appends when it halts a workflow (K6, K7). */
+export function workflowHaltEvents(next: number, at: Millis, reason: WorkflowHaltReason): readonly WorkflowEvent[] {
+  return [{ kind: 'workflow_halted', seq: seqOf(next), at, reason }];
+}
+
+/** What the shell does for a workflow it halted, which cannot act for itself. */
+export interface HaltedWorkflowReports {
+  /** The agents of its running nodes, to be cancelled: nobody would take their reports. */
+  readonly cancel: readonly ActorId[];
+  /** Mail to its spawner, so that nothing waits on the workflow forever. */
+  readonly mail: readonly MailBody[];
+}
+
+/**
+ * A halted workflow's reports (MA10, 20.8). Every node that had not ended is
+ * reported failed: a plan's workflow reports each such task to the planner, any
+ * other workflow sends its one result, unless it had already sent it. A running
+ * node counts its whole share as used, as one cancelled does.
+ */
+export function haltedWorkflowReports(parameters: WorkflowParameters, state: WorkflowState, reason: WorkflowHaltReason): HaltedWorkflowReports {
+  const workflow = currentWorkflow(parameters.workflow, state);
+  const why = `the workflow was halted: ${reason.detail}`;
+  const used = (node: NodeProgress): { readonly tokens: number; readonly spend: number } => {
+    if (node.state.kind !== 'Running') return { tokens: 0, spend: 0 };
+    const spec = workflow.nodes.find((candidate) => candidate.id === node.id);
+    if (spec === undefined) throw new Error(`workflow has no node "${node.id}"`);
+    return spec.brief.budget;
+  };
+  const unended = state.nodes.filter((node) => !isFinal(node.state));
+  const cancel = unended.flatMap((node) => (node.state.kind === 'Running' ? [node.state.agent] : []));
+  if (parameters.workflow.plan) {
+    const mail = unended.map((node): MailBody => {
+      const share = used(node);
+      return {
+        kind: 'PlanTask',
+        workflow: parameters.self,
+        report: { task: node.id, end: 'Failed', detail: why, output: none, provenance: { kind: 'Unverified' }, layer: none, tokens: node.tokens + share.tokens, spend: node.spend + share.spend },
+      };
+    });
+    return { cancel, mail };
+  }
+  // Its one result went out when it finished.
+  if (state.status === 'Finished') return { cancel, mail: [] };
+  const shares = unended.map(used);
+  const result: WorkflowResult = {
+    workflow: parameters.self,
+    succeeded: false,
+    results: resultsOf(workflow, state),
+    nodes: state.nodes.map((node) => resultNode(node, why)),
+    tokens: state.tokens + shares.reduce((sum, share) => sum + share.tokens, 0),
+    spend: state.spend + shares.reduce((sum, share) => sum + share.spend, 0),
+  };
+  return { cancel, mail: [{ kind: 'WorkflowResult', result }] };
+}
+
+/**
+ * The answer to a planner that grows the plan of a halted workflow (20.8): each
+ * task it adds is reported failed, since nothing will run it.
+ */
+export function haltedWorkflowGrowth(parameters: WorkflowParameters, state: WorkflowState, grown: Workflow): readonly MailBody[] {
+  const known = currentWorkflow(parameters.workflow, state).nodes;
+  return grown.nodes
+    .filter((node) => !known.some((existing) => existing.id === node.id))
+    .map((node): MailBody => ({
+      kind: 'PlanTask',
+      workflow: parameters.self,
+      report: { task: node.id, end: 'Failed', detail: 'the workflow was halted and runs no more tasks', output: none, provenance: { kind: 'Unverified' }, layer: none, tokens: 0, spend: 0 },
+    }));
 }
 
 export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowState, WorkflowMessage, WorkflowEvent, Effect> {
@@ -560,27 +667,10 @@ export function makeWorkflow(parameters: WorkflowParameters): Actor<WorkflowStat
       return;
     }
     const workflow = parameters.workflow;
-    const results: WorkflowResult['results'][number][] = [];
-    for (const id of workflow.results) {
-      const node = tx.state.nodes.find((candidate) => candidate.id === id);
-      if (node !== undefined && node.state.kind === 'Succeeded') results.push({ node: id, output: node.state.output, provenance: node.state.provenance });
-    }
-    const nodes = tx.state.nodes.map((node): WorkflowResultNode => {
-      switch (node.state.kind) {
-        case 'Succeeded':
-          return { node: node.id, state: 'Succeeded', detail: '', layer: { kind: 'Layer', id: node.state.layer } };
-        case 'Failed':
-          return { node: node.id, state: 'Failed', detail: node.state.reason, layer: { kind: 'NoLayer' } };
-        case 'Skipped':
-          return { node: node.id, state: 'Skipped', detail: 'an upstream node did not succeed', layer: { kind: 'NoLayer' } };
-        default:
-          return { node: node.id, state: 'Cancelled', detail: '', layer: { kind: 'NoLayer' } };
-      }
-    });
     detached(tx, finished.seq, 'result', {
       kind: 'SendMail',
       to: parameters.spawner,
-      body: { kind: 'WorkflowResult', result: { workflow: self, succeeded, results, nodes, tokens: tx.state.tokens, spend: tx.state.spend } },
+      body: { kind: 'WorkflowResult', result: { workflow: self, succeeded, results: resultsOf(workflow, tx.state), nodes: tx.state.nodes.map((node) => resultNode(node, '')), tokens: tx.state.tokens, spend: tx.state.spend } },
     });
     detached(tx, finished.seq, 'state', { kind: 'RecordLink', record: { kind: 'State', id: self, state: succeeded ? 'Completed' : 'Failed', at: tx.at } });
   }

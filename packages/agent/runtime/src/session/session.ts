@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, CONFIGURED_DECISIONS, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, budgetedMode, deniedBefore, effectiveDecideFirst, hookActs, hookSubject, probeStep, currentRequest, reportOutcome, reportRecords, sameDecisionSettings, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, haltEvents, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, CONFIGURED_DECISIONS, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, budgetedMode, deniedBefore, effectiveDecideFirst, hookActs, hookSubject, probeStep, currentRequest, reportOutcome, reportRecords, sameDecisionSettings, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, haltEvents, haltedWorkflowGrowth, haltedWorkflowReports, workflowHaltEvents, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   DecisionHookSpec,
   DecisionMode,
@@ -15,6 +15,7 @@ import type {
   MailBody,
   TaskResult,
   WorkflowEvent,
+  WorkflowHaltReason,
   WorkflowMessage,
   WorkflowParameters,
   WorkflowState,
@@ -471,14 +472,17 @@ export class Session {
         priorityOf: (message) => (message.kind === 'CancelRequested' || message.kind === 'Resumed' ? 'Interrupt' : 'Next'),
         resumed: (at, unanswered) => ({ kind: 'Resumed', at, unanswered }),
         effectFailed: (at, effect, failure) => ({ kind: 'EffectFailed', at, effect, failure }),
-        halt: () => [],
+        halt: (next, at, reason) => workflowHaltEvents(next, at, reason),
       },
       {
         store,
         timers,
         perform: (actor, effect) => this.performForWorkflow(actor, effect),
         committed: (actor, events) => {
-          for (const event of events) this.deps.notify({ kind: 'WorkflowEvent', actor, event });
+          for (const event of events) {
+            this.deps.notify({ kind: 'WorkflowEvent', actor, event });
+            if (event.kind === 'workflow_halted') this.afterWorkflowHalt(actor, event.reason);
+          }
         },
         expired: () => undefined,
         faulted: (actor, detail) => this.deps.notify({ kind: 'Fault', actor, detail }),
@@ -559,6 +563,14 @@ export class Session {
     const { store } = this.deps;
     const at = this.deps.timers.now();
     const workflow = this.workflows.get(to);
+    if (workflow !== undefined && workflow.runner.isHalted) {
+      // A halted workflow takes nothing more. Its spawner was told; tasks a planner adds to its plan are reported failed.
+      if (mail.kind === 'PlanGrow' && from === workflow.parameters.spawner) {
+        for (const report of haltedWorkflowGrowth(workflow.parameters, workflow.runner.state, mail.workflow)) this.route(to, from, report, none);
+      }
+      if (settles.kind === 'Some') store.settleEffect(from, settles.value);
+      return;
+    }
     if (workflow !== undefined) {
       let message: WorkflowMessage;
       if (mail.kind === 'Cancel') message = { kind: 'CancelRequested', at, by: from };
@@ -616,6 +628,7 @@ export class Session {
     if (reason.kind !== 'CoreFault' && reason.kind !== 'RecoveryFailed') return;
     const halted = this.agents.get(actor);
     if (halted === undefined) return;
+    this.recordHalted(actor, reason.kind);
     const state = halted.runner.state;
     // Its children would otherwise run on with nobody to report to.
     for (const child of state.children) {
@@ -634,6 +647,27 @@ export class Session {
         none,
       );
     }
+  }
+
+  /**
+   * A workflow the shell halted cannot report for itself: its running nodes are
+   * cancelled, and its spawner is told what became of every node that had not ended.
+   */
+  private afterWorkflowHalt(actor: ActorId, reason: WorkflowHaltReason): void {
+    const halted = this.workflows.get(actor);
+    if (halted === undefined) return;
+    this.recordHalted(actor, reason.kind);
+    const reports = haltedWorkflowReports(halted.parameters, halted.runner.state, reason);
+    // A node whose spawn was never performed has no agent to cancel.
+    for (const agent of reports.cancel) if (this.agents.has(agent)) this.route(actor, agent, { kind: 'Cancel' }, none);
+    for (const body of reports.mail) this.route(actor, halted.parameters.spawner, body, none);
+  }
+
+  /** The directory records a halted actor's end, which its core, having halted, cannot record. */
+  private recordHalted(actor: ActorId, state: 'CoreFault' | 'RecoveryFailed'): void {
+    const { store, timers } = this.deps;
+    store.transaction(() => this.directory.post({ kind: 'Record', at: timers.now(), record: { kind: 'State', id: actor, state, at: timers.now() } }));
+    this.directory.wake();
   }
 
   /** MA9: a result whose output does not parse to the shape its brief declared is a failure. */
@@ -849,11 +883,13 @@ export class Session {
       case 'Directory':
         return { kind: 'NotNow', reason: 'the session directory is a record of links, and runs nothing' };
       case 'Workflow': {
-        const status = this.workflowState(actor).status;
+        const status = this.workflowStatus(actor);
         if (status === 'Running') return { kind: 'Allowed' };
-        return { kind: 'NotNow', reason: status === 'Finished' ? 'the workflow has finished' : 'the workflow has not started' };
+        return { kind: 'NotNow', reason: status === 'Finished' ? 'the workflow has finished' : status === 'Halted' ? 'the workflow was halted' : 'the workflow has not started' };
       }
       case 'Agent': {
+        // A halted agent takes no more messages, whatever its state was when it halted (K6, K7).
+        if (this.agent(actor).runner.isHalted) return { kind: 'NotNow', reason: 'the agent was halted' };
         const phase = this.stateOf(actor).phase.kind;
         return phase === 'Idle' || phase === 'Stopped' ? { kind: 'NotNow', reason: 'nothing is running' } : { kind: 'Allowed' };
       }
@@ -910,7 +946,7 @@ export class Session {
         spawner: parameters.spawner,
         workflow: parameters.workflow,
         start: parameters.start,
-        status: state.status,
+        status: this.workflowStatus(actor),
         tokens: state.tokens,
         spend: state.spend,
         cancel: this.cancelAllowed(actor),
@@ -1086,6 +1122,13 @@ export class Session {
   }
 
   /** A workflow's own record: its node states (G1, 21.1). */
+  /** A workflow's status. One halted after a recovery that could not rebuild its state is halted all the same (K7). */
+  private workflowStatus(actor: ActorId): WorkflowState['status'] {
+    const found = this.workflows.get(actor);
+    if (found === undefined) throw new Error(`there is no workflow "${actor}" in this session`);
+    return found.runner.isHalted ? 'Halted' : found.runner.state.status;
+  }
+
   workflowState(actor: ActorId): WorkflowState {
     const found = this.workflows.get(actor);
     if (found === undefined) throw new Error(`there is no workflow "${actor}" in this session`);

@@ -83,6 +83,11 @@ export class ActorRunner<S, M, E> {
     return this.current;
   }
 
+  /** True once the actor is halted (K6, K7): it takes no more messages. */
+  get isHalted(): boolean {
+    return this.halted;
+  }
+
   /** Recovery, which is also startup (K2). */
   start(): void {
     const { store, timers } = this.host;
@@ -250,22 +255,33 @@ export class ActorRunner<S, M, E> {
   }
 
   private restore(): S {
-    const { store } = this.host;
-    let from = 0;
-    if (this.binding.checkpointKind.kind === 'Some') {
-      const checkpoint = store.latestOfKind(this.id, this.binding.checkpointKind.value);
-      if (checkpoint.kind === 'Some') from = checkpoint.value;
-    }
-    const events = store.readEvents(this.id, from, MAX_SEQ).map((stored) => this.decode(stored));
+    const events = this.host.store.readEvents(this.id, this.foldFrom(), MAX_SEQ).map((stored) => this.decode(stored));
     return fold(this.binding.actor.apply, this.binding.actor.initial, events);
   }
 
-  /** After K7: the state, when the log can still be folded; the initial state when it cannot, since there is no other. */
+  /** Where a fold of the log starts: the latest checkpoint, if the actor keeps them (K8). */
+  private foldFrom(): number {
+    if (this.binding.checkpointKind.kind === 'None') return 0;
+    const checkpoint = this.host.store.latestOfKind(this.id, this.binding.checkpointKind.value);
+    return checkpoint.kind === 'Some' ? checkpoint.value : 0;
+  }
+
+  /**
+   * After K7: the state, when the log can still be folded. When it cannot, the
+   * state as of the last event that could be read and applied: what the shell
+   * reports for the halted actor rests on it, and it is all there is.
+   */
   private restoreIfPossible(): { readonly state: S; readonly rebuilt: boolean } {
     try {
       return { state: this.restore(), rebuilt: true };
     } catch {
-      return { state: this.binding.actor.initial, rebuilt: false };
+      let state = this.binding.actor.initial;
+      try {
+        for (const stored of this.host.store.readEvents(this.id, this.foldFrom(), MAX_SEQ)) state = this.binding.actor.apply(state, this.decode(stored));
+      } catch {
+        // The first event that cannot be read or applied ends what is known.
+      }
+      return { state, rebuilt: false };
     }
   }
 
