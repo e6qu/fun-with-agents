@@ -497,7 +497,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     return { kind: 'SnapshotRetained', layer: state.layer, label, key, retention: parameters.retention };
   }
 
-  /** The main line is free and a turn is open: check, then ask the model again (8.5 step 3). */
+  /** The main line is free and a turn is open: check, then ask the model again (8.5). */
   function nextRound(tx: Tx, options: { readonly compaction: 'Check' | 'Skip' }): void {
     // The agent said it is blocked: the task ends, unless input it has not seen came in meanwhile (A2).
     const blocked = blockedThisRound(tx.state);
@@ -1399,7 +1399,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     halt(tx, { kind: 'Completed' }, executed || role.tier === 'lead' ? { kind: 'Verified', checks: passed } : { kind: 'Unverified' });
   }
 
-  /** Starts a call: policy first, then its hooks, then the effect (8.5 step 2). */
+  /** Starts a call: policy first, then its hooks, then the effect (8.5). */
   function start(tx: Tx, slot: Slot): void {
     if (slot.stage.kind === 'Cleared') {
       run(tx, slot);

@@ -82,7 +82,7 @@ test('I6: a loop of its own drives makeAgent through a user turn: model calls fr
   assert.deepEqual(again.state.seq, loop.state.seq);
 });
 
-test('8.5: a restart after a write was committed and never performed tells the core, which records the outcome as unknown and goes on', () => {
+test('8.6: a restart after a write was committed and never performed tells the core, which records the outcome as unknown and goes on', () => {
   const store = emptyStore();
   const workspace = new MemoryWorkspace(foreignLoopParameters('L1').layer);
   const model = new ScriptedModel([
@@ -113,7 +113,7 @@ test('8.5: a restart after a write was committed and never performed tells the c
   assert.match(said[0] ?? '', /^after the restart: /);
 });
 
-test('8.5: a model call committed and never answered is asked again under its own id after a restart, and the script answers it once', () => {
+test('8.6: a model call committed and never answered is asked again under its own id after a restart, and the script answers it once', () => {
   const store = emptyStore();
   const workspace = new MemoryWorkspace(foreignLoopParameters('L1').layer);
   const model = new ScriptedModel([() => [{ kind: 'Text', text: 'one answer' }]]);

@@ -272,7 +272,7 @@ export type EffectBody =
       /** The request is assembled by `assembleRequest` from the events in this range. */
       readonly fromSeq: EventSeq;
       readonly throughSeq: EventSeq;
-      /** The tools loaded when the call was decided (8.5): the request offers these, whatever the state is when it is performed. */
+      /** The tools loaded when the call was decided (8.6): the request offers these, whatever the state is when it is performed. */
       readonly tools: readonly ToolName[];
     }
   /**

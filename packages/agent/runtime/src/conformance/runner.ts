@@ -1,4 +1,4 @@
-// The conformance suite of the actor contract (8.3, section 23): what the
+// The conformance suite of the actor contract (8.4, section 23): what the
 // runner promises an actor, checked on a host's real store. A small test actor
 // mails numbers to its siblings, awaits answers, refuses `Later` while it is
 // busy and can fault. A scripted host delivers mail in order per sender,

@@ -56,8 +56,8 @@ test('a record by a user marks every field as the user\'s (18.1)', () => {
 });
 
 test('the reproduction of a core fault is the log position and the message; that of a shell failure is the recorded port interactions (18.1)', () => {
-  const fault = coreFaultRecord(IDENTITY, main, millis(9), 41, '{"kind":"TimerFired"}', 'boom');
-  assert.deepEqual(fault.reproduction.value, { kind: 'CoreMessage', actor: main, foldThrough: 41, message: '{"kind":"TimerFired"}' });
+  const fault = coreFaultRecord(IDENTITY, main, millis(9), 41, '{"kind":"SandboxNotice"}', 'boom');
+  assert.deepEqual(fault.reproduction.value, { kind: 'CoreMessage', actor: main, foldThrough: 41, message: '{"kind":"SandboxNotice"}' });
 
   const tail = [processKilled(3, 'execution main#3 exceeded its memory'), hookFailed(4, 'lint')];
   const failure = errorRecord(IDENTITY, main, millis(4), { kind: 'ReplayMismatch', execution: effect('main#3'), index: 2 }, tail);

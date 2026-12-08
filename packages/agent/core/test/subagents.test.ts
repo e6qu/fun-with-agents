@@ -193,7 +193,7 @@ test('recovery holds for the multi-agent states too: the fold of the log is the 
   assert.doesNotThrow(() => actor.step(driver.state, message));
 });
 
-test('8.5, 20.8: the snapshot a plan is handed on from, left unanswered by a restart, is asked again under its key, as it was asked', () => {
+test('8.6, 20.8: the snapshot a plan is handed on from, left unanswered by a restart, is asked again under its key, as it was asked', () => {
   const planTool = descriptor('plan');
   const planner = parameters({ role: leadRole({ tools: [...lead.tools, planTool.name] }), catalogue: [lead, reader], tools: [...tools, planTool] });
   const driver = new Driver(planner);
@@ -212,7 +212,7 @@ test('8.5, 20.8: the snapshot a plan is handed on from, left unanswered by a res
   assert.ok(handed.events.some((event) => event.kind === 'plan_released'));
 });
 
-test('8.5, D52, 26.4: a command hook beside the main line runs in the layer it was asked in, sealed or not, and a restart asks it again in that layer', () => {
+test('8.6, D52, 26.4: a command hook beside the main line runs in the layer it was asked in, sealed or not, and a restart asks it again in that layer', () => {
   const notes = { name: hook('notes'), kind: 'Command', points: ['SubagentStop'], filter: ANY_FILTER } as const;
   const hooked = { ...params, hooks: [notes] };
   const driver = new Driver(hooked);

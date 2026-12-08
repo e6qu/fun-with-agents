@@ -127,7 +127,7 @@ export function addModelCalls(text: string): string {
 }
 
 /**
- * Version 11 gives a model call the tools loaded when it was decided (8.5). A call an older build left
+ * Version 11 gives a model call the tools loaded when it was decided (8.6). A call an older build left
  * waiting is awaited, so a restart reports it in `Resumed` and the core issues it again with the tools
  * it has loaded; the call as read is never performed, and the empty list is never offered to a model.
  */

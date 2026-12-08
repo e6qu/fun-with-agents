@@ -187,7 +187,7 @@ test('26.4, 30.4: after a refused first message, the next message or goal opens 
   }
 });
 
-test('8.5, 27.4, 27.7: a decision hook left unanswered by a restart is asked again as it was asked, after the user changed the decision settings', () => {
+test('8.6, 27.4, 27.7: a decision hook left unanswered by a restart is asked again as it was asked, after the user changed the decision settings', () => {
   const decision = (name: string): HookDefinition => ({ ...hookAt(name, 'BeforeToolCall'), kind: 'Decision' });
   const params = parameters({ hooks: [decision('first'), decision('second')], decisions: { kind: 'On', deadlineMs: count(5_000) } });
   const driver = new Driver(params);

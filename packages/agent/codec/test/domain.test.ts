@@ -525,7 +525,7 @@ test('X16, 8.6: a hook asked at version 8, and the gates a checkpoint held then,
   assert.deepEqual(again.effects, [command]);
 });
 
-test('X16, 8.5: version 11 gives a model call waiting in an outbox the tools it was decided with; an older one is read with none, and only that step changes it', () => {
+test('X16, 8.6: version 11 gives a model call waiting in an outbox the tools it was decided with; an older one is read with none, and only that step changes it', () => {
   const driver = new Driver(parameters());
   driver.user('go');
   const call = driver.last('CallModel');
