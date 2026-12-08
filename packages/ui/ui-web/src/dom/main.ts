@@ -80,7 +80,8 @@ let homeScreen: HTMLElement | undefined;
 function showHome(homeApi: HttpHome, home: client.Home): void {
   if (homeScreen === undefined) {
     const announcer = new Announcer();
-    const view = new SessionsView(homeApi, { say: (text, problem) => announcer.say(text, problem ? 'assertive' : 'polite') });
+    // The home screen is made once and kept: it ends with the document.
+    const view = new SessionsView(homeApi, { say: (text, problem) => announcer.say(text, problem ? 'assertive' : 'polite'), lifetime: new AbortController().signal });
     homeScreen = el(
       'main',
       { id: 'home', class: 'home' },

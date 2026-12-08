@@ -100,7 +100,7 @@ export function fileOpAccess(op: FileOp): ToolAccess {
   }
 }
 
-/** Whether a call only reads, which decides if it may run beside others (8.4). */
+/** Whether a call only reads, which decides if it may run beside others (8.5). */
 export function invocationAccess(parameters: AgentParameters, invocation: ToolInvocation): ToolAccess {
   switch (invocation.kind) {
     case 'File':

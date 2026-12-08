@@ -91,7 +91,7 @@ function withUnrecordedAsks(value: unknown): unknown {
 }
 
 /**
- * Version 8 to 9 (8.5, 26.4, 27.7): a hook's ask records what its request was
+ * Version 8 to 9 (8.6, 26.4, 27.7): a hook's ask records what its request was
  * built from (`asked`: the command hook's layer, the decision hooks asked
  * alongside), in the `hook_call` event and in each gate a checkpoint's state
  * holds, so a restart asks the hook again as it was. One logged before
@@ -114,7 +114,7 @@ export function addHookAsks(text: string): string {
  * Version 9 to 10 (R1): an agent's state holds the model calls not yet answered, each with the model it
  * was sent to, so that an answer is priced at that model's rates. A checkpoint written before holds the
  * one its phase awaits, sent to the agent's model then; no other could still be answered by the time a
- * build that reads this version has started, since a restart re-sends what was awaited (8.5).
+ * build that reads this version has started, since a restart re-sends what was awaited (8.6).
  */
 export function addModelCalls(text: string): string {
   const event = bag(JSON.parse(text), 'event');
@@ -124,4 +124,16 @@ export function addModelCalls(text: string): string {
   const phase = bag(state['phase'], 'phase');
   const awaited = phase['kind'] === 'AwaitingModel' || phase['kind'] === 'Compacting' ? [{ effect: phase['effect'], model: state['model'] }] : [];
   return JSON.stringify({ ...event, state: { ...state, modelCalls: awaited } });
+}
+
+/**
+ * Version 11 gives a model call the tools loaded when it was decided (8.6). A call an older build left
+ * waiting is awaited, so a restart reports it in `Resumed` and the core issues it again with the tools
+ * it has loaded; the call as read is never performed, and the empty list is never offered to a model.
+ */
+export function addCallTools(text: string): string {
+  const effect = bag(JSON.parse(text), 'effect');
+  const body = bag(effect['body'], 'effect body');
+  if (body['kind'] !== 'CallModel' || 'tools' in body) return text;
+  return JSON.stringify({ ...effect, body: { ...body, tools: [] } });
 }

@@ -58,7 +58,7 @@ async function edge(
   options: { readonly spend?: number; readonly gate?: EgressGate; readonly initial?: EgressUsageSnapshot; readonly outputLimits?: RoleOutputLimits } = {},
 ): Promise<Edge> {
   const fake = fakeTransport(respond);
-  const proxy = createEgressProxy({ parameters: vendorParameters(options.spend), secrets, transport: fake.transport, mint: noMint, initialUsage: options.initial ?? NO_USAGE });
+  const proxy = createEgressProxy({ parameters: vendorParameters(options.spend), secrets, transport: fake.transport, mint: noMint, initialUsage: options.initial ?? NO_USAGE, handedOut: [] });
   const entries: Edge['entries'] = [];
   const ledger: EdgeLedger = {
     call: (call, model, bound, limit) => {
@@ -248,7 +248,7 @@ test('29.4, E5: a call that holds another secret in its body is refused by the p
   assert.match(said, /github-token/);
   assert.equal(e.sent.length, 0);
 
-  const strict = createEgressProxy({ parameters: { ...vendorParameters(), rules: [rule('anthropic', 'api.anthropic.com', ['POST'], '/v1/messages', ['reviewer'])] }, secrets, transport: fakeTransport(() => ({ status: 200 })).transport, mint: noMint, initialUsage: NO_USAGE });
+  const strict = createEgressProxy({ parameters: { ...vendorParameters(), rules: [rule('anthropic', 'api.anthropic.com', ['POST'], '/v1/messages', ['reviewer'])] }, secrets, transport: fakeTransport(() => ({ status: 200 })).transport, mint: noMint, initialUsage: NO_USAGE, handedOut: [] });
   const ruled = await edgeHandler({ ...(await baseOptions()), proxy: strict });
   const refused = await ruled(call('/anthropic/v1/messages', { model: 'claude-test', max_tokens: 10 }));
   assert.equal(refused.status, 403);
@@ -258,7 +258,7 @@ test('29.4, E5: a call that holds another secret in its body is refused by the p
 async function baseOptions(): Promise<EdgeOptions> {
   const ids = ['edge-x-1', 'edge-x-2'];
   return {
-    proxy: createEgressProxy({ parameters: vendorParameters(), secrets, transport: fakeTransport(() => ({ status: 200 })).transport, mint: noMint, initialUsage: NO_USAGE }),
+    proxy: createEgressProxy({ parameters: vendorParameters(), secrets, transport: fakeTransport(() => ({ status: 200 })).transport, mint: noMint, initialUsage: NO_USAGE, handedOut: [] }),
     role: CODER,
     outputLimits: REFUSE_BOTH,
     gate: async () => ({ kind: 'Passed', after: async () => undefined }),

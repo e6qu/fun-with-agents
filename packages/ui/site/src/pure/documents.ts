@@ -26,6 +26,7 @@ export const DOCUMENTS: readonly SiteDocument[] = [
   { source: 'README.md', page: 'docs/index.html', title: 'Overview', summary: 'What this is, the headline features, and a quick start.' },
   { source: 'docs/USAGE.md', page: 'docs/usage.html', title: 'Usage', summary: 'The command line in detail: projects, snapshots, sandboxes, decisions, interfaces, logs.' },
   { source: 'docs/HARNESS.md', page: 'docs/harness.html', title: 'Harness', summary: 'How the harness is assembled, and how its parts mix and match with other harnesses, pi among them.' },
+  { source: 'docs/ARCHITECTURE.md', page: 'docs/architecture.html', title: 'Architecture', summary: 'How the code works: the actors, the loop, subagents and mail, and recovery from a crash.' },
   { source: 'docs/INTEROP.md', page: 'docs/interop.html', title: 'Interop', summary: 'Mixing and matching with opencode, pi, Qwen Code, Codex CLI and Claude Code: worked examples, what was verified, the gaps.' },
   { source: 'CONTRIBUTING.md', page: 'docs/contributing.html', title: 'Contributing', summary: 'Set-up, house rules, checks, and how to add things.' },
   { source: 'docs/DESIGN.md', page: 'docs/design.html', title: 'Design', summary: 'The requirements and the design: the source of truth.' },

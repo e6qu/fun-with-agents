@@ -73,6 +73,8 @@ export const Dialog: StoryObj = {
         void openDialog({
           title: 'Rewind to turn 1?',
           body: [el('p', {}, 'Undoes turns 1–2.')],
+          // The story is the page: nothing ends the dialog but an answer.
+          until: new AbortController().signal,
           actions: [
             { label: 'Cancel', value: 'cancel' },
             { label: 'Rewind', value: 'rewind', variant: 'danger' },

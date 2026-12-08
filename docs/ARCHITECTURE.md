@@ -1,0 +1,269 @@
+# How the code works: the loop, the actors and recovery
+
+What runs when a session takes a message, where it is in the code, and what happens when the process
+dies at any point. [HARNESS](HARNESS.md) says how the packages are assembled on each host;
+[DESIGN](DESIGN.md) 8 and 23 specify what is described here; [STATUS](STATUS.md) says what departs
+from it. Paths are under `packages/`.
+
+## The layers
+
+```mermaid
+flowchart TB
+  accTitle: The layers of the code
+  accDescr: A host opens its store, realm and egress proxy and assembles a session. The session holds one runner per actor. A runner takes messages from the store, calls the actor's pure step and apply, commits, and hands the effects to the session, which performs them through the ports. Answers come back to the runner as messages.
+  host["Host: opens the store, the realm, the egress proxy (hosts/*)"] --> assemble["assembleSession (host-node/src/session/assemble-session.ts)"]
+  assemble --> session["Session (agent/runtime/src/session/session.ts): its actors, and the performing of their effects"]
+  session --> runners["One ActorRunner per actor (runtime/src/session/runner.ts)"]
+  runners -- "step, apply, accepts" --> core["Pure core (agent/core): makeAgent, makeWorkflow, directoryActor"]
+  runners -- "events, mailbox, outbox in one transaction" --> store[("Store port: SQLite")]
+  runners -- "effects to perform" --> session
+  session -- "ports: ModelProvider, Workspace, Hooks, Decisions, Egress, Timers, Telemetry" --> world(("Models, the realm, the network"))
+  world -- "answers, as messages" --> runners
+```
+
+- **The pure core** (`agent/core`) decides. It does no I/O, reads no clock and uses no randomness:
+  every input, the time included, arrives in a message. It is what the evaluation suite replays and
+  what `examples/foreign-loop` drives with a loop of its own.
+- **The runner** (`ActorRunner`) is the loop. It takes a message, calls `step`, commits, and only
+  then hands the effects on. It decides nothing.
+- **The session** (`Session`) owns the actors and performs their effects through the ports: it
+  builds a model request from the log, calls the provider, runs a tool in the realm, routes mail.
+  It interprets no result and retries nothing by another route (D16).
+- **The host** opens what differs per platform and passes it to `assembleSession`.
+
+## Actors
+
+An actor is four values (`core/src/agent/actor.ts`):
+
+```ts
+interface Actor<S, M, E, F> {
+  initial: S;
+  step(state: S, message: M): { events: E[]; effects: F[] }; // decides
+  apply(state: S, event: E): S;                              // evolves; state = fold(apply, initial, log)
+  accepts(state: S, priority: Priority): boolean;            // the one selective receive
+}
+```
+
+A session has these actors, each with its own log in the one store:
+
+| Actor | Made by | What it does |
+|---|---|---|
+| The main agent and every subagent | `makeAgent` (`core/src/agent/agent.ts`) | The turn: model calls, tool calls, hooks, bounds, compaction, delegation |
+| A workflow | `makeWorkflow` (`core/src/delegation/workflow.ts`) | A graph of nodes, each run by a node agent; makes no model calls and runs no tools (D25) |
+| The directory | `directoryActor` (`core/src/delegation/directory.ts`) | Records the session's conversations, their links and how each ended |
+
+The project memory (`agent/facts`) and the record of a workspace move under way
+(`runtime/src/project/project.ts`) keep logs of their own beside the actors, with their own
+recovery on open.
+
+Messages, events and effects are closed sets (`core/src/agent/protocol.ts`, `events.ts`); DESIGN
+8.1 and 8.2 list them. Every effect has an id that is also its idempotency key, a deadline, and a
+mode: **awaited** (answered by exactly one message) or **detached** (done once delivered: mail, a
+directory record, a spawn, a value returned to a running program).
+
+## The loop
+
+`ActorRunner.pump` (`runtime/src/session/runner.ts`) is the whole loop:
+
+```mermaid
+flowchart TB
+  accTitle: One pass of the runner's loop
+  accDescr: The runner asks the actor whether it takes Later messages now, then peeks the mailbox in priority order. It calls step and folds the events. If step throws, the actor halts. Otherwise the events, the effects and the removal of the message commit in one transaction, the state in memory moves on, clients are told, and each effect is dispatched. Awaited effects get a deadline timer. The loop repeats until the mailbox has nothing it may take.
+  peek["Peek the mailbox: Interrupt, then Next, then Later if accepts(state, Later)"] -- "nothing" --> idle(["Wait for deliver, answer or a deadline"])
+  peek -- "a message" --> step["step(state, message), then fold its events"]
+  step -- "throws (K6)" --> halt["Halt: stopped event, reports, dequeue, mark halted; one transaction"]
+  step -- "decision" --> commit["One transaction: append events, record effects in the outbox, dequeue the message"]
+  commit --> advance["state = folded state; tell clients the events"]
+  advance --> dispatch["Dispatch each effect: awaited ones get a deadline timer"]
+  dispatch --> peek
+```
+
+1. **Take a message.** The mailbox is a table ordered by priority, then arrival
+   (`ORDER BY priority, id`). `Interrupt` and `Next` are always taken; `Later` only while
+   `accepts(state, 'Later')` holds, which for an agent is when no turn is open.
+2. **Decide.** `step` returns events and effects; the runner folds the events onto its state in
+   memory, which is never re-read from the log between steps.
+3. **Commit.** Events, effects and the dequeue are one transaction (D17). The state in memory moves
+   only after it commits, so it is never ahead of the log, and clients hear only durable events.
+4. **Perform.** `dispatch` starts each effect through `RunnerHost.perform` (the session). An awaited
+   effect gets a timer for its deadline (K4); `workStarted` restarts it when queued work really
+   begins.
+5. **Answers come back as messages.** `answer(effect, message, final)` settles the effect and
+   enqueues its answer in one transaction, then pumps. A deadline that passes settles the effect
+   and enqueues `EffectFailed: DeadlineExceeded`; a port that throws enqueues
+   `EffectFailed: PortFault`. A detached effect is settled when its delivery returns.
+
+`deliver` (a client's message), `answer`, a deadline and `release` (after a workspace move) all end
+in `pump`, which runs one pass at a time and does nothing until `start` has run.
+
+## A turn inside the core
+
+`step` handles the message (`onAnswer` for an effect's answer, `deliver` for a user message,
+`onResumed` after a start), then `advance` drives the turn as far as it goes without waiting:
+`schedule` starts the tool calls that may start, and once a round is done, `nextRound` checks the
+bounds, the loop patterns and the compaction threshold and asks the model again. Every few events
+(`checkpointInterval`) it emits a `checkpoint` holding the whole state (K8).
+
+```mermaid
+flowchart LR
+  accTitle: The phases of an agent's turn
+  accDescr: An agent starts Idle. A message opens a turn and makes it Ready. From Ready it asks the model and awaits it, or compacts first. A model answer with tool calls moves it to AwaitingTools; one without ends the turn through the acceptance checks and stopping hooks. When every tool call is done it is Ready again. A bound, a loop, a stop or a cancel stops it; a resumable stop takes the next message.
+  idle["Idle"] -- "message, goal or mail" --> ready["Ready"]
+  ready -- "nextRound: bounds, loops, compaction threshold" --> model["AwaitingModel"]
+  ready -- "context too large" --> compacting["Compacting"]
+  compacting -- "summary: new epoch" --> ready
+  model -- "tool calls" --> tools["AwaitingTools"]
+  model -- "no tool calls: acceptance checks, then BeforeStop hooks" --> stopped["Stopped"]
+  tools -- "every slot Done" --> ready
+  ready -- "bound, loop, stop, cancel" --> stopped
+  tools -- "stop, cancel" --> stopped
+  stopped -- "next message, if resumable" --> ready
+```
+
+The phase is `AgentState.phase` (`core/src/agent/state.ts`). Two things sit beside it:
+
+- **Tool calls are slots.** Each goes `Queued`, `BeforeHooks` (policy, then the hooks in order),
+  `Cleared`, `Running`, `AfterHooks`, `Done`. Read-only calls run together; a mutating call waits
+  for those before it. A running program's own tool calls are nested slots, which double as its
+  replay journal (section 10).
+- **Hooks are gates.** A hook awaited on the main line is a `hold`, with what to do once it passes
+  (`then`: start the turn, call the model, compact, stop). Hooks that only observe run beside it as
+  `asides`; the next model call waits for them.
+
+Steering is by priority: a message sent `Interrupt` is taken at once and keeps the turn's calls not
+yet started from running; `Next` is read at the next model request; `Later` waits for the turn to
+end. None of them aborts a call in flight; only a stop, a cancel or a deadline does (8.4).
+
+## Subagents, workflows and mail
+
+```mermaid
+sequenceDiagram
+  accTitle: A subagent, from spawn to report
+  accDescr: The parent's step commits a spawn effect. The session records the child actor and starts its runner; the child's first message is Resumed, and it opens its brief. The child's report is a SendMail effect; the session puts the report in the parent's mailbox and settles the child's effect in one transaction, then wakes the parent.
+  participant Parent as Parent runner
+  participant Session
+  participant Store
+  participant Child as Child runner
+  Parent->>Store: commit spawn event and SpawnAgent effect
+  Parent->>Session: perform SpawnAgent
+  Session->>Store: putActor(child spec)
+  Session->>Child: start
+  Child->>Store: Resumed in the mailbox
+  Note over Child: step(Resumed): opens the brief, asks the model
+  Child->>Store: commit stopped event and SendMail(TaskResult)
+  Child->>Session: perform SendMail
+  Session->>Store: one transaction: parent's mailbox gets the report, child's effect settled
+  Session->>Parent: wake
+```
+
+- **Spawn.** `SpawnAgent` is detached and idempotent: `Session.spawn` records the actor with its
+  spec (narrowed from the parent's, 20.4) and starts a runner, or does nothing if the actor exists.
+  A child's tokens and spend are set aside from its parent's until it reports.
+- **Mail is exactly once.** `Session.route` puts the message in the recipient's mailbox and settles
+  the sender's `SendMail` in one transaction. A crash before it redelivers; after it there is
+  nothing left to deliver. Mail from one sender keeps its order within a priority.
+- **The report.** A delegated agent ends by mailing a `TaskResult` to its parent, once (MA5). A
+  cancel is mail too: the child halts, cancels its own children and reports.
+- **Workflows** are actors that spawn node agents, pass outputs along declared edges and report a
+  `WorkflowResult`; a plan (20.8) is a workflow its planner can grow and cancel tasks of.
+- **The directory** receives `RecordLink` effects the same way: record and settle in one transaction.
+
+## Recovery from a crash
+
+There is no shutdown code (K1): stopping a session and killing its process are the same, and
+starting is recovering (K2). Everything that matters is in the store:
+
+| Table | Holds | Written |
+|---|---|---|
+| `events` | Each actor's log, with its event version | With the step that decided them |
+| `mailbox` | Committed messages not yet taken | By `deliver`, `answer`, `route`, deadlines, `start` |
+| `outbox` | Effects recorded, settled or not | With the step; settled with their answer or delivery |
+| `actors` | Each actor's kind and spec | When it is spawned |
+| `kv` | `recovery:<actor>`: the log position and attempts of the last start, or `halted` | On every start and halt |
+
+### What a start does
+
+`Session.start` starts the directory, records the main agent if it is new, then adopts every
+recorded agent and workflow, parents before children (a child's parameters are narrowed from its
+parent's), and starts each runner. A workspace move cut short is finished, with the main agent held
+until it is. Each runner's `start` (`runner.ts`):
+
+```mermaid
+flowchart TB
+  accTitle: What a runner does on start
+  accDescr: The runner reads where its log ends and the recovery mark. If it halted there before, it stays halted and redelivers its undelivered reports. If recovery has failed at this position more times than allowed, it halts with RecoveryFailed and reports. Otherwise it folds the log from the latest checkpoint, and in one transaction settles the awaited effects in the outbox and enqueues Resumed listing them at interrupt priority. Detached effects are redelivered, then the pump runs, then the position is marked recovered.
+  mark["Read where the log ends and the recovery mark; count this attempt"] --> halted{"Halted here before?"}
+  halted -- "yes" --> stay["Stay halted; redeliver its undelivered reports"]
+  halted -- "no" --> loop{"Failed here more than crashLoopLimit times?"}
+  loop -- "yes (K7)" --> k7["Halt: RecoveryFailed, from what of the log can be read; commit with its reports"]
+  loop -- "no" --> fold["Fold the log from the latest checkpoint (K8)"]
+  fold --> resumed["One transaction: settle each awaited effect in the outbox, enqueue Resumed listing them at Interrupt"]
+  resumed --> redeliver["Redeliver each detached effect in the outbox, in commit order"]
+  redeliver --> pump["Pump: Resumed is taken first"]
+  pump --> ok["Mark the position recovered"]
+```
+
+The attempt count is what stops a crash loop: a process that dies while recovering at the same
+log position again and again is halted there (K7) instead of retried forever.
+
+### What the core does with `Resumed`
+
+`onResumed` (`core/src/agent/agent.ts`) decides each effect that was awaited and never answered
+(8.6):
+
+| Was awaited | What happens |
+|---|---|
+| A model call or a summary | Asked again under the same id, the idempotency key, with the tools recorded at the time |
+| A hook | Asked again exactly as recorded in the gate (`asked`); a hook is pure, a command hook is replayed |
+| A program run | `process_killed`, then started again: the run replays, and its nested calls already answered are returned from the journal (D37) |
+| A judged acceptance check | Asked again under the same id |
+| A snapshot, rewind, fork or a spawn's layer | Asked again; the workspace answers as the first time (O4) |
+| Any other tool call | `tool_outcome_unknown`: the model is told to check the state before going on |
+
+A delegated agent's first `Resumed` also opens its brief: a child is started the same way a
+restarted one is.
+
+### Where the process can die, and what follows
+
+| The process dies | What the store holds | What the next start does |
+|---|---|---|
+| Inside `step`, before the commit | The message, still in the mailbox | Takes it again |
+| After the commit, before or during an effect | The effect, unsettled in the outbox | An awaited one goes in `Resumed`; a detached one is delivered again |
+| After an answer was committed | The answer in the mailbox, the effect settled | Takes the answer after `Resumed` |
+| Between two actors' mail | Nothing half done: delivery and settling are one transaction | Nothing more to do |
+| After a halt (K6, K7) | The `stopped` event, the reports in the outbox, the `halted` mark | Stays halted and delivers what the report still owes |
+| While the realm ran a program | The program's journal in the log | The run is replayed (above) |
+
+Two things are not durable. Deadlines are timers in memory: a start does not re-arm them, it lists
+the open effects in `Resumed`, and the core re-issues them with fresh deadlines. And a model answer
+streaming when the process died is lost and asked for again; its partial text was never logged
+(only final messages are).
+
+### Halts
+
+A fault inside `step` (K6) is not retried: replaying would hit it again. The runner asks the
+binding's `halt` (`core/src/agent/halt.ts`, and its workflow counterpart) for the actor's last
+events and the detached effects that report its end: a `RecordLink` of how it ended, a `Cancel`
+for each running child, and a failed `TaskResult` to its parent. They commit with the dequeue of
+the faulting message and the `halted` mark; the message is kept in a bug record (X5). K7 does the
+same from the state as far as the log could be folded, cancelling also the children spawned after
+the first unreadable event. The rest of the session runs on.
+
+### The workspace realm
+
+The realm (the hands) is killed by a hard limit or a fault. The program it was running ends as
+killed (`process_killed`), and the next request starts a new realm on the same database. The
+workspace commits at every tool return, at a program's exit and before any host call leaves the
+sandbox (6.2), so a kill loses only what a running program had not yet committed. If the agent
+restarted too, the run is replayed as above.
+
+## Where it is tested
+
+- `runnerConformanceCases` (`runtime/src/conformance/runner.ts`): the actor contract of DESIGN 8.4,
+  with a test actor and a scripted host killed before and after commits and in the middle of a
+  pump, over seeded runs, on Node, Deno, the browser (OPFS) and workerd.
+- `evals/test/crash.test.ts` and `workflow-kill.test.ts`: sessions killed in the middle of a tool
+  call, a program and a workflow, recovery that keeps failing (K7), and outboxes left by older
+  versions, with the scripted model (`evals/src/scripted`).
+- `evals/test/foreign-loop.test.ts`: the pure core driven by another loop, restarted twice in the
+  middle of a turn.

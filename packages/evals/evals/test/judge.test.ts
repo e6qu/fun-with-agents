@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { ActorId, usageCost } from '@fwa/core';
 import type { ModelRequest, ModelUsage } from '@fwa/core';
 import { openSqliteStore } from '@fwa/host-node';
-import { recordedUsage } from '@fwa/runtime';
+import { recordedEgress } from '@fwa/runtime';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProviderByAgent } from '../src/index.ts';
 import { open, settled, tempDirectory, text } from './support.ts';
 
@@ -117,7 +117,7 @@ test('E9, MA12: the usage a reopened session continues from counts the judge’s
   assert.equal(judged.length, 1);
   const judgeRole = opened.config.acceptanceJudge.role;
 
-  const rebuilt = recordedUsage(openSqliteStore(join(directory, 'session.sqlite')), opened.config);
+  const rebuilt = recordedEgress(openSqliteStore(join(directory, 'session.sqlite')), opened.config).usage;
   const spendOf = (name: string) => rebuilt.perRole.find((entry) => entry.role === name)?.usage.spend;
   // The session charged the judge's answer to the judging role when it was given (MA12); so does the rebuilt usage.
   assert.equal(spendOf(judgeRole), cost(judged, judgeRole));

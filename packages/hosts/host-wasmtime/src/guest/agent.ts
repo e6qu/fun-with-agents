@@ -170,7 +170,7 @@ export function sessionExport(providers: readonly ModelProvider[]): {
       self: self.value,
       store,
       facts,
-      egress: (initialUsage) => createEgressProxy({ parameters: config.egress, secrets: hostSecrets(config), transport, mint, initialUsage }),
+      egress: (recovered) => createEgressProxy({ parameters: config.egress, secrets: hostSecrets(config), transport, mint, initialUsage: recovered.usage, handedOut: recovered.handedOut }),
       // No executors run here (7.3): no WASI tools, no compiled Python package can load, and no type check.
       profile: {
         wasiTools: 'NotOnThisHost',

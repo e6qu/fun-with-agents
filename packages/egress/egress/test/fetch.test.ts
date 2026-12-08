@@ -34,7 +34,7 @@ interface Harness {
 
 function harness(respond: (request: TransportRequest) => Reply, overrides: Partial<EgressParameters> = {}): Harness {
   const fake = fakeTransport(respond);
-  const proxy = createEgressProxy({ parameters: parameters(overrides), secrets, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE });
+  const proxy = createEgressProxy({ parameters: parameters(overrides), secrets, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE, handedOut: [] });
   const records: EgressRecord[] = [];
   return {
     fetch: proxy.fetchFor(CODER, caller, (record) => {
@@ -408,7 +408,7 @@ test('the whole path works over a real fetch implementation: proxy fetch -> fetc
     secrets,
     transport: fetchTransport(origin),
     mint: noMint,
-    initialUsage: NO_USAGE,
+    initialUsage: NO_USAGE, handedOut: [],
   });
   const records: EgressRecord[] = [];
   const proxied = proxy.fetchFor(CODER, caller, (record) => {

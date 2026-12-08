@@ -221,13 +221,14 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
         self: self.value,
         store,
         facts,
-        egress: (initialUsage, traces) =>
+        // The egress Worker hands tokens out and looks for them: one started again does not know those it handed out before (E4.2).
+        egress: (recovered, traces) =>
           relayEgressProxy({
             relay: EGRESS_ORIGIN,
             token: () => env.EGRESS_TOKEN,
             fetch: egressFetch,
             parameters: config.egress,
-            initialUsage,
+            initialUsage: recovered.usage,
             // The egress Worker continues the trace of the span each request is made in (OB2).
             traceparent: (request) => traces.traceparentOf(request.caller),
           }),

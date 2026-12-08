@@ -192,5 +192,8 @@ export const noMint: CredentialMint = {
     throw new Error('this test names no credential, and the proxy invalidated a token');
   },
   held: () => [],
+  remember: (handed) => {
+    if (handed.length > 0) throw new Error('this test names no credential, and the proxy was given tokens handed out');
+  },
   now: () => Date.now(),
 };

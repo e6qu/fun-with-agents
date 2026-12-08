@@ -14,7 +14,7 @@ function request(driver: Driver) {
   return assembleRequest(driver.params, {
     purpose: call.body.purpose,
     model: call.body.model,
-    loadedTools: driver.state.loadedTools,
+    loadedTools: call.body.tools,
     injected: [],
     events: driver.log.filter((event) => event.seq >= from && event.seq <= through),
   });
@@ -59,6 +59,9 @@ test('deferred loading (T4): a deferred tool is not defined until it is loaded, 
   // Only what the role holds and is deferred is loaded: not issue_close (not held), not read_file (never deferred).
   assert.deepEqual(call?.kind === 'tool_call' && call.invocation.kind === 'LoadTools' && call.invocation.tools, [tool('issue_get')]);
   assert.deepEqual(driver.state.loadedTools, [tool('issue_get')]);
+  // The next call carries what was loaded when it was decided: the shell offers that, not what its state says then.
+  const next = driver.last('CallModel');
+  assert.deepEqual(next.body.kind === 'CallModel' && next.body.tools, [tool('issue_get')]);
 
   const after = request(driver);
   assert.ok(after.tools.map((t) => t.name).includes(tool('issue_get')));

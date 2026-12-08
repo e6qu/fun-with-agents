@@ -106,7 +106,8 @@ export async function relayHandler(options: RelayOptions): Promise<(request: Req
   if (!Number.isInteger(options.maxConcurrent) || options.maxConcurrent < 1) throw new Error('the relay needs room for at least one call at a time');
   const expected = await digest(options.token);
   const proxyFrom = (usage: Parameters<typeof createEgressProxy>[0]['initialUsage']): StreamingEgressProxy =>
-    createEgressProxy({ parameters: options.parameters, secrets: options.secrets, transport: options.transport, mint: options.mint, initialUsage: usage });
+    // The relay reads no log, so it knows no token handed out before it started (E4.2): its mint holds those it hands out itself.
+    createEgressProxy({ parameters: options.parameters, secrets: options.secrets, transport: options.transport, mint: options.mint, initialUsage: usage, handedOut: [] });
   // Rules that cannot be used stop the relay from starting, not its first call.
   proxyFrom({ session: { requests: 0, bytes: 0, spend: 0 }, perRole: [] });
 

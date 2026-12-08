@@ -119,8 +119,8 @@ are a different list ([CONTRIBUTING.md](../CONTRIBUTING.md#classifying-a-new-pat
 minutes) in the Node examples, `Off` in the browser ones (no `rewind` there). `retention` keeps the
 newest `keepRecent`, thins older ones to one per `olderEveryMs`, and merges the oldest while all
 hold more than `maxBytes`. Files are stored in content-defined chunks, so a small edit stores only
-the chunks around it. `filesystem.chunking` sets their lengths in bytes (powers of two, min <
-average < max).
+the chunks around it. `filesystem.chunking` sets their lengths in bytes (min < average < max, the
+average a power of two).
 
 ```json
 "turnSnapshots": { "kind": "Interval", "minIntervalMs": 300000 },
@@ -160,8 +160,8 @@ fwa sandbox list --sandboxes ~/.fwa-sandboxes
 fwa sandbox stop web --sandboxes ~/.fwa-sandboxes
 fwa sandbox start web --sandboxes ~/.fwa-sandboxes
 fwa sandbox verify --sandboxes ~/.fwa-sandboxes --config examples/config.claude.json
-# On Deno, give the launcher read access to the sandboxes directory as well:
-deno run --no-prompt --allow-read=examples/config.claude.json,$HOME/.fwa-sandboxes --allow-run="$(command -v deno)" packages/hosts/host-node/src/cli/deno-launch.ts sandbox list --sandboxes $HOME/.fwa-sandboxes
+# On Deno, `sandbox list` needs the launcher to read the sandboxes directory:
+deno run --no-prompt --allow-read=$HOME/.fwa-sandboxes --allow-run="$(command -v deno)" packages/hosts/host-node/src/cli/deno-launch.ts sandbox list --sandboxes $HOME/.fwa-sandboxes
 ```
 
 `sandbox verify` starts a realm as a session with the configuration would, with a probe in it, and
@@ -215,8 +215,8 @@ fwa decisions --config examples/config.decisions.json --dir ./session
 ## Plans
 
 Asked for work of several parts, the lead writes a plan with the `plan` tool: a graph of tasks, each
-its own or delegated to a role of the catalogue (`reader`, `searcher`, `test-runner` on the economy
-model; `implementer`, `reviewer` on the lead's; or a role of your own in `roles`). A delegated task is
+its own or delegated to a role of the catalogue (`reader`, `searcher`, `test-runner` in the economy
+tier; `implementer`, `reviewer` in the lead's; or a role of your own in `roles`). A delegated task is
 handed on once the lead's own tasks before it are done, and each one's end comes back to the lead as
 it happens; the lead writes the plan again to add or change what is still to come, or to cancel a task that is running
 and hand its work to another. The Review side
@@ -346,7 +346,7 @@ fwa sessions fork work try-other --dir ./sessions
 | `export --pi-session` | The main agent's conversation as a pi session file |
 | `sessions` | Lists and forks the sessions in a directory of sessions |
 
-`mcp serve`, `egress serve`, `rpc`, `acp` and `sessions` run on Node only.
+`mcp serve`, `egress serve`, `rpc`, `acp`, `sessions` and `relay` run on Node only.
 
 ## Reading what it did
 
@@ -365,7 +365,7 @@ fwa metrics --signals ./session/signals --limit 100000 --since 2026-12-02T09:00:
 
 Each reader also takes `--session`, `--component`, `--until` and `--json`, and reads the numbered
 files in order. A served session gives the same through `POST /v3/signals`; the agent reads its own
-with `self_traces` and `self_metrics`. The browser and Cloudflare hosts write each signal to the
+with `self_traces` and `self_metrics`. The browser, Cloudflare and wasmtime hosts write each signal to the
 console as a line of JSON instead.
 
 To ship the files to a tracing or metrics backend, run an OpenTelemetry Collector (the contrib

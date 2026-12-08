@@ -14,7 +14,7 @@ import type { Option } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { createCredentialMint, createEgressProxy, fetchTransport, relayEgressProxy, signalRedactor } from '@fwa/egress';
-import type { EgressProxy, EgressUsageSnapshot, Transport } from '@fwa/egress';
+import type { EgressProxy, RecoveredEgress, Transport } from '@fwa/egress';
 import { QUICKJS_STACK_BYTES, RUN_TIME_PROFILE, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
 import { ClientService, NoticeFanout, RealmClient, consoleTelemetry, observed, observer, sqlStore } from '@fwa/runtime';
 import type { Config, Observer, OpenedRealm, Redact, Session, StartRealm, TraceBook } from '@fwa/runtime';
@@ -163,19 +163,20 @@ function browserTransport(): Transport {
   };
 }
 
-async function egressFor(config: Config, browser: BrowserConfig): Promise<(initialUsage: EgressUsageSnapshot, traces: TraceBook) => EgressProxy> {
+async function egressFor(config: Config, browser: BrowserConfig): Promise<(recovered: RecoveredEgress, traces: TraceBook) => EgressProxy> {
   if (browser.modelAccess.kind === 'relay') {
     const relay = browser.modelAccess.origin;
     const relayToken = await secret(RELAY_TOKEN_NAME);
     // It was asked for and kept before this is called: a token that is gone again is a fault, not an empty token.
     if (relayToken === undefined) throw new Error('the relay token was given, and the app origin no longer holds it');
-    return (initialUsage, traces) =>
+    // The relay hands tokens out and looks for them: one started again does not know those it handed out before (E4.2).
+    return (recovered, traces) =>
       relayEgressProxy({
         relay,
         token: () => relayToken,
         fetch: (input, init) => fetch(input, init),
         parameters: config.egress,
-        initialUsage,
+        initialUsage: recovered.usage,
         // The relay continues the trace of the span each request is made in (OB2).
         traceparent: (request) => traces.traceparentOf(request.caller),
       });
@@ -183,7 +184,8 @@ async function egressFor(config: Config, browser: BrowserConfig): Promise<(initi
   // One mint for the page: every session it opens uses the tokens it holds (24.3).
   const transport = browserTransport();
   const mint = createCredentialMint({ transport, now: Date.now });
-  return (initialUsage) => createEgressProxy({ parameters: config.egress, secrets: appOriginSecrets(config.secrets.names, secret), transport, mint, initialUsage });
+  return (recovered) =>
+    createEgressProxy({ parameters: config.egress, secrets: appOriginSecrets(config.secrets.names, secret), transport, mint, initialUsage: recovered.usage, handedOut: recovered.handedOut });
 }
 
 /**

@@ -70,13 +70,13 @@ returns effects as data, and the runtime performs them through the ports, in `@f
 | `ModelProvider` | A streamed completion with tools, and its usage | `provider-anthropic`, `provider-openai`, the scripted model of `evals` |
 | `Hooks` | Runs a program hook in a QuickJS instance with no capabilities | `ext`'s hook runner |
 | `Decisions` | One closed question to a decision service (27.2) | `runtime/src/decisions` |
-| `Timers` | Durable wakeups | In-process timers; Durable Object alarms |
+| `Timers` | Clock and deadline wakeups | In-process timers; Durable Object alarms |
 | `Telemetry` | Logs, spans and metrics (31) | OTLP JSON lines files (Node, Deno); the console (browser, Cloudflare) |
 
 The egress proxy (`EgressProxy` in `@fwa/egress`) and its secret store (`Secrets`) are given to the
 session beside the ports. Conformance suites (`@fwa/runtime/conformance`) check each implementation
-on Node, Deno and in the browsers, the workspace suite also under wasmtime; the Egress port,
-Transport and the package installer have none ([STATUS](STATUS.md#conformance-suites)).
+on Node, Deno, in the browsers and in local workerd, the workspace suite also under wasmtime; the
+egress proxy and the package installer have none ([STATUS](STATUS.md#conformance-suites)).
 
 ### The composition root of each host
 
@@ -143,8 +143,9 @@ sequenceDiagram
 
 **Replay.** State is the fold of the event log (D6). On recovery the runner delivers `Resumed` with
 the effects committed and never answered; the core re-issues a model call under its idempotency key
-and marks a tool call without a result `tool_outcome_unknown` (8.5). Code-mode programs resume by
+and marks a tool call without a result `tool_outcome_unknown` (8.6). Code-mode programs resume by
 replay (D37). The same log drives the web client, `fwa log`, `fwa decisions` and the graders.
+[ARCHITECTURE](ARCHITECTURE.md) follows the loop and recovery through the code.
 
 ## The sandbox
 

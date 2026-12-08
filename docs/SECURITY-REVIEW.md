@@ -1,7 +1,8 @@
 # Security review (M7)
 
-Four passes: the first on 2026-12-01 from `d3b74c0` ("Merge decision models"), the second after
-the merge (W), the third on 2026-12-02 (C1), and the fourth on 2026-12-08 (F4, D4, E4). The reviewer read the code, not `STATUS.md`'s
+Five passes: the first on 2026-12-01 from `d3b74c0` ("Merge decision models"), the second after
+the merge (W), the third on 2026-12-02 (C1), the fourth on 2026-12-08 (F4, D4, E4), and the fifth
+on 2026-12-08 (H5). The reviewer read the code, not `STATUS.md`'s
 account of it, and tried each claim with real components: the realm process under its permission
 model, the real egress proxy and relay handler, and real sessions with the scripted model and real
 configurations.
@@ -44,11 +45,14 @@ configurations.
 | [D4.4](#d44-mail-from-a-child-reopened-a-completed-root-with-every-per-user-turn-bound-reset-low-fixed) | Mail from a child reopened a completed root with every per-user-turn bound reset | low, fixed |
 | [D4.5](#d45-plan-tasks-and-workflow-nodes-were-not-counted-against-spawnsperagent-low-fixed) | Plan tasks and workflow nodes were not counted against `spawnsPerAgent` | low, fixed |
 | [E4.1](#e41-a-second-credential-minted-from-the-repository-credentials-key-passed-x7-medium-fixed-needs-an-operators-mistake) | A second credential minted from the repository credential's key passed X7 | medium, fixed; needs an operator's mistake |
-| [E4.2](#e42-a-process-started-again-does-not-know-the-tokens-an-earlier-one-handed-out-low-open) | A process started again does not know the tokens an earlier one handed out | low, open |
+| [E4.2](#e42-a-process-started-again-does-not-know-the-tokens-an-earlier-one-handed-out-low-partly-fixed) | A process started again does not know the tokens an earlier one handed out | low, partly fixed |
 | [E4.3](#e43-a-decision-about-an-agent-holding-a-handed-out-token-was-refused-and-a-gate-passed-low-fixed) | A decision about an agent holding a handed-out token was refused, and a gate passed | low, fixed |
 | [E4.4](#e44-a-401-to-a-fresh-token-minted-a-new-token-for-every-request-low-fixed) | A 401 to a fresh token minted a new token for every request | low, fixed |
+| [H5.1](#h51-a-workflow-halted-by-a-fault-in-its-core-ran-again-after-a-restart-low-fixed) | A workflow halted by a fault in its core ran again after a restart | low, fixed |
+| [H5.2](#h52-a-halt-after-a-partial-recovery-did-not-cancel-the-children-started-after-the-unreadable-point-low-fixed) | A halt after a partial recovery did not cancel the children started after the unreadable point | low, fixed |
+| [H5.3](#h53-back-pressed-twice-quickly-left-an-agent-running-for-a-session-no-longer-shown-low-fixed) | Back pressed twice quickly left an agent running for a session no longer shown | low, fixed |
 
-Parts built after the fourth pass have had no security review; [STATUS](STATUS.md#review) lists
+Parts built after the fifth pass have had no security review; [STATUS](STATUS.md#review) lists
 them.
 
 ## The threat
@@ -181,8 +185,9 @@ refuses others with `BranchNotCreatedHere`; a record without the list is refused
 
 ### L2. The outbound secret scan matches three encodings (low, open)
 
-E6 finds a secret as it is, percent-encoded and inside base64. Hex, a value split across two
-headers, or a compressed body pass. No path reviewed gives the model, the log or the realm a secret,
+E6 finds a secret as it is, percent-encoded, JSON-escaped, in hexadecimal and inside base64 or
+base64url (hexadecimal and JSON escapes since 2026-12-08). A value split across two headers, or a
+compressed body, passes. No path reviewed gives the model, the log or the realm a secret,
 so the scan is a last check against a mistake, not a boundary; [CONTAINMENT.md](CONTAINMENT.md) and
 DESIGN 11 say so.
 
@@ -635,14 +640,26 @@ were never compared. The lead could push to any branch of the agent's own reposi
 to every check that a credential is one role's alone (X7, DM3), since either can be given what the
 other has (`core/src/domain/egress.ts` `sameSecretSource`). Test: `self/test/rules.test.ts`.
 
-#### E4.2. A process started again does not know the tokens an earlier one handed out (low, open)
+#### E4.2. A process started again does not know the tokens an earlier one handed out (low, partly fixed)
 
 A handed-out token is known to the proxy that minted it, for as long as it runs. A session opened
 again, a relay started again, or another session in the same named sandbox does not look for it or
 redact it, so for the rest of its hour the token can be sent in plain text to any host the role's
 rules allow. 24.3 already accepts that a role holding the token can get it out in an encoding the
-scan does not know, so this is low; DESIGN 24.3 now says it. A fix is to register, on recovery,
-the tokens handed out within the hour, from the log's `credential_token` results.
+scan does not know, so this is low.
+
+**Done, for a session opened again.** Opening a session reads its logs once, for the budgets used
+(E9) and now also for every `credential_token` answer. The new proxy's mint holds each token that
+has not expired, as if it had made it, so that it is looked for and redacted; it is never attached
+to a request (`runtime/src/session/usage.ts` `recordedEgress`, `egress/src/proxy/mint.ts`
+`remember`). Tests: `evals/test/handed-out.test.ts` (a session opened again refuses to send the
+token to a host its credential does not cover; it went out before the fix) and
+`egress/test/credentials.test.ts`.
+
+**Open.** A relay (`fwa relay`, the browser's relay, the Cloudflare egress Worker, whose isolate
+can be started again at any time) reads no log, and must not take a list of tokens from the host it
+serves, which could name a stored secret's value as one. Another session in the same named sandbox
+does not know a token the first was handed, which a program of the first can leave in a file.
 
 #### E4.3. A decision about an agent holding a handed-out token was refused, and a gate passed (low, fixed)
 
@@ -722,12 +739,109 @@ C1.3 is fixed and C1.4 is accepted; their sections above say how.
 - A hostile session store planted in a shared directory of sessions.
 - Live vendors and real classifiers: injection rates against real decision services.
 - Hostile MCP tool descriptions in the `description` part of a decision's state.
-- Restart and recovery replay of decisions, and E4.2's fix.
+- Restart and recovery replay of decisions.
 - Real GitHub or OAuth endpoints, races during renewal, and clock skew beyond the leeway.
 - The minted-token path on Cloudflare, in the browser, on Deno and on wasmtime.
 - Whether `self_events` or `recall` let a role without a hand-out read a handed-out token in
   another agent's log.
 - Prompt templates the agent writes and the user later runs as `/name`, which act as a user
   message, by design.
+
+Each fix above has its regression test, and the full suites were run after them.
+
+## Fifth pass (H5, 2026-12-08)
+
+### What was reviewed
+
+What the fourth pass left unreviewed, at `3ed7868`: the reports a halted actor sends (K6, K7) and
+the demo's sessions in one document (32.6). Same threat and method. H5.1 and H5.3 were reproduced
+against the real components; H5.2 is from reading, and its fix has a test.
+
+| Area | Design | Code read |
+|---|---|---|
+| Halt reports | 8.4, 9.1, 23.2, K6, K7, MA3, MA10 | `runtime/src/session/runner.ts`, `session.ts` (`route`, halts), `core/src/delegation/workflow.ts`, `core/src/agent/agent-apply.ts` |
+| The demo's sessions | 32.6 | `host-browser/src/web/demo/demo-page.ts`, `ui-web/src/dom/page.ts` (`dispose`), `ui-web/src/dom/sessions.ts` |
+
+### Findings
+
+#### H5.1. A workflow halted by a fault in its core ran again after a restart (low, fixed)
+
+**The attack.** K7 marked a halt in the store, and K6 did not. After a K6 halt and a restart, the
+runner took messages again. A fork answer that had arrived after the halt was processed, and it
+started nodes the spawner had been told had failed. Mail was routed to the workflow again, so it
+could not be cancelled, and a `PlanGrow` moved it from `Halted` back to `Running`. This is low
+because no core fault a model can cause was found; it would be medium if one were.
+
+**Done.** A K6 halt is marked in the store in the transaction that commits it, as K7's is, so a
+start finds the actor halted (`runtime/src/session/runner.ts`). A halted workflow decides nothing
+more, and growing it keeps it halted (`core/src/delegation/workflow.ts`). The actor-contract suite
+found a second way to lose the mark: a K6 halt in the first pump after a start was overwritten by
+that start's own recovery mark. That is fixed too. Tests: the K6 case of
+`runtime/src/conformance/runner.ts`, on every host's store, and `core/test/workflow.test.ts`.
+
+#### H5.2. A halt after a partial recovery did not cancel the children started after the unreadable point (low, fixed)
+
+**The attack.** A K7 halt folds only the readable part of the log. A child started after the
+unreadable point was not in that state, so the halt neither cancelled it nor counted its share. It
+ran on, its report to the halted actor went nowhere, and the spawner was told less than was used.
+It needs a log that cannot be read, which the threat cannot produce.
+
+**Done.** A halt also cancels every child that the session's actor records give the halted actor,
+and that its state does not hold, and counts each one's whole share as used
+(`runtime/src/session/session.ts` `unrecordedChildren`, `core/src/agent/halt.ts`,
+`core/src/delegation/workflow.ts` `workflowHalt`). Tests: `core/test/subagents.test.ts` and
+`core/test/workflow.test.ts`.
+
+#### H5.3. Back pressed twice quickly left an agent running for a session no longer shown (low, fixed)
+
+**The attack.** With history at main, chat-1 and chat-2, two Backs 30 ms apart left two agents on
+main's log, and one of them stayed alive after a Forward to chat-1, with its listeners still on the
+document. Each switch read which session it was for after its own waits, and a start replaced the
+running agent without closing it. Neither a model nor a crafted link can do this, but it broke
+"never a mix of two sessions".
+
+**Done.** Switches run one at a time, in order, and each reads the address when its turn comes.
+A start takes its session and its place once, before it waits. Fixing it found one more case: a
+start named its session in the address after it had waited, so a Back taken meanwhile had its
+entry renamed to the session passed over, and the next switch found nothing to do. The address is
+now named when the session is chosen, and only when it names none
+(`host-browser/src/web/demo/demo-page.ts`). Test: `host-browser/test-browser/demo-sessions.test.ts`,
+the reviewer's steps with one agent asserted; it failed on the first fix.
+
+#### Smaller findings, fixed
+
+- A key typed and not remembered stayed in the page's memory as the last choice, although the page
+  says it lets go of it. No code read it. The last choice now keeps the vendor, not the key.
+- A dialog a session's page opened stayed open after the page was left, and answering it did
+  nothing. A dialog now ends with what opened it (`ui/design/src/components/overlay.ts` `until`),
+  and a page's dialogs end with the page. Test: as for H5.3.
+
+### Claims tried and not broken
+
+- **Halt reports are faithful.** Running nodes are reported failed with their whole share, and
+  finished ones as they finished. A plan's planner takes one report per task, and a second
+  workflow result changes nothing.
+- **Growing a halted workflow is bounded.** Each new task is checked against the spawn bound and
+  the planner's budget, and is reported failed with nothing used.
+- **The directory's records cannot be forged.** Every one that states an actor's end names the
+  actor itself or the halted one, with a fixed set of reasons.
+- **No core fault a model can cause was found in `workflow.ts`.** Its throw sites are guarded by
+  the id limits, by `growWorkflow` and by the spawn depth.
+- **Session names** from the address, history or storage pass `homeNameProblem`. Their storage keys
+  cannot collide with the secrets' or with each other, and an error shows a name only as text.
+- **The demo's address and history** hold only a relative `?session=` with the name encoded.
+  `popstate` never navigates, so there is no open redirect. A key never goes into the address,
+  history state or a Worker's address.
+- **A link to a session that does not exist** shows the chooser and starts nothing.
+- **A page that is left** answers nothing more and leaves no listener on the document or the
+  window.
+
+### Not tried
+
+- A core fault a model can cause in the agent's core.
+- K7 with a log corrupted in the middle, run end to end through a session.
+- The H5.3 race on WebKit, and whether it could leave one session's workspace stored under
+  another's name.
+- Changing the model mid-session on the key path, which needs a real vendor and CORS.
 
 Each fix above has its regression test, and the full suites were run after them.

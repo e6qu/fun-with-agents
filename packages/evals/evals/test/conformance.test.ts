@@ -29,6 +29,7 @@ import {
   modelProviderConformanceCases,
   secretsConformanceCases,
   sqlStoreConformanceCases,
+  runnerConformanceCases,
   storeConformanceCases,
   telemetryConformanceCases,
   timersConformanceCases,
@@ -74,6 +75,14 @@ run(
   'openSqliteStore',
   storeConformanceCases(() => {
     const file = database(stores, 'session');
+    return { store: openSqliteStore(file), reopen: () => openSqliteStore(file) };
+  }),
+);
+
+run(
+  'ActorRunner on openSqliteStore',
+  runnerConformanceCases(() => {
+    const file = database(stores, 'runner');
     return { store: openSqliteStore(file), reopen: () => openSqliteStore(file) };
   }),
 );
@@ -140,7 +149,7 @@ run(
       secrets: environmentSecrets(decisionsConfig.secrets.names, decisionKeys),
       transport: fetchTransport(service),
       mint: createCredentialMint({ transport: fetchTransport(service), now: Date.now }),
-      initialUsage: { session: ZERO_USAGE, perRole: [] },
+      initialUsage: { session: ZERO_USAGE, perRole: [] }, handedOut: [],
     });
     const [configured] = decisionsConfig.decisions.services;
     return { decisions: systemOneDecisions(egress, configured), model: configured.model };

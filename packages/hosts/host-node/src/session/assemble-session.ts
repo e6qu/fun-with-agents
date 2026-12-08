@@ -8,14 +8,14 @@
 import { OFFLOAD_DIRECTORY, SessionId, WorkspacePath, none, some } from '@fwa/core';
 import type { Identity, LayerId, Option } from '@fwa/core';
 import { generatePrelude, generateStubs } from '@fwa/codemode';
-import type { EgressProxy, EgressUsageSnapshot } from '@fwa/egress';
+import type { EgressProxy, RecoveredEgress } from '@fwa/egress';
 import { admitTools, createHookRunner, describeCatalogueError, loadCatalogue, mcpTools, pluginTools, skillTools, storedRecords, withCatalogueUsage } from '@fwa/ext';
 import type { HookSource, McpToolEntry } from '@fwa/ext';
 import { PositiveInt, ProjectMemory } from '@fwa/facts';
 import type { SqlStore } from '@fwa/facts';
 import { PYODIDE_PINS, parsePyodideLock } from '@fwa/python/install';
 import type { PyodideLock } from '@fwa/python/install';
-import { DIRECTORY, Session, TraceBook, configCodec, correlation, observer, createWheelInstaller, describeConfigError, improveTools, parseConfig, recordedUsage, systemGraphs, decisionsFor } from '@fwa/runtime';
+import { DIRECTORY, Session, TraceBook, configCodec, correlation, observer, createWheelInstaller, describeConfigError, improveTools, parseConfig, recordedEgress, systemGraphs, decisionsFor } from '@fwa/runtime';
 import type { CompiledPackages, Config, EvaluationPort, Observer, OpenedRealm, RealmClient, SessionNotice, SessionToolHost } from '@fwa/runtime';
 import type { Hooks, ModelProvider, Store, Telemetry, Timers } from '@fwa/ports';
 import { SELF_IMPROVEMENT_TOOL_NAMES, buildManifest, selfImprovementToolNames, selfManifestCodec, summariseManifest } from '@fwa/self';
@@ -131,11 +131,12 @@ export interface AssembleOptions {
   /** The project memory's own database (D31): on the agent side, never in the sandbox. */
   readonly facts: SqlStore;
   /**
-   * Makes the egress proxy, given what the session had already used of its
-   * budgets (E9), and the trace book that says which span each request is
-   * made in, for a proxy that carries the trace on (OB2).
+   * Makes the egress proxy, given what the session had already done through
+   * it (its budgets used, E9, and the tokens handed out, E4.2), and the trace
+   * book that says which span each request is made in, for a proxy that
+   * carries the trace on (OB2).
    */
-  readonly egress: (initialUsage: EgressUsageSnapshot, traces: TraceBook) => EgressProxy;
+  readonly egress: (recovered: RecoveredEgress, traces: TraceBook) => EgressProxy;
   /** What this host runs of the build (P7). */
   readonly profile: HostProfile;
   /**
@@ -264,8 +265,9 @@ async function agentSide(options: AssembleOptions, identity: Identity, programHo
     if (!records.ok) throw new Error(describeCatalogueError(records.error));
     return { role: server.listAs, records: records.value };
   });
-  // A reopened session continues against the budgets it had already used (E9).
-  const egress = options.egress(withCatalogueUsage(recordedUsage(store, config), listed), traces);
+  // A reopened session continues against the budgets it had already used (E9), and with the tokens it handed out known (E4.2).
+  const recorded = recordedEgress(store, config);
+  const egress = options.egress({ usage: withCatalogueUsage(recorded.usage, listed), handedOut: recorded.handedOut }, traces);
   const tools = sessionRegistry(mcpTools(await remoteTools(config, store, egress, identity), { name: identity.name, version: identity.version }), selfImprovementToolNames(config.selfImprovement.mode), options.profile);
 
   const documents: DocumentFile[] = [{ name: 'DESIGN.md', text: options.self.design }];

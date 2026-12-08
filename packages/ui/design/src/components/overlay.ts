@@ -23,6 +23,12 @@ export interface DialogOptions {
   readonly initial?: string;
   /** A field of the body to type in, such as a name: it takes the focus instead, with its text chosen. */
   readonly field?: HTMLInputElement;
+  /**
+   * The end of what opened the dialog, such as the page of a session another
+   * replaces: once aborted, the dialog closes as Escape closes it, and an
+   * answer it would have given goes nowhere.
+   */
+  readonly until: AbortSignal;
 }
 
 /**
@@ -38,11 +44,17 @@ export function openDialog(options: DialogOptions): Promise<string | undefined> 
   const bodyId = uid('fwa-dialog-body');
   const dialog = el('dialog', { class: 'fwa-dialog', 'aria-labelledby': titleId, 'aria-describedby': bodyId });
   return new Promise((resolve) => {
+    if (options.until.aborted) {
+      resolve(undefined);
+      return;
+    }
     let result: string | undefined;
     const close = (value: string | undefined): void => {
       result = value;
       dialog.close();
     };
+    const ended = (): void => close(undefined);
+    options.until.addEventListener('abort', ended, { once: true });
     const actions = options.actions.map((action) => button(action.label, { variant: action.variant ?? 'secondary', onClick: () => close(action.value), attributes: { 'data-value': action.value } }));
     dialog.append(
       el('div', { class: 'fwa-dialog-head' }, el('h2', { id: titleId, class: 'fwa-dialog-title' }, options.title), iconButton('close', 'Close', { onClick: () => close(undefined) })),
@@ -54,7 +66,9 @@ export function openDialog(options: DialogOptions): Promise<string | undefined> 
       // a key pressed between them has moved the focus on, and it is not pulled back.
       const lost = document.activeElement === null || document.activeElement === document.body || dialog.contains(document.activeElement);
       dialog.remove();
-      if (lost && (opener instanceof HTMLElement || opener instanceof SVGElement)) opener.focus();
+      options.until.removeEventListener('abort', ended);
+      // What opened it has ended: the focus is not given back to what it left.
+      if (lost && !options.until.aborted && (opener instanceof HTMLElement || opener instanceof SVGElement)) opener.focus();
       resolve(result);
     });
     document.body.append(dialog);

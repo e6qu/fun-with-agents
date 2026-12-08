@@ -267,7 +267,7 @@ test('E8, E9: a response abandoned through the relay is recorded as sent and cou
   const reply = (): Reply => ({ status: 200, body: ['x'.repeat(64), 'y'.repeat(64)] });
   const viaRelay = fakeTransport(reply);
   const relayed = await joinOver(viaRelay.transport, (answer) => answer);
-  const direct = createEgressProxy({ parameters: parameters(), secrets, transport: fakeTransport(reply).transport, mint: noMint, initialUsage: NO_USAGE });
+  const direct = createEgressProxy({ parameters: parameters(), secrets, transport: fakeTransport(reply).transport, mint: noMint, initialUsage: NO_USAGE, handedOut: [] });
 
   const recordsOf = async (proxy: EgressProxy): Promise<EgressRecord[]> => {
     const records: EgressRecord[] = [];

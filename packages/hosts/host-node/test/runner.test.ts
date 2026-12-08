@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { ActorId, Count, EffectId, Millis, none } from '@fwa/core';
+import { ActorId, Count, EffectId, LayerId, Millis, none } from '@fwa/core';
 import type { Actor, Effect } from '@fwa/core';
 import { fields, integer, list, string, tagged } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
@@ -23,8 +23,9 @@ const actor = (text: string): ActorId => must(ActorId.parse(text));
 const effectOf = (text: string): EffectId => must(EffectId.parse(text));
 const millis = (value: number): Millis => must(Millis.parse(value));
 const count = (value: number): Count => must(Count.parse(value));
+const layer = (text: string): LayerId => must(LayerId.parse(text));
 
-// A small ledger: it adds numbers, can mail a number on, and can ask for a timer.
+// A small ledger: it adds numbers, can mail a number on, and can ask the workspace to seal a layer.
 type LedgerMessage =
   | { readonly kind: 'Add'; readonly n: number; readonly tell: string }
   | { readonly kind: 'Ask' }
@@ -65,7 +66,7 @@ function ledger(self: ActorId): Actor<Ledger, LedgerMessage, LedgerEvent, Effect
         case 'Ask':
           return {
             events: [{ kind: 'added', seq: state.seq, at: 1, n: 0 }],
-            effects: [{ id: effectOf(`${self}#${state.seq}:timer`), mode: 'Awaited', deadlineMs: count(1_000), body: { kind: 'SetTimer', at: millis(5_000) } }],
+            effects: [{ id: effectOf(`${self}#${state.seq}:ask`), mode: 'Awaited', deadlineMs: count(1_000), body: { kind: 'WorkspaceOp', op: { kind: 'Fs', request: { kind: 'Seal', layer: layer('L1') }, render: 'ForModel' } } }],
           };
         case 'Resumed':
           return { events: [], effects: [] };
@@ -92,7 +93,7 @@ function binding(self: ActorId): ActorBinding<Ledger, LedgerMessage, LedgerEvent
     priorityOf: (message) => (message.kind === 'Resumed' ? 'Interrupt' : 'Next'),
     resumed: (_at, unanswered) => ({ kind: 'Resumed', unanswered }),
     effectFailed: (_at, effect) => ({ kind: 'Failed', effect }),
-    halt: () => [],
+    halt: () => ({ events: [], effects: [] }),
   };
 }
 
@@ -276,11 +277,11 @@ test('an awaited effect that passes its deadline fails once, and the host is tol
   runner.deliver({ kind: 'Ask' });
   assert.equal(r.timers.length, 1);
   r.timers[0]?.();
-  assert.deepEqual(r.expired, ['main#0:timer']);
-  assert.deepEqual(runner.state.failed, ['main#0:timer']);
+  assert.deepEqual(r.expired, ['main#0:ask']);
+  assert.deepEqual(runner.state.failed, ['main#0:ask']);
   assert.deepEqual(store.pendingEffects(main), []);
   r.timers[0]?.();
-  assert.deepEqual(runner.state.failed, ['main#0:timer'], 'the deadline does not fire twice');
+  assert.deepEqual(runner.state.failed, ['main#0:ask'], 'the deadline does not fire twice');
 });
 
 test('K4: an awaited effect whose work starts late has its whole deadline from the start, not from when it was asked for', () => {
@@ -291,16 +292,16 @@ test('K4: an awaited effect whose work starts late has its whole deadline from t
   runner.deliver({ kind: 'Ask' });
   assert.deepEqual(r.delays, [1_000]);
   // The work waited its turn (a program behind others in the realm) and starts now: its deadline counts again, whole.
-  runner.workStarted(effectOf('main#0:timer'));
+  runner.workStarted(effectOf('main#0:ask'));
   assert.deepEqual(r.delays, [1_000, 1_000]);
   r.timers[0]?.();
   assert.deepEqual(r.expired, [], 'the deadline counted from the request no longer fires');
   assert.deepEqual(runner.state.failed, []);
   r.timers[1]?.();
-  assert.deepEqual(r.expired, ['main#0:timer'], 'the deadline counted from the start does');
-  assert.deepEqual(runner.state.failed, ['main#0:timer']);
+  assert.deepEqual(r.expired, ['main#0:ask'], 'the deadline counted from the start does');
+  assert.deepEqual(runner.state.failed, ['main#0:ask']);
   // Once answered or expired, a late start changes nothing.
-  runner.workStarted(effectOf('main#0:timer'));
+  runner.workStarted(effectOf('main#0:ask'));
   assert.equal(r.delays.length, 2);
 });
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ANY_FILTER, CONFIGURED_DECISIONS, NodeId, childParameters, fold, makeAgent, parseWorkflow, textPayload } from '../src/index.ts';
+import { ANY_FILTER, CONFIGURED_DECISIONS, NodeId, agentHalt, childParameters, fold, makeAgent, parseWorkflow, textPayload } from '../src/index.ts';
 import type { AgentEvent, AgentMessage, Brief, Effect, RoleDefinition, ToolInvocation } from '../src/index.ts';
 import { Driver, TOOLS, actorId, count, descriptor, hook, layer, leadRole, millis, must, parameters, path, roleName, text, tokens, tool, usd, use, write } from './support.ts';
 
@@ -193,7 +193,7 @@ test('recovery holds for the multi-agent states too: the fold of the log is the 
   assert.doesNotThrow(() => actor.step(driver.state, message));
 });
 
-test('8.5, 20.8: the snapshot a plan is handed on from, left unanswered by a restart, is asked again under its key, as it was asked', () => {
+test('8.6, 20.8: the snapshot a plan is handed on from, left unanswered by a restart, is asked again under its key, as it was asked', () => {
   const planTool = descriptor('plan');
   const planner = parameters({ role: leadRole({ tools: [...lead.tools, planTool.name] }), catalogue: [lead, reader], tools: [...tools, planTool] });
   const driver = new Driver(planner);
@@ -212,7 +212,7 @@ test('8.5, 20.8: the snapshot a plan is handed on from, left unanswered by a res
   assert.ok(handed.events.some((event) => event.kind === 'plan_released'));
 });
 
-test('8.5, D52, 26.4: a command hook beside the main line runs in the layer it was asked in, sealed or not, and a restart asks it again in that layer', () => {
+test('8.6, D52, 26.4: a command hook beside the main line runs in the layer it was asked in, sealed or not, and a restart asks it again in that layer', () => {
   const notes = { name: hook('notes'), kind: 'Command', points: ['SubagentStop'], filter: ANY_FILTER } as const;
   const hooked = { ...params, hooks: [notes] };
   const driver = new Driver(hooked);
@@ -316,4 +316,35 @@ test('R1, 20.8: a workflow counts as one agent and each of its nodes as another'
   // A further spawn is past the bound.
   fits.reply([use('c2', spawn(brief()))]);
   assert.deepEqual(fits.state.phase, { kind: 'Stopped', reason: { kind: 'LimitReached', bound: 'SpawnsPerAgent' } });
+});
+
+test('K6, K7, MA3: a halt the shell decides reports on the agent\'s behalf, in effects committed with it', () => {
+  // A root with a running child: the child is cancelled, the directory records the end, and nobody is mailed.
+  const root = new Driver(params);
+  root.user('delegate');
+  spawnChild(root, 'c1', brief());
+  const fault = { kind: 'CoreFault', detail: 'the core threw' } as const;
+  const rootHalt = agentHalt(params, root.state, 30, millis(9), fault, []);
+  assert.deepEqual(rootHalt.events, [{ kind: 'stopped', seq: 30, at: 9, reason: fault }]);
+  assert.ok(rootHalt.effects.every((effect) => effect.mode === 'Detached' && effect.id.startsWith('main#30:')));
+  assert.deepEqual(
+    rootHalt.effects.map((effect) => (effect.body.kind === 'SendMail' ? `${effect.body.body.kind} ${effect.body.to}` : effect.body.kind === 'RecordLink' && effect.body.record.kind === 'State' ? `State ${effect.body.record.state}` : effect.body.kind)),
+    ['State CoreFault', 'Cancel main.1'],
+  );
+
+  // A delegated agent: its parent is told it failed, and a child its state does not record is cancelled and counted.
+  const child = childParameters(params, actorId('main.1'), brief(), layer('C1'), 1, params.self, [], CONFIGURED_DECISIONS);
+  assert.ok(child.ok);
+  const delegated = new Driver(child.value);
+  delegated.send({ kind: 'Resumed', at: delegated.at(), unanswered: [] });
+  const lost = { kind: 'RecoveryFailed', detail: 'recovery failed 4 times at event 3' } as const;
+  const halt = agentHalt(child.value, delegated.state, 4, millis(9), lost, [{ id: actorId('main.1.1'), tokens: 700, spend: 3 }]);
+  const mail = halt.effects.flatMap((effect) => (effect.body.kind === 'SendMail' ? [effect.body] : []));
+  assert.deepEqual(mail.map((body) => `${body.body.kind} ${body.to}`), ['Cancel main.1.1', 'TaskResult main']);
+  const report = mail[1]?.body;
+  assert.ok(report?.kind === 'TaskResult');
+  assert.deepEqual(report.result.outcome, { kind: 'Failed', reason: 'the agent was halted: recovery failed 4 times at event 3' });
+  const c = delegated.state.counters;
+  assert.equal(report.result.tokens, c.tokens + c.reservedTokens + 700);
+  assert.equal(report.result.spend, c.spend + c.reservedSpend + 3);
 });

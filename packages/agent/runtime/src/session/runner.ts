@@ -6,7 +6,7 @@
 // only way in (K1, K2).
 
 import { fold } from '@fwa/core';
-import type { Actor, ActorId, Effect, EffectFailure, EffectId, Millis, Option, Priority } from '@fwa/core';
+import type { Actor, ActorId, Decision, Effect, EffectFailure, EffectId, Millis, Option, Priority } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { Store, StoredEvent, Timers } from '@fwa/ports';
@@ -31,11 +31,16 @@ export interface ActorBinding<S, M, E> {
   readonly resumed: (at: Millis, unanswered: readonly EffectId[]) => M;
   readonly effectFailed: (at: Millis, effect: EffectId, failure: EffectFailure) => M;
   /**
-   * The events to append when `step` throws (K6) or recovery keeps failing (K7).
-   * `next` is the sequence number the first of them takes: the log's, since
-   * after K7 there may be no state to read it from.
+   * What to commit when `step` throws (K6) or recovery keeps failing (K7): the
+   * actor's final events, and the detached effects that report its end on its
+   * behalf (to its spawner, its children, the directory), since its core can
+   * no longer decide anything. They commit together, so a report is delivered
+   * however the process ends after the halt. `next` is the sequence number the
+   * first event takes: the log's, since after K7 the state is only what the
+   * readable part of the log rebuilt. `state` is that state, or for K6 the
+   * state before the message that faulted.
    */
-  readonly halt: (next: number, at: Millis, reason: HaltReason) => readonly E[];
+  readonly halt: (next: number, at: Millis, reason: HaltReason, state: S) => Decision<E, Effect>;
 }
 
 export interface RunnerHost<E> {
@@ -54,7 +59,7 @@ export interface RunnerHost<E> {
 }
 
 const MAX_SEQ = Number.MAX_SAFE_INTEGER;
-/** Kept as the attempt count at a log position where K7 halted the actor. */
+/** Kept as the attempt count at the log position where K6 or K7 halted the actor. */
 const HALTED = 'halted';
 
 export class ActorRunner<S, M, E> {
@@ -100,9 +105,11 @@ export class ActorRunner<S, M, E> {
       const [seenAt, seen] = previous.value.split(':');
       if (Number(seenAt) === at) {
         if (seen === HALTED) {
-          // K7 halted it here before and said so; it stays halted, and is not reported again.
+          // It was halted here before (K6, K7) and said so; it stays halted. What reports its end and was not yet delivered is.
           this.halted = true;
           this.current = this.restoreIfPossible().state;
+          this.started = true;
+          for (const effect of this.redeliverable()) this.dispatch(effect);
           return;
         }
         attempts = Number(seen) + 1;
@@ -114,39 +121,34 @@ export class ActorRunner<S, M, E> {
       // K7: recovery has failed here too often. Stop the actor and say so.
       this.halted = true;
       const restored = this.restoreIfPossible();
-      const events = this.binding.halt(at + 1, timers.now(), {
-        kind: 'RecoveryFailed',
-        detail: `recovery failed ${attempts - 1} times at event ${at}`,
-      });
+      const { events, effects } = this.binding.halt(at + 1, timers.now(), { kind: 'RecoveryFailed', detail: `recovery failed ${attempts - 1} times at event ${at}` }, restored.state);
       // A state the log could not rebuild cannot have the halt folded onto it either; it stays as it is.
       const after = restored.rebuilt ? this.folded(restored.state, events) : restored.state;
       store.transaction(() => {
         this.write(events);
+        this.record(effects);
         // Where the log ends once they are written: a later start finds the actor halted there.
         store.setValue(key, `${at + events.length}:${HALTED}`);
       });
       this.current = after;
+      this.started = true;
       this.host.committed(this.id, events);
+      // Reports an earlier process committed and did not deliver go first, in the order they were recorded.
+      for (const effect of this.redeliverable()) this.dispatch(effect);
       return;
     }
 
     this.current = this.restore();
 
-    const pending = store.pendingEffects(this.id);
     const unanswered: EffectId[] = [];
     const redeliver: Effect[] = [];
     store.transaction(() => {
-      for (const stored of pending) {
-        // X16: an effect an earlier version left waiting is read as this version writes it. The outbox records
-        // no version, so the whole chain runs; each step adds only what is missing.
-        const parsed = parseJson(wire.effect, wire.upgradedEffectText(stored.body, wire.OLDEST_WIRE_VERSION));
-        if (!parsed.ok) throw new Error(`outbox of ${this.id}: effect ${stored.id} does not parse at ${parsed.error.path}`);
-        if (parsed.value.mode === 'Awaited') {
-          // The core is told, and re-issues what it still wants (8.5).
-          store.settleEffect(this.id, stored.id);
-          unanswered.push(parsed.value.id);
-        } else {
-          redeliver.push(parsed.value);
+      for (const effect of this.outbox()) {
+        if (effect.mode === 'Detached') redeliver.push(effect);
+        else {
+          // The core is told, and re-issues what it still wants (8.6).
+          store.settleEffect(this.id, effect.id);
+          unanswered.push(effect.id);
         }
       }
       const resumed = this.binding.resumed(timers.now(), unanswered);
@@ -155,8 +157,33 @@ export class ActorRunner<S, M, E> {
     this.started = true;
     for (const effect of redeliver) this.dispatch(effect);
     this.pump();
-    // The log moved or nothing was waiting: this position recovered.
-    store.setValue(key, `${at}:0`);
+    // The log moved or nothing was waiting: this position recovered. Unless the pump halted the actor,
+    // which recorded where (K6).
+    if (!this.halted) store.setValue(key, `${at}:0`);
+  }
+
+  /** The effects waiting in this actor's outbox, in the order they were recorded. */
+  private outbox(): readonly Effect[] {
+    return this.host.store.pendingEffects(this.id).map((stored) => {
+      // X16: an effect an earlier version left waiting is read as this version writes it. The outbox records
+      // no version, so the whole chain runs; each step adds only what is missing.
+      const parsed = parseJson(wire.effect, wire.upgradedEffectText(stored.body, wire.OLDEST_WIRE_VERSION));
+      if (!parsed.ok) throw new Error(`outbox of ${this.id}: effect ${stored.id} does not parse at ${parsed.error.path}`);
+      return parsed.value;
+    });
+  }
+
+  /** A halted actor's detached effects still waiting: the reports of its end. Nothing it awaited is answered any more. */
+  private redeliverable(): readonly Effect[] {
+    return this.outbox().filter((effect) => effect.mode === 'Detached');
+  }
+
+  /** Records effects in the outbox, inside the caller's transaction (D17). */
+  private record(effects: readonly Effect[]): void {
+    const now = this.host.timers.now();
+    for (const effect of effects) {
+      this.host.store.putEffect(this.id, { id: effect.id, mode: effect.mode, deadlineAt: now + effect.deadlineMs, body: wire.effect.encode(effect) });
+    }
   }
 
   /** Commits a message to the mailbox, then wakes the actor (K3). */
@@ -248,7 +275,7 @@ export class ActorRunner<S, M, E> {
     }
     const parsed = parseJson(this.binding.events, text);
     if (!parsed.ok) {
-      // A log that cannot be folded is a fatal error for the session (8.5).
+      // A log that cannot be folded is a fatal error for the session (8.6).
       throw new Error(`log of ${this.id}: event ${stored.seq} does not parse at ${parsed.error.path}: expected ${parsed.error.expected}`);
     }
     return parsed.value;
@@ -326,15 +353,20 @@ export class ActorRunner<S, M, E> {
           const detail = cause instanceof Error ? `${cause.message}` : 'the core threw a non-error value';
           this.halted = true;
           const last = store.lastSeq(this.id);
-          const events = this.binding.halt(last.kind === 'Some' ? last.value + 1 : 0, timers.now(), { kind: 'CoreFault', detail });
+          const first = last.kind === 'Some' ? last.value + 1 : 0;
+          const { events, effects } = this.binding.halt(first, timers.now(), { kind: 'CoreFault', detail }, this.current);
           const halted = this.folded(this.current, events);
           store.transaction(() => {
             this.write(events);
+            this.record(effects);
             store.dequeue(next.value.id);
+            // A halt outlasts the process: the next start finds the actor halted where its log ends.
+            store.setValue(`recovery:${this.id}`, `${first + events.length - 1}:${HALTED}`);
           });
           this.current = halted;
           this.host.committed(this.id, events);
           this.host.faulted(this.id, detail, next.value.body);
+          for (const effect of effects) this.dispatch(effect);
           break;
         }
         const { events, effects } = decision;
@@ -343,15 +375,7 @@ export class ActorRunner<S, M, E> {
         // failed commit leaves the runner where the log is.
         store.transaction(() => {
           this.write(events);
-          const now = timers.now();
-          for (const effect of effects) {
-            store.putEffect(this.id, {
-              id: effect.id,
-              mode: effect.mode,
-              deadlineAt: now + effect.deadlineMs,
-              body: wire.effect.encode(effect),
-            });
-          }
+          this.record(effects);
           store.dequeue(next.value.id);
         });
         this.current = after;
@@ -364,6 +388,7 @@ export class ActorRunner<S, M, E> {
     }
   }
 
+  /** Performs an effect; an awaited one is timed against its deadline (K4). */
   private dispatch(effect: Effect): void {
     const { store, timers } = this.host;
     if (effect.mode === 'Awaited') {

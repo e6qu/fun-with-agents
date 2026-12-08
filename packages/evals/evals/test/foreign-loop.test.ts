@@ -76,13 +76,13 @@ test('I6: a loop of its own drives makeAgent through a user turn: model calls fr
   const said = store.log.flatMap((event) => (event.kind === 'assistant_message' ? event.message.parts : [])).flatMap((part) => (part.kind === 'Text' ? [part.text] : []));
   assert.deepEqual(said, ['The file says: hello from the script'], 'the read went through the workspace and back to the model');
   assert.equal(store.mailbox.length, 0, 'every message was taken');
-  assert.deepEqual(store.outbox.filter((effect) => effect.body.kind !== 'SetTimer'), [], 'every effect but a timer is settled');
+  assert.deepEqual(store.outbox, [], 'every effect is settled');
   // The log is the state: folding it again gives what the loop holds.
   const again = start({ log: [...store.log], outbox: [], mailbox: [] }, model, workspace);
   assert.deepEqual(again.state.seq, loop.state.seq);
 });
 
-test('8.5: a restart after a write was committed and never performed tells the core, which records the outcome as unknown and goes on', () => {
+test('8.6: a restart after a write was committed and never performed tells the core, which records the outcome as unknown and goes on', () => {
   const store = emptyStore();
   const workspace = new MemoryWorkspace(foreignLoopParameters('L1').layer);
   const model = new ScriptedModel([
@@ -113,7 +113,7 @@ test('8.5: a restart after a write was committed and never performed tells the c
   assert.match(said[0] ?? '', /^after the restart: /);
 });
 
-test('8.5: a model call committed and never answered is asked again under its own id after a restart, and the script answers it once', () => {
+test('8.6: a model call committed and never answered is asked again under its own id after a restart, and the script answers it once', () => {
   const store = emptyStore();
   const workspace = new MemoryWorkspace(foreignLoopParameters('L1').layer);
   const model = new ScriptedModel([() => [{ kind: 'Text', text: 'one answer' }]]);

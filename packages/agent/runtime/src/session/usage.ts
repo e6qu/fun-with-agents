@@ -1,14 +1,19 @@
-// Egress usage rebuilt from the logs (E9, K9): requests, bytes and spend are
-// states in the event log, so a session that is reopened continues against the
-// same budgets instead of starting them again from zero. Each is counted as
-// the session counted it when it was used: a request against the role the
-// proxy charged, a model's answer at the price of the model that was called.
+// What the egress proxy knew, rebuilt from the logs when a session is opened
+// again. Usage (E9): requests, bytes and spend are states in the event log, so
+// a reopened session continues against the same budgets instead of starting
+// them again from zero. Each is counted as the session counted it when it was
+// used: a request against the role the proxy charged, a model's answer at the
+// price of the model that was called. Tokens handed out (E4.2): each
+// `credential_token` answer, which the new proxy looks for and redacts until
+// it expires, as the one before did.
 
-import { usageCost } from '@fwa/core';
+import { usageCost, utf8Decode } from '@fwa/core';
 import { decisionService } from '../config/decisions-config.ts';
 import type { AgentEvent, EgressUsage, ModelRef, ModelUsage, RoleDefinition, RoleName } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
 import { addUsage, usageOfRecord, ZERO_USAGE } from '@fwa/egress';
+import type { HandedOutToken } from '@fwa/egress';
+import { CREDENTIAL_TOKEN_TOOL, handedOutOf } from '@fwa/tools';
 import { actorSpec } from './actor-spec.ts';
 import type { Config } from '../config/config.ts';
 import type { Store } from '@fwa/ports';
@@ -18,10 +23,22 @@ export interface RecordedUsage {
   readonly perRole: readonly { readonly role: RoleName; readonly usage: EgressUsage }[];
 }
 
-/** The events that hold something charged against a budget, and `model_call`, which says what a model's answer is priced at. */
-const COUNTED = new Set(['egress_request', 'model_call', 'assistant_message', 'judge_message', 'error', 'decision']);
+/** What the logs say the egress proxy had done: what it used, and the tokens it handed out. */
+export interface RecordedEgress {
+  readonly usage: RecordedUsage;
+  /** Every token the logs say was handed out, expired or not: the mint keeps those that have not. */
+  readonly handedOut: readonly HandedOutToken[];
+}
 
-export function recordedUsage(store: Store, config: Config): RecordedUsage {
+/**
+ * The events read: those that hold something charged against a budget,
+ * `model_call`, which says what a model's answer is priced at, and the tool
+ * calls and results that hand a token out.
+ */
+const READ = new Set(['egress_request', 'model_call', 'assistant_message', 'judge_message', 'error', 'decision', 'tool_call', 'tool_result']);
+
+export function recordedEgress(store: Store, config: Config): RecordedEgress {
+  const handedOut: HandedOutToken[] = [];
   const perRole = new Map<RoleName, EgressUsage>();
   let total: EgressUsage = ZERO_USAGE;
   const charge = (role: RoleName, used: EgressUsage): void => {
@@ -47,8 +64,13 @@ export function recordedUsage(store: Store, config: Config): RecordedUsage {
       if (model === undefined) throw new Error(`log of ${record.id}: event ${seq} answers model call ${effect}, which is not in the log`);
       return model;
     };
+    /** The calls of this agent that asked for a token, by their reference. */
+    const asked = new Set<string>();
     for (const stored of store.readEvents(record.id, 0, Number.MAX_SAFE_INTEGER)) {
-      if (!COUNTED.has(stored.kind)) continue;
+      if (!READ.has(stored.kind)) continue;
+      // Only a call that asked for a token, and its result, are read of the tool events: the others are most of a log.
+      if (stored.kind === 'tool_call' && !stored.body.includes(CREDENTIAL_TOKEN_TOOL)) continue;
+      if (stored.kind === 'tool_result' && asked.size === 0) continue;
       const parsed = parseJson(wire.agentEvent, wire.upgradedEventText(stored.body, stored.version));
       if (!parsed.ok) throw new Error(`log of ${record.id}: event ${stored.seq} does not parse at ${parsed.error.path}`);
       const event = parsed.value;
@@ -60,6 +82,17 @@ export function recordedUsage(store: Store, config: Config): RecordedUsage {
         case 'model_call':
           called.set(event.effect, event.model);
           break;
+        case 'tool_call':
+          if (event.invocation.tool === CREDENTIAL_TOKEN_TOOL) asked.add(JSON.stringify(event.ref));
+          break;
+        case 'tool_result': {
+          const ref = JSON.stringify(event.ref);
+          if (!asked.delete(ref) || event.outcome.kind !== 'Succeeded' || event.outcome.offload.kind !== 'Inline') break;
+          const output = utf8Decode(event.outcome.content.bytes);
+          const token = output.kind === 'Text' ? handedOutOf(output.text) : undefined;
+          if (token !== undefined) handedOut.push(token);
+          break;
+        }
         case 'assistant_message':
           charge(role, spent(usageCost(event.message.usage, calledFor(event.effect, event.seq).pricing)));
           break;
@@ -86,7 +119,7 @@ export function recordedUsage(store: Store, config: Config): RecordedUsage {
       }
     }
   }
-  return { session: total, perRole: [...perRole.entries()].map(([role, usage]) => ({ role, usage })) };
+  return { usage: { session: total, perRole: [...perRole.entries()].map(([role, usage]) => ({ role, usage })) }, handedOut };
 }
 
 /** The tokens an agent's model calls used and what they cost, as its log records them. */

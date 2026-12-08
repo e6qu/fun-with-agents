@@ -32,7 +32,7 @@ function noPost(): { readonly gate: EgressGate; readonly seen: string[] } {
 
 function gated(respond: (sent: TransportRequest) => Reply): { readonly egress: ReturnType<typeof gatedEgress>; readonly sent: TransportRequest[]; readonly seen: string[] } {
   const fake = fakeTransport(respond);
-  const proxy = createEgressProxy({ parameters: parameters(), secrets, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE });
+  const proxy = createEgressProxy({ parameters: parameters(), secrets, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE, handedOut: [] });
   const { gate, seen } = noPost();
   return { egress: gatedEgress(proxy, gate), sent: fake.sent, seen };
 }

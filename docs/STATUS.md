@@ -2,7 +2,8 @@
 
 What works, how it was checked, where the build departs from [DESIGN.md](DESIGN.md), what is not
 verified, and what remains. Numbers such as 30.3 are DESIGN's sections; DESIGN says how each part
-works. Test paths are under `packages/`, often shortened to the package.
+works; [ARCHITECTURE.md](ARCHITECTURE.md) follows the loop and recovery through the code. Test
+paths are under `packages/`, often shortened to the package.
 
 ## What runs
 
@@ -61,7 +62,8 @@ New chunks written for a one-line edit in mid-file:
 - **Scoped bindings and minted credentials (24.3)**: a binding covers some methods and paths of its
   hosts; GitHub App installation tokens and OAuth client-credentials tokens are minted, renewed,
   recorded as `Exchange` requests and, where configured, handed out with `credential_token`
-  (`egress/test/credentials.test.ts`).
+  (`egress/test/credentials.test.ts`). A session opened again still keeps the tokens it handed out
+  from other destinations and redacts them (`evals/test/handed-out.test.ts`).
 - **Claude and OpenAI** through their official SDKs.
 - **`fwa policy --config <file>` (30.7, Y2)**, a pure function (`runtime/src/config/policy-report.ts`);
   `chat` and `serve` print its summary. Every denial names its rule or missing grant
@@ -114,7 +116,9 @@ Parts that cannot yet be used alone:
   `@fwa/workspace-host`, run against every implementation on Node, Deno
   (`evals/test/conformance.test.ts`, `workspace-host/test/node.test.ts`), Chromium, Firefox and
   WebKit (`host-browser/test-browser/conformance.test.ts`; WebKit without the BlockStore suite on
-  OPFS). Which ports have none: [conformance suites](#conformance-suites).
+  OPFS), and in local workerd the Store and actor-runner suites on a Durable Object's SQL storage and
+  the workspace suite on its journaled store (`host-cloudflare/test-workerd/runner.test.ts`,
+  `journal.test.ts`). Which ports have none: [conformance suites](#conformance-suites).
 - **Observability (31, OB1 to OB6)**: OTLP/JSON lines by our own encoder; read by `fwa logs`,
   `traces`, `metrics`, `POST /v3/signals`, the channel's `Signals`, `self_traces`, `self_metrics`.
   The browser, Cloudflare and wasmtime hosts write to the console. Tests:
@@ -173,11 +177,11 @@ review](SECURITY-REVIEW.md), have regression tests. Open:
   ticket (an HMAC of its name keyed with the client token, 21.4); no client in the repository makes
   one yet.
 - Security findings still open: H1's remainder (accepted under D15), L2, the rest of W4 (a Local
-  candidate under `SameUser` can read the session's secrets), W7, W10 and E4.2 (a process started
-  again does not know the tokens an earlier one handed out). The fourth pass (2026-12-08) covered
-  what was built after the third; what it did not try is listed in [its
-  section](SECURITY-REVIEW.md#not-tried-2). Parts built after it have had no security pass: the
-  reports a halted workflow sends (K6, K7) and the demo's sessions in one document (32.6).
+  candidate under `SameUser` can read the session's secrets), W7, W10 and the rest of E4.2 (a relay,
+  or another session in the same named sandbox, does not know the tokens an earlier process handed
+  out). The fifth pass (2026-12-08) covered the reports a halted workflow sends (K6, K7) and the
+  demo's sessions in one document (32.6); what it did not try is listed in [its
+  section](SECURITY-REVIEW.md#not-tried-3).
 
 ## Assumptions (design section 15)
 
@@ -210,7 +214,7 @@ Each milestone's exit criterion is in DESIGN 14.
 | M4 | Met on Node with scripted models, including a workflow killed at each of twelve points. **Not done:** a judge on a real model; MA16's comparison beyond scripted replies |
 | M5 | Node and Deno: server, client protocol, web client, CLI; the exit criterion's graph check is a test. Cloudflare passes its end-to-end tests in local workerd. **Not done:** a Cloudflare deployment |
 | M6 | Met: a wasm tool not written here runs sandboxed on its declared paths (`evals/test/extensions.test.ts`). No real MCP server was called |
-| M7 | Conformance holds on Node, Deno and Chromium (Firefox and WebKit run the browser's suites); wasmtime for the workspace suite only; Cloudflare through its own tests and the BlockStore suite. Security review done |
+| M7 | Conformance holds on Node, Deno and Chromium (Firefox and WebKit run the browser's suites); wasmtime for the workspace suite only; Cloudflare (local workerd) through its own tests, the Store and actor-runner suites, and the workspace suite on its journaled store. Security review done |
 | M8 | Met on Node with a scripted model and a stand-in repository host: a seeded fault is recorded and a reviewed pull request opened; a seeded change to the evaluator ends the proposal. **Not done:** a live model; a real repository host or Actions run (`evaluate.yml` has never run); the repository's suites in `/self` |
 
 ## Departures from the design, and decisions it left open
@@ -313,25 +317,15 @@ already describes is not repeated.
 - **A retried node is a new agent** (`<node>-r1`) with a fresh layer, so the failed attempt stays
   viewable.
 - **Tokens and spend given to a child are set aside** until it reports; turns and wall time are
-  narrowed but not set aside. A halted agent's children are cancelled and their budget counted as
-  used.
+  narrowed but not set aside. What a halted agent set aside for its children counts as used.
 - **A program cannot spawn, steer or merge agents.** Merge conflicts are paths both sides changed
   differently; identical changes merge.
 - **Mail and directory records are delivered exactly once** by committing the recipient's mailbox
   entry and the sender's outbox mark together, which needs one store per session.
-- **The shell reports for an actor it halted** (K6, K7): an agent's parent gets a failed task
-  result, a workflow's spawner a failed result (a plan's planner, a failed report per unfinished
-  task, and per task it adds later), running children and nodes are cancelled, and the directory
-  records `CoreFault` or `RecoveryFailed`. After K7 the reports rest on the log as far as it could
-  be read. They are sent after the halt commits, with no outbox entry: a process killed between
-  the two loses them, and the next start finds the actor halted and does not report again. The
-  directory's halt writes nothing: nothing waits on it, but links after it are not recorded.
-- **Timers are not durable** (K9): deadlines are timers in memory, and a restart reports each open
-  awaited effect in `Resumed` rather than re-arming it. `SetTimer` is in the protocol, but the core
-  never asks for one.
-- **No steer aborts a model call in flight**: `Next` and `Interrupt` reach the model in its next
-  request (`Interrupt` also skips the turn's tool calls not yet run); only stop, cancel and a
-  deadline abort the call.
+- **A halted workflow's report** (K6, K7): its spawner gets one failed result, or, for a plan, the
+  planner gets a failed report per unfinished task and per task it adds later. After K7 the reports
+  rest on the log as far as it could be read. The directory's halt writes nothing: nothing waits on
+  it, but links after it are not recorded.
 
 ### Tools
 
@@ -353,8 +347,7 @@ already describes is not repeated.
 - **The project memory is one database per session directory** (`facts.sqlite`), not per project,
   and a store with a log rather than an actor with a mailbox.
 - **Layout versions**: session store 2, workspace 4; a layout 3 workspace is chunked again on open,
-  any other version refused. Event schema 7, not frozen before a first release. The outbox records
-  no version, so every upgrade step runs on a waiting effect.
+  any other version refused. Event schema 11, not frozen before a first release.
 
 ### `/self` and `/tools`
 
@@ -645,10 +638,12 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
 | Timers, Telemetry | Node's | the browser's |
 | Workspace realm | a confined Node or Deno process | the realm's Worker behind the frame |
 
+- The actor runner's suite (8.4) runs over each host's Store: Node, Deno, OPFS, and a Durable
+  Object's SQL storage in local workerd, where the Store suite runs too.
 - One implementation on every host, run on each: Hooks, Decisions, ModelProvider (both adapters
   replaying recorded streams). On Deno the implementations are the Node host's.
 - **No suite of their own**: the Egress port (tested on Node; relay and `local-key` by the browser
-  tests), Transport, the PackageInstaller (in the Workspace suite), and the Workspace `git` request
+  tests), the PackageInstaller (in the Workspace suite), and the Workspace `git` request
   (needs a remote).
 
 ### Cloudflare host
@@ -802,7 +797,8 @@ the limits and the upload size are later work.
   event table was overwritten. The likely cause: Firefox can run a debugger's evaluation (how
   Playwright reaches a Worker) in the middle of a synchronous file-handle call. The test hook now
   reads in a task of its own, and the host refuses a call into SQLite that starts while another is
-  under way. Firefox then passed in all three CI runs, which makes the cause likely, not certain. If a database still reports itself malformed, the host logs the pool's files
+  under way. Firefox then passed in all three CI runs. If a database still reports itself
+  malformed, the host logs the pool's files
   and SQLite's integrity check of each database, once.
 - The vendors' real services: that Anthropic accepts a direct call from a page with the transport's
   header, and that OpenAI accepts one at all.
@@ -847,44 +843,19 @@ the limits and the upload size are later work.
    evaluation), W7 (a ruleset requiring the protected-path workflow), W10 (the target and selection
    in the run's title and verdict), and a limit on the HTTP routes' connections (C1.2).
 
-## Planned: the actor contract
+## The actor contract
 
 [The research](../reports/Actor%20model%20for%20agents.md) (notes in `research_notes/Actor model
 for agents/`) asked whether agents should be built on an actor model, given that actors and
 async/await mix badly. They already are actors that never await: `step` is synchronous, a model or
 tool call leaves as an effect, and its answer is a later message in the same durable mailbox as
-steering, mail and cancellation, as Akka's `pipeToSelf` and Akka Persistence do. A runtime whose
-handlers await either locks the mailbox for the whole call (Orleans' default, Dapr, Restate) or
-interleaves messages at each `await` (Durable Objects across `fetch`, Ray, AutoGen); this one does
-neither. Its departures from a full actor model are placement (a session's actors share one
-process and one store, which is what makes mail exactly once), supervision, timers, and
-guarantees stated nowhere in one place. Adopting a framework (D7) or rewriting the loop with
-`await` is declined. Planned, in order:
+steering, mail and cancellation. A framework (D7) and a loop rewritten with `await` were declined;
+the contract was written down and tested instead.
 
-1. **A spike, three to five days:** lift the host-independent cases of `host-node/test/runner.test.ts`
-   into a conformance suite beside the store suite, with a test actor, a scripted host that can
-   delay, fail or never answer, and a crash injector that discards the runner before commit,
-   after commit and mid-pump. Check over seeded runs: mail exactly once; per-sender order within a
-   priority; `Resumed` lists exactly the committed unanswered effects; detached effects are
-   redelivered before new messages; `Later` is never taken while `accepts` refuses it; every actor
-   kind that halts reports to its spawner. Optionally, run the same with two stores and a
-   deduplicating inbox, to price one Durable Object per agent.
-2. **The contract in DESIGN**, after 8.3: one step to completion, committed before any effect;
-   per-sender order only (one store gives more, and code should not rely on it); `accepts` as the
-   only selective receive; the delivery classes; steering; every halt reports to the spawner; the
-   shell reads an actor's state only for its own effects and for a halted actor.
-3. **Close the gaps it states:** durable timers (re-arm `SetTimer` from the outbox's deadline, or
-   remove it until a feature needs it); `CallModel` to carry the loaded tools the core decided on,
-   so the request is built from the state at commit rather than at perform; halt reports that
-   survive a kill; a ceiling on mailbox depth, if `fwa.mailbox.depth` shows one is needed.
-4. **One Durable Object per agent only on evidence:** if a session with many children exceeds the
-   agent object's 64 MB heap target (3.8, not yet measured). Mail would then cross storage (at
-   least once, deduplicated, per-sender order), the shell's reads of other actors' state would
-   become messages, and the workspace, one database per session, would be reached over RPC; the
-   workspace is the hard part and is to be priced first.
-
-Done from it already: a halted workflow, which reported to no one and left its spawner waiting,
-now reports as a halted agent does; K6, 23.2 and 9.1 now match the build.
+The contract is DESIGN 8.4; its suite is under [conformance suites](#conformance-suites). Seven
+deliberate breaks of the runner (redelivery after the pump, an entry missing from `Resumed`, a
+halted actor that redelivers nothing, `accepts` ignored, a K6 halt's effects unrecorded, settling
+before delivery, dequeuing after the commit) each fail it.
 
 ## Not started
 
@@ -892,3 +863,11 @@ now reports as a halted agent does; K6, 23.2 and 9.1 now match the build.
 - Programs on the wasmtime host.
 - An evaluation on a real model at the configured run count.
 - A measurement of prompt caching on a real model (M3).
+- A ceiling on mailbox depth: nothing measured shows a need; `fwa.mailbox.depth` would show one.
+- The actor runner's suite over two stores with a deduplicating inbox, to price one Durable Object
+  per agent.
+- One Durable Object per agent, which waits for evidence that a session with many children exceeds
+  the agent object's 64 MB heap target ([3.8](#budgets), not measured). Mail would then cross storage
+  (at least once, deduplicated, per-sender order), the shell's reads of other actors' state would
+  become messages, and the workspace, one database per session, would be reached over RPC; the
+  workspace is the hard part and is to be priced first.

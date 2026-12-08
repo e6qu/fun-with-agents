@@ -41,7 +41,7 @@ test('E2: an exact rule matches by role, host, method and the one path', () => {
 
 test('E2: through the proxy, a request beneath an exact rule is denied and nothing is sent', async () => {
   const fake = fakeTransport(() => ({ status: 201, body: '{}' }));
-  const proxy = createEgressProxy({ parameters: parameters({ rules: [exact('open-pull-request', ['POST'], PULLS)] }), secrets, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE });
+  const proxy = createEgressProxy({ parameters: parameters({ rules: [exact('open-pull-request', ['POST'], PULLS)] }), secrets, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE, handedOut: [] });
 
   for (const [method, path] of [
     ['PUT', `${PULLS}/7/merge`],
@@ -73,7 +73,7 @@ test('an exact path that is not in normal form is a parameter problem, as a pref
 
 test('X6: the redactor replaces each bound secret value with its marker, and says how many it found', async () => {
   const fake = fakeTransport(() => ({ status: 200 }));
-  const proxy = createEgressProxy({ parameters: parameters(), secrets, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE });
+  const proxy = createEgressProxy({ parameters: parameters(), secrets, transport: fake.transport, mint: noMint, initialUsage: NO_USAGE, handedOut: [] });
   const redact = await proxy.redactor();
   const redacted = redact(`the header was "Bearer ${GITHUB_TOKEN}" and the key ${MODEL_KEY}; ${GITHUB_TOKEN} again`);
   assert.equal(redacted.text, 'the header was "Bearer [REDACTED:github-token]" and the key [REDACTED:model-key]; [REDACTED:github-token] again');

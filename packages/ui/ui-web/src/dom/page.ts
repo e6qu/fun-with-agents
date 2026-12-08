@@ -172,6 +172,7 @@ export class Page {
         if (!(active instanceof HTMLElement) || active === document.body || !active.checkVisibility()) this.centre.focus();
       },
       say: (text, problem) => this.status.say(text, problem),
+      lifetime: this.lifetime.signal,
     };
     need('#session-name', HTMLElement).textContent = info.directory;
 
@@ -273,7 +274,7 @@ export class Page {
         else this.toggleLeft(id === 'files' || id === 'sessions' ? id : 'agents', false);
       },
     });
-    this.sessions = options.home === undefined ? undefined : new SessionsView(options.home, { say: (text, problem) => this.announcer.say(text, problem ? 'assertive' : 'polite') });
+    this.sessions = options.home === undefined ? undefined : new SessionsView(options.home, { say: (text, problem) => this.announcer.say(text, problem ? 'assertive' : 'polite'), lifetime: this.lifetime.signal });
     if (this.sessions !== undefined) need('#left', HTMLElement).append(this.sessions.element);
     this.strip = strip.buttons;
     for (const [id, button] of strip.buttons) button.button.id = id === 'terminal' ? 'toggle-panel' : `strip-${id}`;

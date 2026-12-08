@@ -113,7 +113,8 @@ export async function startEgressServe(options: EgressServeStart): Promise<Runni
   let stopped: Option<string> = none;
   const { hooks, definitions } = await egressHooks(config);
   const transport = fetchTransport(options.fetch);
-  const proxy = createEgressProxy({ parameters: config.egress, secrets, transport, mint: createCredentialMint({ transport, now: options.now }), initialUsage: opened.usage });
+  // An edge hands no token out: only an agent asks for one (24.3).
+  const proxy = createEgressProxy({ parameters: config.egress, secrets, transport, mint: createCredentialMint({ transport, now: options.now }), initialUsage: opened.usage, handedOut: [] });
   // Unique in the ledger across restarts: the start time, then the order of the call.
   const started = options.now();
   let made = 0;

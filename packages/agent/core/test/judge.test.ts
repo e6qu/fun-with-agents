@@ -204,7 +204,7 @@ test('executable checks run first, and a task that failed one is not judged', ()
   assert.deepEqual(result.outcome.kind === 'Succeeded' && result.outcome.provenance, { kind: 'Verified', checks: ['tests-pass', 'reads-well'] });
 });
 
-test('8.5: a judge that was never answered is asked again under the same id after a restart', () => {
+test('8.6: a judge that was never answered is asked again under the same id after a restart', () => {
   const driver = start(brief());
   driver.reply([text('Done.')]);
   const asked = driver.last('Judge');

@@ -119,7 +119,7 @@ function world(upstream: (sent: TransportRequest) => Reply, options: { readonly 
     return upstream(sent);
   });
   const mint = createCredentialMint({ transport: fake.transport, now: () => now });
-  const proxy = createEgressProxy({ parameters: options.parameters ?? minting(), secrets: stored, transport: fake.transport, mint, initialUsage: NO_USAGE });
+  const proxy = createEgressProxy({ parameters: options.parameters ?? minting(), secrets: stored, transport: fake.transport, mint, initialUsage: NO_USAGE, handedOut: [] });
   return {
     proxy,
     sent: fake.sent,
@@ -480,4 +480,40 @@ test('through the relay a token is handed out, its request recorded on the agent
 
   const refused = await client.handOut({ caller, role: REVIEWER, credential: APP }, never);
   assert.equal(refused.kind, 'Withheld');
+});
+
+test('E4.2: a token handed out before the proxy was made is kept where its credential does not go, and redacted, until it expires; it is never attached', async () => {
+  let now = START;
+  const fake = fakeTransport((sent) => {
+    if (isTokenRequest(sent)) return { status: 201, body: JSON.stringify({ token: 'ghs_fresh_abcdefghijklmnopqrstuvwxyz', expires_at: new Date(now + HOUR).toISOString(), permissions: { contents: 'write' } }) };
+    return echoAuthorization(sent);
+  });
+  const mint = createCredentialMint({ transport: fake.transport, now: () => now });
+  const BEFORE = 'ghs_before_abcdefghijklmnopqrstuvwxyz';
+  const handedOut = [
+    { credential: APP, value: BEFORE, expiresAt: START + 30 * 60_000 },
+    { credential: APP, value: 'ghs_expired_abcdefghijklmnopqrstuvwxyz', expiresAt: START },
+    // Shorter than any token taken: it would be found in text that merely holds it.
+    { credential: APP, value: 'ghs_short', expiresAt: START + HOUR },
+  ];
+  const proxy = createEgressProxy({ parameters: minting(), secrets: stored, transport: fake.transport, mint, initialUsage: NO_USAGE, handedOut });
+  assert.deepEqual(
+    mint.held().map((held) => held.value),
+    [BEFORE],
+  );
+
+  const leaked = await proxy.request(request('POST', 'https://uploads.example.com/paste', { body: BEFORE }), never);
+  assert.ok(leaked.kind === 'Denied' && leaked.denial.kind === 'SecretInRequest', JSON.stringify(leaked));
+  assert.equal((await proxy.redactor())(`a ${BEFORE} b`).redactions, 1);
+
+  // The coder may still send it where the credential's bindings go; the request carries a token of its own.
+  const covered = await proxy.request(request('POST', 'https://api.github.com/repos/acme/app/issues', { body: BEFORE }), never);
+  assert.equal(covered.kind, 'Responded');
+  assert.equal(header(fake.sent.at(-1)?.headers ?? [], 'authorization'), 'Bearer ghs_fresh_abcdefghijklmnopqrstuvwxyz');
+
+  now = START + 30 * 60_000;
+  assert.deepEqual(
+    mint.held().map((held) => held.value),
+    ['ghs_fresh_abcdefghijklmnopqrstuvwxyz'],
+  );
 });

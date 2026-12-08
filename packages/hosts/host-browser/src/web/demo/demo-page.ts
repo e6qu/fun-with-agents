@@ -119,6 +119,19 @@ function sessionAddress(name: string): string {
   return `?session=${encodeURIComponent(name)}`;
 }
 
+/**
+ * Names `session` in the address, when the address names none (the demo's
+ * own address opens the session opened last), so that Back to this entry
+ * shows it, whichever was opened last since. Called when the session is
+ * chosen, never after a wait: an address that names a session, or the list,
+ * is left as it is, being this entry's own or, after a Back, another's.
+ */
+function nameAddress(session: string): void {
+  const address = new URLSearchParams(location.search);
+  if (address.has('session') || address.has('sessions')) return;
+  history.replaceState(history.state, '', `${sessionAddress(session)}${location.hash}`);
+}
+
 /** The start of a message as a session's title: one line, cut at the length the list shows. */
 function titleOf(text: string): string {
   const flat = text.replace(/\s+/g, ' ').trim();
@@ -180,9 +193,13 @@ function askHome(request: client.HomeRequest): client.HomeAnswer {
   return { kind: 'Done', home: listedHome() };
 }
 
+/** The list `?sessions` shows, while it is shown: it ends at the next switch, and a dialog it opened closes then. */
+let listShown: AbortController | undefined;
+
 /** `?sessions`: the list, alone in the gate, with "Clear data" below it. */
 function showSessions(): void {
-  const view = new SessionsView(demoHome, { say: (text, problem) => toaster.show({ text, tone: problem ? 'danger' : 'info' }) });
+  listShown = new AbortController();
+  const view = new SessionsView(demoHome, { say: (text, problem) => toaster.show({ text, tone: problem ? 'danger' : 'info' }), lifetime: listShown.signal });
   view.show(listedHome());
   showGate(view.element, element('div', { className: 'demo-foot' }, element('a', { href: './', textContent: 'Back to the demo' }), clearButton));
   document.title = 'Sessions · fun-with-agents demo';
@@ -286,6 +303,20 @@ let lastChoice: Choice | undefined;
 type Mode = 'Scripted' | 'Key';
 /** The start under way, which a clear waits for. */
 let starting: Promise<unknown> = Promise.resolve();
+/** The switch under way: the last of the chain of switches, each run once the one before has ended. */
+let switches: Promise<void> = Promise.resolve();
+
+/**
+ * Runs a switch of what the page shows once every earlier one has finished:
+ * a switch closes what is shown and opens another, and two that overlapped
+ * could leave two agents on one session's log, or one session's views over
+ * another's (Back pressed twice).
+ */
+function switching(work: () => Promise<void>): Promise<void> {
+  const run = switches.then(work);
+  switches = run.catch(() => undefined);
+  return run;
+}
 
 /**
  * Shows the choice of how the agent gets its model, with `preferred` chosen.
@@ -454,21 +485,26 @@ function selectedVendor(select: HTMLSelectElement): DemoVendor {
 }
 
 /** The agent's script, with the vendor and the workspace ID, which are not secrets, in its address. */
-function keyAgentScript(vendor: DemoVendor, workspace: string): string {
+function keyAgentScript(at: SessionPlace, vendor: DemoVendor, workspace: string): string {
   const query = new URLSearchParams({ vendor });
   if (workspace !== '') query.set(WORKSPACE_ID_PARAMETER, workspace);
-  return withLog(DEMO_SCRIPTS.keyAgent, query);
+  return withLog(at, DEMO_SCRIPTS.keyAgent, query);
 }
 
 /** An agent's script with its session's log directory in its address; the first session's is the one an agent has without. */
-function withLog(script: string, query: URLSearchParams): string {
-  if (here().name !== FIRST_SESSION) query.set(LOG_PARAMETER, here().logDirectory);
+function withLog(at: SessionPlace, script: string, query: URLSearchParams): string {
+  if (at.name !== FIRST_SESSION) query.set(LOG_PARAMETER, at.logDirectory);
   const search = query.toString();
   return search === '' ? script : `${script}?${search}`;
 }
 
 async function start(chosen: Choice, resume: Option<Resumed>): Promise<void> {
   if (settings === undefined) throw new Error('the demo started before its settings were read');
+  // The session this start is for, and where it is kept, as they are now: everything below is for it.
+  const session = current;
+  const at = here();
+  // Before anything is awaited: later, the address may be another entry's.
+  nameAddress(session);
   const opening = el(
     'div',
     { id: 'demo-opening', class: 'demo-opening' },
@@ -483,17 +519,14 @@ async function start(chosen: Choice, resume: Option<Resumed>): Promise<void> {
     record = resume.value.record;
   } else {
     // A new session starts from nothing: whatever an earlier one left is removed before its record is written.
-    await forgetSession(here());
-    record = recordSession(here(), agentOf(chosen));
+    await forgetSession(at);
+    record = recordSession(at, agentOf(chosen));
   }
-  // The session this start is for: what it records later is recorded for it, whichever is shown by then.
-  const session = current;
-  // The address names it, so that Back to this entry shows it, whichever was opened last since.
-  if (new URLSearchParams(location.search).get('session') !== session) history.replaceState(history.state, '', `${sessionAddress(session)}${location.hash}`);
   changeListed(session, (entry) => entry);
   setLastOpened(session);
-  lastChoice = chosen;
-  const kept = workspaceKeeper(here(), record, settings.storedWorkspaceBytes, resume.kind === 'Some' ? some(resume.value.database) : none, sayStoreProblem);
+  // A key is not kept by the page: a later start asks for it again unless the browser remembers it.
+  lastChoice = chosen.kind === 'OwnKey' ? { ...chosen, key: '' } : chosen;
+  const kept = workspaceKeeper(at, record, settings.storedWorkspaceBytes, resume.kind === 'Some' ? some(resume.value.database) : none, sayStoreProblem);
   // A workspace kept is the session at work: the list says when it last was.
   const keeper: DemoKeeper = {
     ...kept,
@@ -506,7 +539,7 @@ async function start(chosen: Choice, resume: Option<Resumed>): Promise<void> {
   const sent = (text: string): void => changeListed(session, (entry) => ({ ...entry, title: entry.title === '' ? titleOf(text) : entry.title, lastAt: some(Date.now()) }));
   if (chosen.kind === 'Scripted') {
     const host = startHostPage({
-      agentScript: withLog(DEMO_SCRIPTS.scriptedAgent, new URLSearchParams()),
+      agentScript: withLog(at, DEMO_SCRIPTS.scriptedAgent, new URLSearchParams()),
       keepWorkspace: some(keeper),
       home: demoHome,
       sent,
@@ -523,7 +556,7 @@ async function start(chosen: Choice, resume: Option<Resumed>): Promise<void> {
   if (chosen.vendor === 'claude' && chosen.remember) rememberWorkspaceId(chosen.workspace);
   let key = chosen.key;
   const host = startHostPage({
-    agentScript: keyAgentScript(chosen.vendor, chosen.workspace),
+    agentScript: keyAgentScript(at, chosen.vendor, chosen.workspace),
     keepWorkspace: some(keeper),
     secretsAsked: (names, give) => {
       if (key === '' || names.length !== 1 || names[0] !== name) {
@@ -550,8 +583,10 @@ function begin(chosen: Choice, resume: Option<Resumed>): void {
   starting = started;
 }
 
-/** Ends the session shown, if one is, once its start has settled: its agent is closed and its views removed. */
+/** Ends what is shown: the list, at once, and the session, if one is, once its start has settled: its agent is closed and its views removed. */
 async function closeShown(): Promise<void> {
+  listShown?.abort();
+  listShown = undefined;
   await starting;
   const ended = running;
   running = undefined;
@@ -589,13 +624,15 @@ async function clearStored(): Promise<void> {
  * session opened as a visit opens one. An empty one is started in `mode`, or
  * else as the one before it was, when nothing need be asked.
  */
-async function showSession(name: string, mode: Option<Mode>): Promise<void> {
-  await closeShown();
-  history.pushState(null, '', sessionAddress(name));
-  listing = false;
-  current = name;
-  place = undefined;
-  await openCurrent(mode);
+function showSession(name: string, mode: Option<Mode>): Promise<void> {
+  return switching(async () => {
+    await closeShown();
+    history.pushState(null, '', sessionAddress(name));
+    listing = false;
+    current = name;
+    place = undefined;
+    await openCurrent(mode);
+  });
 }
 
 /** Makes a session, named for the visitor and titled later by its first message, and shows it started in `mode`. */
@@ -669,17 +706,19 @@ async function openCurrent(mode: Option<Mode>): Promise<void> {
 }
 
 // Back and Forward between sessions: the address says which, and it is shown. A change of the fragment alone is the session's views' to follow.
+// Each goes after the switches before it, and shows what the address says when its turn comes: of two Backs
+// pressed quickly, the second's address is shown and the first's is passed over.
 window.addEventListener('popstate', () => {
-  const wanted = addressed();
-  if (wanted.listing === listing && (listing || wanted.session === current)) return;
-  closeShown()
-    .then(() => {
-      listing = wanted.listing;
-      current = wanted.session;
-      place = undefined;
-      return openCurrent(none);
-    })
-    .catch(couldNotShow);
+  switching(async () => {
+    const wanted = addressed();
+    if (!wanted.listing) nameAddress(wanted.session);
+    if (wanted.listing === listing && (listing || wanted.session === current)) return;
+    await closeShown();
+    listing = wanted.listing;
+    current = wanted.session;
+    place = undefined;
+    await openCurrent(none);
+  }).catch(couldNotShow);
 });
 
 clearButton.addEventListener('click', () => {
@@ -691,10 +730,12 @@ clearButton.addEventListener('click', () => {
       { label: 'Clear', value: 'clear', variant: 'danger' },
     ],
     initial: 'cancel',
+    // The demo's own, not a session's: it outlives a switch, and what it clears is every session.
+    until: new AbortController().signal,
   }).then((answer) => {
     if (answer !== 'clear') return;
     clearButton.disabled = true;
-    clearStored()
+    switching(clearStored)
       .catch((cause: unknown) => showChooser(`Couldn't clear: ${message(cause)}`, '', none))
       .finally(() => {
         clearButton.disabled = false;
@@ -715,6 +756,7 @@ async function open(): Promise<void> {
 gateForm.classList.add('demo-card');
 document.body.append(toaster.element);
 preparePage();
-open().catch((cause: unknown) => {
+// The first opening is a switch too: a Back pressed while it reads the settings waits for it.
+switching(open).catch((cause: unknown) => {
   showGate(paragraph(`Couldn't start: ${message(cause)}`, 'alert'));
 });

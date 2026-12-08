@@ -63,7 +63,6 @@ every answer against it.
 | `SendMail` | `EffectFailed` only | `EffectFailed`: there is no other agent. |
 | `SpawnAgent` | `EffectFailed` only | `EffectFailed`. Its parameters allow no spawns. |
 | `RecordLink` | `EffectFailed` only | Delivered: there is no directory to record in. |
-| `SetTimer` | `TimerFired`, `EffectFailed` | Left waiting. Nothing here runs long enough for a turn's time limit. |
 
 A file tool call from the model reaches the shell as a `WorkspaceOp` with an `Fs`
 request; the tool's result is the `content` of the `WorkspaceResult`, which is what
@@ -82,7 +81,7 @@ running program asking for a tool call. This loop runs no programs.
 - An awaited effect is answered once. Answering it removes it from the outbox and
   posts the answer as one change, so a crash leaves either both or neither.
 - On every start, including the first, the shell folds the log and posts `Resumed`
-  (DESIGN 8.5). It lists the awaited effects that were committed and never
+  (DESIGN 8.6). It lists the awaited effects that were committed and never
   answered, and takes them out of the outbox: the shell does not perform them again
   on its own. The core decides: a model call is asked again under its original id,
   and a tool call with no result is recorded as `tool_outcome_unknown`, with the
@@ -100,6 +99,6 @@ running program asking for a tool call. This loop runs no programs.
 
 It runs synchronously and enforces no deadlines: a real shell aborts the work behind
 an awaited effect whose deadline passes and answers `EffectFailed` with
-`DeadlineExceeded` (DESIGN 8.5). It keeps its log, outbox and mailbox in memory, in
+`DeadlineExceeded` (DESIGN 8.6). It keeps its log, outbox and mailbox in memory, in
 a value the caller holds; a restart is a new loop over the same value. It has no
 egress proxy, hooks, programs, timers that fire, or other agents.
