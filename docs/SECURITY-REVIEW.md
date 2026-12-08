@@ -668,8 +668,8 @@ sandbox passes each to its other sessions and keeps it in `sandbox.sqlite` until
 has (`egress/src/proxy/proxy.ts` `remember`). Tests: `egress/test/credentials.test.ts` (a forged
 seal, one made with another key, one moved to another token or expiry are refused, and a stored
 secret's value is still refused; a relay started again redacts a token handed out through the one
-before), `host-node/test-node/sandbox-process.test.ts` and `evals/test/handed-out.test.ts` (a token
-handed out in one session of a named sandbox is kept from a host by another session; it went out
+before), `host-node/test-node/sandbox-process.test.ts` and `evals/test-node/handed-out-sandbox.test.ts`
+(a token handed out in one session of a named sandbox is kept from a host by another session; it went out
 before the fix). A token in a log written before seals, or one whose credential is no longer
 configured, is not held: its seal cannot be checked.
 
