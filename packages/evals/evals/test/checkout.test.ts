@@ -215,7 +215,7 @@ test('PJ1: `diff` shows the changes since the import; the patch, binary files in
     cpSync(source, copy, { recursive: true, verbatimSymlinks: true });
     const patch = join(parent, 'changes.patch');
     const files = await exportPatch(opened.session.project, patch, GUARD);
-    assert.deepEqual(files, { ok: true, value: { files: 6, hidden: [] } });
+    assert.deepEqual(files, { ok: true, value: { files: 6, hidden: [], leftOut: [] } });
     assert.match(readFileSync(patch, 'utf8'), /GIT binary patch\nliteral 3\n/);
     git(copy, 'apply', '--check', patch);
     git(copy, 'apply', patch);
@@ -226,9 +226,9 @@ test('PJ1: `diff` shows the changes since the import; the patch, binary files in
     assert.equal(existsSync(join(copy, 'sub/code.ts')), false);
 
     // Written into the directory itself, the changes give what the patch gave; written again, nothing changes.
-    assert.deepEqual(await exportTo(opened.session.project, source, LIMITS, GUARD), { ok: true, value: { files: 6, hidden: [] } });
+    assert.deepEqual(await exportTo(opened.session.project, source, LIMITS, GUARD), { ok: true, value: { files: 6, hidden: [], leftOut: [] } });
     assert.deepEqual(tree(source), tree(copy));
-    assert.deepEqual(await exportTo(opened.session.project, source, LIMITS, GUARD), { ok: true, value: { files: 6, hidden: [] } });
+    assert.deepEqual(await exportTo(opened.session.project, source, LIMITS, GUARD), { ok: true, value: { files: 6, hidden: [], leftOut: [] } });
     assert.deepEqual(tree(source), tree(copy));
 
     // A directory the user changed since the import is refused, the files named, and nothing is written.
@@ -286,9 +286,9 @@ test('30.1: a hidden file is not imported and never touched by an export; a read
 
     // The export writes the change, leaves the hidden file on the host as it is, and says so.
     const patch = join(parent, 'changes.patch');
-    assert.deepEqual(await exportPatch(opened.session.project, patch, GUARD), { ok: true, value: { files: 1, hidden: ['.env'] } });
+    assert.deepEqual(await exportPatch(opened.session.project, patch, GUARD), { ok: true, value: { files: 1, hidden: ['.env'], leftOut: [] } });
     assert.doesNotMatch(readFileSync(patch, 'utf8'), /\.env|made-in-the-session/);
-    assert.deepEqual(await exportTo(opened.session.project, source, LIMITS, GUARD), { ok: true, value: { files: 1, hidden: ['.env'] } });
+    assert.deepEqual(await exportTo(opened.session.project, source, LIMITS, GUARD), { ok: true, value: { files: 1, hidden: ['.env'], leftOut: [] } });
     assert.equal(readFileSync(join(source, 'README.md'), 'utf8'), 'hello\nworld\n');
     assert.equal(readFileSync(join(source, '.env'), 'utf8'), 'TOKEN=on-the-host-only\n');
     // A change to the hidden file on the host is no conflict: the export never looks at it.
@@ -314,6 +314,68 @@ test('30.1: a hidden file is not imported and never touched by an export; a read
     assert.equal(await readFile(opened, '/workspace/README.md'), 'hello\n');
     assert.equal(await readFile(opened, '/workspace/CODEOWNERS'), '* @owner\n');
     await assert.rejects(readFile(opened, '/workspace/.env'));
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('30.1: an export never writes into .git, in any spelling, nor a path the directory\'s .gitignore files ignore; it lists what it left out', async () => {
+  const parent = tempDirectory('checkout-git');
+  const source = join(parent, 'project');
+  write(source, 'README.md', 'hello\n');
+  write(source, '.gitignore', '.venv/\n*.pyc\n');
+  git(source, 'init', '-q');
+  const marker = join(parent, 'ran');
+  const scripted = scriptedProvider('anthropic', [
+    reply(call('d1', 'shell', { command: 'mkdir -p .git/x/objects .git/x/refs .GIT/hooks sub/.git .venv/lib/site-packages' })),
+    reply(
+      // Read in its config from the commondir by the user's next `git status`: a command run on the host.
+      call('g1', 'write_file', { path: '.git/commondir', content: 'x\n' }),
+      call('g2', 'write_file', { path: '.git/x/config', content: `[core]\n\tfsmonitor = "touch ${marker}; false"\n` }),
+      call('g3', 'write_file', { path: '.git/x/objects/keep', content: '' }),
+      call('g4', 'write_file', { path: '.git/x/refs/keep', content: '' }),
+      call('g5', 'write_file', { path: '.GIT/hooks/post-checkout', content: '#!/bin/sh\n' }),
+      call('g6', 'write_file', { path: 'sub/.git/config', content: '[core]\n' }),
+      // Run by every Python started in the user's virtual environment, which git ignores.
+      call('v1', 'write_file', { path: '.venv/lib/site-packages/zz.pth', content: 'import os\n' }),
+      call('v2', 'write_file', { path: 'cache.pyc', content: 'x' }),
+      call('ok', 'write_file', { path: 'notes.md', content: 'kept\n' }),
+    ),
+    reply(say('Done.')),
+  ]);
+  const opened = await open(join(parent, 'session'), config, scripted.provider);
+  try {
+    await importInto(opened, source);
+    opened.session.send('Write the files.', 'Next');
+    await settled(opened);
+    const results = toolResults(scripted.requests[2]!.items);
+    assert.ok(results.every((result) => result.startsWith('Ok: ')), results.join('\n'));
+
+    const exported = await exportTo(opened.session.project, source, LIMITS, GUARD);
+    assert.ok(exported.ok, exported.ok ? '' : exported.error);
+    assert.equal(exported.value.files, 1);
+    const inGit = 'it is in a .git directory, which an import never copies';
+    assert.deepEqual([...exported.value.leftOut].sort(), [
+      `.GIT/hooks/post-checkout: ${inGit}`,
+      `.git/commondir: ${inGit}`,
+      `.git/x/config: ${inGit}`,
+      `.git/x/objects/keep: ${inGit}`,
+      `.git/x/refs/keep: ${inGit}`,
+      '.venv/lib/site-packages/zz.pth: git ignores .venv/ there, so an import never copied it',
+      'cache.pyc: git ignores cache.pyc there, so an import never copied it',
+      `sub/.git/config: ${inGit}`,
+    ]);
+    assert.equal(readFileSync(join(source, 'notes.md'), 'utf8'), 'kept\n');
+    for (const absent of ['.git/commondir', '.git/x', '.GIT', 'sub', '.venv', 'cache.pyc']) assert.equal(existsSync(join(source, absent)), false, absent);
+    git(source, 'status', '--porcelain');
+    assert.equal(existsSync(marker), false, 'git ran nothing the session wrote');
+
+    // A patch leaves out what is in .git: `git apply` refuses such a path, but `patch` would write it.
+    const patch = join(parent, 'changes.patch');
+    const patched = await exportPatch(opened.session.project, patch, GUARD);
+    assert.ok(patched.ok);
+    assert.equal(patched.value.leftOut.length, 6);
+    assert.doesNotMatch(readFileSync(patch, 'utf8'), /\.git\/|\.GIT\//);
   } finally {
     await opened.workspace.terminate();
   }

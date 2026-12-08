@@ -111,7 +111,7 @@ export function scanDirectory(directory: string, limits: ImportLimits, hidden: r
       const path = base === '' ? name : `${base}/${name}`;
       const stats = lstatSync(full);
       if (stats.isDirectory()) {
-        if (name === '.git' || isIgnored(here, path, true)) continue;
+        if (isGitName(name) || isIgnored(here, path, true)) continue;
         if (isHidden(path)) {
           leftHidden.push(`${path}/`);
           continue;
@@ -147,6 +147,43 @@ export function scanDirectory(directory: string, limits: ImportLimits, hidden: r
   const walked = walk(root, []);
   if (!walked.ok) return walked;
   return ok({ root, entries, digest: manifestDigest(entries), bytes, skipped, hidden: leftHidden });
+}
+
+/** Code points a file system may drop from a name (HFS+ ignores these, as git's own `.git` check knows). */
+const IGNORABLE = /[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
+
+/**
+ * Whether some file system takes `name` for `.git`: in any letter case and composition, with code
+ * points HFS+ ignores, with the trailing dots and spaces Windows drops, or as its short name.
+ */
+export function isGitName(name: string): boolean {
+  const plain = name.normalize('NFC').replace(IGNORABLE, '').toUpperCase().toLowerCase().replace(/[. ]+$/, '');
+  return plain === '.git' || plain === 'git~1';
+}
+
+/**
+ * Why an import of `root` would not have copied `path`, or nothing when it would: a name on the way is
+ * `.git`, or the `.gitignore` files under `root`, as they are now, ignore it or a directory on its way.
+ * Nothing is followed through a link: a `.gitignore` that is not a regular file is not read, as the scan
+ * reads none.
+ */
+export function importLeavesOut(root: string, path: string): Option<string> {
+  const parts = path.split('/');
+  if (parts.some(isGitName)) return some('it is in a .git directory, which an import never copies');
+  let rules: readonly IgnoreRule[] = [];
+  for (let index = 0; index < parts.length; index++) {
+    const base = parts.slice(0, index).join('/');
+    const ignoreFile = join(root, ...parts.slice(0, index), '.gitignore');
+    try {
+      if (lstatSync(ignoreFile).isFile()) rules = [...rules, ...parseIgnore(base, readFileSync(ignoreFile, 'utf8'))];
+    } catch {
+      // No `.gitignore` in this directory, or no such directory yet: its parent's rules hold.
+    }
+    const here = parts.slice(0, index + 1).join('/');
+    const directory = index < parts.length - 1;
+    if (isIgnored(rules, here, directory)) return some(`git ignores ${directory ? `${here}/` : here} there, so an import never copied it`);
+  }
+  return none;
 }
 
 /** One listed file's bytes, read now from under `root`, never through a link at its last part. */

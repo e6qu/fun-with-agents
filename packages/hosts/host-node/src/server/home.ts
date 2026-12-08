@@ -11,7 +11,7 @@
 // that every page of the same directory shows the same ones. No session can
 // have that name: a session's name has no ".".
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { client, fields, list, parseJson, string } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
@@ -22,7 +22,8 @@ import { processLockHeld } from '../sandbox/process-lock.ts';
 import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
 import { namedSandboxPaths, sandboxStatus } from '../sandbox/sandbox-launch.ts';
 import type { NamedSandbox } from '../sandbox/sandbox-client.ts';
-import { sandboxPlaceProblem } from '../sandbox/sandbox-ownership.ts';
+import { sandboxPlaceProblem, sessionsDirectoryProblem } from '../sandbox/sandbox-ownership.ts';
+import { makePrivateDirectory } from '../session/private-directory.ts';
 import type { NodeSession } from '../session/open-session.ts';
 import { letGoOfSessionDirectory } from '../session/session-lock.ts';
 import { recordedSandbox, summariseSession } from '../session/session-summary.ts';
@@ -108,7 +109,9 @@ export class SessionsHome {
   constructor(options: SessionsHomeOptions) {
     this.options = options;
     this.directory = resolve(options.sessions);
-    mkdirSync(this.directory, { recursive: true });
+    const problem = sessionsDirectoryProblem(this.directory);
+    if (problem.kind === 'Some') throw new Error(problem.value);
+    makePrivateDirectory(this.directory);
     this.expected = tokenDigest(options.token);
   }
 
@@ -153,7 +156,7 @@ export class SessionsHome {
           if (where !== undefined) return refused(where);
         }
         try {
-          mkdirSync(directory);
+          mkdirSync(directory, { mode: 0o700 });
         } catch {
           // Made by another request since it was looked for.
           return refused(`there is already a session called ${request.name}`);
@@ -352,6 +355,9 @@ export class SessionsHome {
     const place = given ?? (existsSync(join(directory, 'session.sqlite')) ? recordedSandbox(directory) : { kind: 'None' as const });
     let sandbox: Option<NamedSandbox> = { kind: 'None' };
     if (place.kind === 'Some') {
+      // A store is read, not believed: the name it records is checked as one a page asks for is.
+      const named = sandboxNameProblem(place.value);
+      if (named.kind === 'Some') throw new Error(`it records workspace "${place.value}", which is not a workspace's name: ${named.value}`);
       if (this.options.sandboxes.kind === 'None') throw new Error(`it was made in workspace ${place.value}, and this server keeps no workspaces: start it with --sandboxes <directory>`);
       sandbox = { kind: 'Some', value: { sandboxes: this.options.sandboxes.value, name: place.value } };
       await this.running(sandbox.value);
@@ -441,7 +447,16 @@ export class SessionsHome {
   private writePins(pins: Pins): void {
     const file = join(this.directory, PINS_FILE);
     const partial = `${file}.${process.pid}.partial`;
-    writeFileSync(partial, pinsCodec.encode(pins), { mode: 0o600 });
+    // One a crash left is removed first, a link as a link: the new one is made, never opened through a name already there.
+    rmSync(partial, { force: true });
+    const descriptor = openSync(partial, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    try {
+      const bytes = new TextEncoder().encode(pinsCodec.encode(pins));
+      let offset = 0;
+      while (offset < bytes.length) offset += writeSync(descriptor, bytes, offset, bytes.length - offset);
+    } finally {
+      closeSync(descriptor);
+    }
     renameSync(partial, file);
   }
 }
