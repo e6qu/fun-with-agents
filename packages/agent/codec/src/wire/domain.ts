@@ -3,7 +3,7 @@
 // These are the wire shapes of the event log, the durable mailbox and outbox,
 // and the workspace channel.
 
-import { addHookAsks, addImagesAndReads, addMessageImages, addWriteGuards } from './upgrades.ts';
+import { addHookAsks, addImagesAndReads, addMessageImages, addModelCalls, addWriteGuards } from './upgrades.ts';
 import {
   ActorId,
   IMAGE_MEDIA_TYPES,
@@ -51,6 +51,7 @@ import type {
   Workflow,
   WorkflowEdge,
   WorkflowEvent,
+  WorkflowHaltReason,
   WorkflowMessage,
   WorkflowNode,
   WorkflowResult,
@@ -70,6 +71,7 @@ import type {
   AgentEvent,
   AgentMessage,
   AgentState,
+  OpenModelCall,
   AsideThen,
   AssistantMessage,
   AssistantPart,
@@ -1301,6 +1303,7 @@ const counters: Codec<Counters> = fields<Counters>({
   tokens: integer,
   spend: integer,
   spawns: integer,
+  delegated: withDefault(integer, 0),
   stopDenialsThisUserTurn: integer,
   toolDenialsThisUserTurn: integer,
   userTurnStartedAt: millis,
@@ -1312,7 +1315,7 @@ const counters: Codec<Counters> = fields<Counters>({
   decisions: integer,
   decisionTokens: integer,
   decisionSpend: integer,
-  hookActsThisUserTurn: withDefault(list(fields<HookActs>({ hook: hookName, acts: integer })), []),
+  hookActsThisUserTurn: withDefault(list(fields<HookActs>({ hook: hookName, acts: integer, denied: withDefault(list(sha256), []) })), []),
 });
 
 const fingerprint: Codec<Fingerprint> = fields<Fingerprint>({ tool: string, args: sha256, result: sha256, ok: boolean, polling: boolean });
@@ -1355,6 +1358,7 @@ export const agentState: Codec<AgentState> = fields<AgentState>({
   asides: list(fields({ gate, then: asideThen })),
   epoch,
   model: modelRef,
+  modelCalls: list(fields<OpenModelCall>({ effect: effectId, model: modelRef })),
   layer: layerId,
   counters,
   loop: loopState,
@@ -1428,7 +1432,7 @@ export const agentEvent: Codec<AgentEvent> = tagged<AgentEvent, 'kind'>('kind', 
 });
 
 /** The version of the event wire shape (X16). Older logs load through `EVENT_UPGRADES`. */
-export const EVENT_SCHEMA_VERSION = 9;
+export const EVENT_SCHEMA_VERSION = 10;
 
 /**
  * Version 2 adds `skills` to the agent state a checkpoint holds (30.2). A
@@ -1551,6 +1555,7 @@ export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [
   addProtectedZones,
   addDecisionService,
   addHookAsks,
+  addModelCalls,
 ];
 
 /**
@@ -1559,14 +1564,14 @@ export const EVENT_UPGRADES: readonly ((text: string) => string)[] = [
  * program's access, a write, a move and a removal their read-only zones; the
  * other steps leave an effect as it is.
  */
-export const EFFECT_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addWriteGuards, unchanged, addProtectedZones, unchanged, unchanged];
+export const EFFECT_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addWriteGuards, unchanged, addProtectedZones, unchanged, unchanged, unchanged];
 
 /**
  * The same for agent messages, which share the version number. Version 5
  * changed one (a user message carries images), and version 8 the decision
  * record an answer carries; the other steps leave them as they are.
  */
-export const MESSAGE_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addMessageImages, unchanged, unchanged, addDecisionService, unchanged];
+export const MESSAGE_UPGRADES: readonly ((text: string) => string)[] = [unchanged, unchanged, unchanged, addMessageImages, unchanged, unchanged, addDecisionService, unchanged, unchanged];
 
 function unchanged(text: string): string {
   return text;
@@ -1664,12 +1669,14 @@ const nodeProgress: Codec<NodeProgress> = fields<NodeProgress>({ id: nodeId, sta
 
 export const workflowState: Codec<WorkflowState> = fields<WorkflowState>({
   seq: eventSeq,
-  status: oneOf(['NotStarted', 'Running', 'Finished']),
+  status: oneOf(['NotStarted', 'Running', 'Finished', 'Halted']),
   nodes: list(nodeProgress),
   tokens: integer,
   spend: integer,
   grown: optional(workflow),
 });
+
+const workflowHaltReason: Codec<WorkflowHaltReason> = tagged<WorkflowHaltReason, 'kind'>('kind', { CoreFault: { detail: string }, RecoveryFailed: { detail: string } });
 
 export const workflowEvent: Codec<WorkflowEvent> = tagged<WorkflowEvent, 'kind'>('kind', {
   workflow_started: { ...base },
@@ -1680,6 +1687,7 @@ export const workflowEvent: Codec<WorkflowEvent> = tagged<WorkflowEvent, 'kind'>
   node_skipped: { ...base, node: nodeId },
   node_cancelled: { ...base, node: nodeId, tokens: withDefault(integer, 0), spend: withDefault(integer, 0) },
   workflow_finished: { ...base, succeeded: boolean },
+  workflow_halted: { ...base, reason: workflowHaltReason },
   workflow_grown: { ...base, workflow },
 });
 

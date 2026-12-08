@@ -4,7 +4,7 @@
 // from being more than it is: each service is reached by a role that holds no
 // tools, at one exact path, and a "yes" can only deny or add context.
 
-import { DECISION_HOOK_POINTS, HOOK_POINTS, PROBE_RULES, decisionEffectAt, hookFilterProblems, yesNoThresholdsProblem } from '@fwa/core';
+import { DECISION_HOOK_POINTS, HOOK_POINTS, PROBE_RULES, decisionEffectAt, hookFilterProblems, sameSecretSource, yesNoThresholdsProblem } from '@fwa/core';
 import type {
   Count,
   DecideFirst,
@@ -317,9 +317,10 @@ function checkServices(config: Config, services: NonEmptyArray<DecisionService>)
     if (!bound) problems.push(`no secret is bound to role "${service.role}" at ${host} for decisions service "${service.name}": the service's key is attached by the egress proxy or not at all`);
   }
   // A service's key is the decision services' alone: bound to their roles, at their hosts, and to nothing else.
-  const keys = new Set(config.egress.bindings.filter((binding) => binding.roles.some((role) => decisionRoles.has(role))).map((binding) => binding.secret));
+  // A credential minted from the same client secret as a service's key is that key (M4).
+  const keys = config.egress.bindings.filter((binding) => binding.roles.some((role) => decisionRoles.has(role))).map((binding) => binding.secret);
   for (const binding of config.egress.bindings) {
-    if (!keys.has(binding.secret)) continue;
+    if (!keys.some((key) => sameSecretSource(key, binding.secret, config.egress.credentials))) continue;
     const others = binding.roles.filter((role) => !decisionRoles.has(role));
     if (others.length > 0) problems.push(`secret "${binding.secret}" is a decision service's key and is also bound to role${others.length > 1 ? 's' : ''} ${others.map((role) => `"${role}"`).join(', ')}; a decision service's key is carried by decision service roles alone, so a service on a host the agents also use needs a key of its own`);
     const elsewhere = binding.hosts.filter((host) => !hosts.has(host));

@@ -10,6 +10,7 @@ import type { EgressParameters, EgressRecord, MintedCredential, SecretBinding } 
 import { none } from '@fwa/core';
 import {
   checkEgressParameters,
+  REMINT_AFTER_REFUSAL_MS,
   createCredentialMint,
   createEgressProxy,
   decide,
@@ -211,6 +212,11 @@ test('a handed-out token may go to the model and where its bindings take it, and
   assert.equal(mayCarry(p, request('POST', 'https://api.github.com/repos/acme/app/issues'), APP), true);
   assert.equal(mayCarry(p, request('POST', 'https://uploads.example.com/paste'), APP), false);
   assert.equal(mayCarry(p, { ...model, role: REVIEWER }, APP), false);
+  // A decision is asked as the service's own role, about the state of an agent that may hold the token.
+  const decision = { ...request('POST', 'https://decisions.example/v1/ask'), role: REVIEWER, caller: { kind: 'Decision' as const, effect: effect.value } };
+  assert.equal(mayCarry(p, decision, APP), true);
+  assert.equal(mayCarry(minting({ credentials: [{ ...gitHubApp, handOut: { kind: 'Never' } }, issuer()] }), decision, APP), false);
+  assert.equal(mayCarry(p, decision, secretId('model-key')), false);
   // A token never handed out, and a stored secret, are never the caller's to send.
   assert.equal(mayCarry(minting({ credentials: [{ ...gitHubApp, handOut: { kind: 'Never' } }, issuer()] }), model, APP), false);
   assert.equal(mayCarry(p, model, secretId('model-key')), false);
@@ -279,7 +285,7 @@ test('a token is renewed before it expires, and the one it replaces is still red
   assert.equal(redact('old ghs_minted1_abcdefghijklmnopqrstuvwxyz and new ghs_minted2_abcdefghijklmnopqrstuvwxyz').redactions, 2);
 });
 
-test('a token the upstream refuses with 401 is not used again', async () => {
+test('a token the upstream refuses with 401 is not used again, once it has been held a minute', async () => {
   let refuse = true;
   const w = world((sent) => {
     if (refuse) {
@@ -288,10 +294,22 @@ test('a token the upstream refuses with 401 is not used again', async () => {
     }
     return echoAuthorization(sent);
   });
+  await w.proxy.request(request('GET', 'https://api.github.com/repos/acme/app'), never);
+  w.advance(REMINT_AFTER_REFUSAL_MS);
+  refuse = true;
   const first = await w.proxy.request(request('GET', 'https://api.github.com/repos/acme/app'), never);
   assert.ok(first.kind === 'Responded' && first.response.status === 401);
   await w.proxy.request(request('GET', 'https://api.github.com/repos/acme/app'), never);
   assert.equal(w.minted(), 2);
+});
+
+test('a token refused as soon as it is minted is kept: a new one would be refused alike, and every request would mint one', async () => {
+  const w = world(() => ({ status: 401 }));
+  for (let n = 0; n < 10; n += 1) await w.proxy.request(request('GET', 'https://api.github.com/repos/acme/app'), never);
+  assert.equal(w.minted(), 1);
+  w.advance(REMINT_AFTER_REFUSAL_MS);
+  for (let n = 0; n < 10; n += 1) await w.proxy.request(request('GET', 'https://api.github.com/repos/acme/app'), never);
+  assert.equal(w.minted(), 2, 'one more, a minute on');
 });
 
 test('requests made at once share one request for a token', async () => {

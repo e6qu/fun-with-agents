@@ -229,6 +229,27 @@ test('X16: a checkpoint written at event version 1, with neither skills, asides,
   assert.deepEqual(parseJson(wire.agentEvent, wire.upgradedEventText(older, 1)), { ok: true, value: upgraded });
 });
 
+test('X16, R1: a checkpoint written at version 9 holds the model call its phase awaits, sent to the agent\'s model then', () => {
+  const driver = new Driver(parameters());
+  driver.user('go');
+  assert.equal(driver.state.phase.kind, 'AwaitingModel');
+  const checkpoint = session().log.find((event) => event.kind === 'checkpoint');
+  assert.ok(checkpoint?.kind === 'checkpoint');
+  const awaiting: AgentEvent = { ...checkpoint, state: driver.state };
+  assert.equal(driver.state.modelCalls.length, 1);
+  const current: { state: Record<string, unknown> } = JSON.parse(wire.agentEvent.encode(awaiting));
+  const { modelCalls: _modelCalls, ...versionNine } = current.state;
+  const older = JSON.stringify({ ...current, state: versionNine });
+  assert.ok(!parseJson(wire.agentEvent, older).ok, 'the version 9 text does not parse as version 10');
+  assert.deepEqual(parseJson(wire.agentEvent, wire.upgradedEventText(older, 9)), { ok: true, value: awaiting });
+  // A checkpoint of an agent awaiting no model call holds none.
+  const idle: { state: Record<string, unknown> } = JSON.parse(wire.agentEvent.encode(checkpoint));
+  const { modelCalls: _none, ...idleNine } = idle.state;
+  const upgraded = parseJson(wire.agentEvent, wire.upgradedEventText(JSON.stringify({ ...idle, state: idleNine }), 9));
+  assert.ok(upgraded.ok && upgraded.value.kind === 'checkpoint');
+  assert.deepEqual(upgraded.value.state.modelCalls, checkpoint.state.phase.kind === 'AwaitingModel' || checkpoint.state.phase.kind === 'Compacting' ? [{ effect: checkpoint.state.phase.effect, model: checkpoint.state.model }] : []);
+});
+
 test('26.4: the new hook events, answers, effects and asides survive encoding and parsing unchanged', () => {
   const guard: HookDefinition = { ...hookAt('guard', 'BeforeToolCall'), kind: 'Command' };
   const driver = new Driver(parameters({ hooks: [hookAt('screen', 'UserPromptSubmit'), guard, hookAt('mover', 'BeforeToolCall')] }));

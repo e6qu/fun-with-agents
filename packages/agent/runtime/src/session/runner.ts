@@ -68,7 +68,8 @@ export class ActorRunner<S, M, E> {
   private started = false;
   /** True while the session's shell moves this actor's workspace (30.4): a message that arrives waits in the mailbox. */
   private held = false;
-  private readonly open = new Map<string, () => void>();
+  /** The awaited effects not yet answered: each one's deadline, and what cancels its timer (K4). */
+  private readonly open = new Map<string, { readonly deadlineMs: number; readonly cancel: () => void }>();
 
   constructor(binding: ActorBinding<S, M, E>, host: RunnerHost<E>) {
     this.id = binding.id;
@@ -80,6 +81,11 @@ export class ActorRunner<S, M, E> {
   /** The folded state. Rebuilt from the log on every start; never the only copy of anything. */
   get state(): S {
     return this.current;
+  }
+
+  /** True once the actor is halted (K6, K7): it takes no more messages. */
+  get isHalted(): boolean {
+    return this.halted;
   }
 
   /** Recovery, which is also startup (K2). */
@@ -196,12 +202,41 @@ export class ActorRunner<S, M, E> {
     this.pump();
   }
 
+  /**
+   * The work of an awaited effect has started: its deadline counts again, whole, from now (K4). Work
+   * that waits its turn is not running: a program queued behind others in the realm is not timed out
+   * by them. The wait itself is bounded by the limits of what runs before it. An effect already
+   * answered or expired is left alone.
+   */
+  workStarted(effect: EffectId): void {
+    const open = this.open.get(effect);
+    if (open === undefined) return;
+    open.cancel();
+    this.open.set(effect, { deadlineMs: open.deadlineMs, cancel: this.expireAfter(effect, open.deadlineMs) });
+  }
+
   private close(effect: string): void {
-    const cancel = this.open.get(effect);
-    if (cancel !== undefined) {
-      cancel();
+    const open = this.open.get(effect);
+    if (open !== undefined) {
+      open.cancel();
       this.open.delete(effect);
     }
+  }
+
+  /** K4: an effect not answered by its deadline produces a failure message. */
+  private expireAfter(effect: EffectId, deadlineMs: number): () => void {
+    const { store, timers } = this.host;
+    return timers.after(deadlineMs, () => {
+      if (!this.open.has(effect)) return;
+      this.open.delete(effect);
+      store.transaction(() => {
+        store.settleEffect(this.id, effect);
+        const failed = this.binding.effectFailed(timers.now(), effect, { kind: 'DeadlineExceeded' });
+        store.enqueue(this.id, 'Next', this.binding.messages.encode(failed));
+      });
+      this.host.expired(this.id, effect);
+      this.pump();
+    });
   }
 
   private decode(stored: StoredEvent): E {
@@ -220,22 +255,33 @@ export class ActorRunner<S, M, E> {
   }
 
   private restore(): S {
-    const { store } = this.host;
-    let from = 0;
-    if (this.binding.checkpointKind.kind === 'Some') {
-      const checkpoint = store.latestOfKind(this.id, this.binding.checkpointKind.value);
-      if (checkpoint.kind === 'Some') from = checkpoint.value;
-    }
-    const events = store.readEvents(this.id, from, MAX_SEQ).map((stored) => this.decode(stored));
+    const events = this.host.store.readEvents(this.id, this.foldFrom(), MAX_SEQ).map((stored) => this.decode(stored));
     return fold(this.binding.actor.apply, this.binding.actor.initial, events);
   }
 
-  /** After K7: the state, when the log can still be folded; the initial state when it cannot, since there is no other. */
+  /** Where a fold of the log starts: the latest checkpoint, if the actor keeps them (K8). */
+  private foldFrom(): number {
+    if (this.binding.checkpointKind.kind === 'None') return 0;
+    const checkpoint = this.host.store.latestOfKind(this.id, this.binding.checkpointKind.value);
+    return checkpoint.kind === 'Some' ? checkpoint.value : 0;
+  }
+
+  /**
+   * After K7: the state, when the log can still be folded. When it cannot, the
+   * state as of the last event that could be read and applied: what the shell
+   * reports for the halted actor rests on it, and it is all there is.
+   */
   private restoreIfPossible(): { readonly state: S; readonly rebuilt: boolean } {
     try {
       return { state: this.restore(), rebuilt: true };
     } catch {
-      return { state: this.binding.actor.initial, rebuilt: false };
+      let state = this.binding.actor.initial;
+      try {
+        for (const stored of this.host.store.readEvents(this.id, this.foldFrom(), MAX_SEQ)) state = this.binding.actor.apply(state, this.decode(stored));
+      } catch {
+        // The first event that cannot be read or applied ends what is known.
+      }
+      return { state, rebuilt: false };
     }
   }
 
@@ -322,19 +368,7 @@ export class ActorRunner<S, M, E> {
     const { store, timers } = this.host;
     if (effect.mode === 'Awaited') {
       this.close(effect.id);
-      // K4: an effect not answered by its deadline produces a failure message.
-      const cancel = timers.after(effect.deadlineMs, () => {
-        if (!this.open.has(effect.id)) return;
-        this.open.delete(effect.id);
-        store.transaction(() => {
-          store.settleEffect(this.id, effect.id);
-          const failed = this.binding.effectFailed(timers.now(), effect.id, { kind: 'DeadlineExceeded' });
-          store.enqueue(this.id, 'Next', this.binding.messages.encode(failed));
-        });
-        this.host.expired(this.id, effect.id);
-        this.pump();
-      });
-      this.open.set(effect.id, cancel);
+      this.open.set(effect.id, { deadlineMs: effect.deadlineMs, cancel: this.expireAfter(effect.id, effect.deadlineMs) });
     }
     this.host.perform(this.id, effect).then(
       () => {

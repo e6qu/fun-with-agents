@@ -151,9 +151,22 @@ export interface HttpServerOptions {
   readonly log: Observer;
 }
 
+/** The idle time the server advertises on each response (`Keep-Alive: timeout=5`), in seconds. */
+export const KEEP_ALIVE_ADVERTISED_S = 5;
+
+/**
+ * How long past the idle time it advertises the server keeps an idle
+ * connection open. A client lets a connection go a little before the
+ * advertised time (undici two seconds before); on a loaded machine its timer
+ * can fire late, and a request it sends as the server closes the connection
+ * fails with ECONNRESET. Kept open this much longer, the connection is still
+ * there when the client's late request arrives.
+ */
+export const KEEP_ALIVE_GRACE_MS = 30_000;
+
 /** An HTTP server whose every request goes to `handler`. */
 function handlerServer(options: HttpServerOptions): Server {
-  return createServer((incoming, outgoing) => {
+  const server = createServer((incoming, outgoing) => {
     const abort = new AbortController();
     outgoing.once('close', () => abort.abort());
     const request = toRequest(incoming, incoming.headers.host ?? `${options.host}:${options.port}`, abort.signal);
@@ -162,6 +175,10 @@ function handlerServer(options: HttpServerOptions): Server {
       outgoing.end(`${request.error}\n`);
       return;
     }
+    // The server holds an idle connection for `keepAliveTimeout`, and would advertise that same time; each
+    // response states the shorter one itself, so the client lets go well before the server does. Node's
+    // `keepAliveTimeoutBuffer` would do this, but Deno's `node:http` ignores it and closes at the advertised time.
+    outgoing.setHeader('keep-alive', `timeout=${KEEP_ALIVE_ADVERTISED_S}`);
     options
       .handler(request.value)
       .then((response) => send(response, outgoing))
@@ -172,6 +189,8 @@ function handlerServer(options: HttpServerOptions): Server {
         outgoing.destroy();
       });
   });
+  server.keepAliveTimeout = KEEP_ALIVE_ADVERTISED_S * 1000 + KEEP_ALIVE_GRACE_MS;
+  return server;
 }
 
 /** Listens, and gives the running server. `beforeClose` ends what `closeAllConnections` does not reach. */

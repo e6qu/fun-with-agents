@@ -331,9 +331,23 @@ export function outcomeOf(yes: Probability, thresholds: YesNoThresholds): Decisi
   return decision.kind === 'Decided' ? { kind: 'Decided', answer: decision.answer, yes } : { kind: 'Undecided', why: { kind: 'BetweenThresholds', yes } };
 }
 
+/**
+ * Why there is no answer, when there is none: no usable answer came back, or
+ * the state was too large to send (DM6). Neither is an answer, so both are
+ * left to the point's `whenUnavailable`: a state the model padded past the
+ * limit must not pass a gate that stops when the service cannot be asked.
+ */
+export function lackOfAnswer(outcome: DecisionOutcome): Option<string> {
+  if (outcome.kind === 'Unavailable') return some(describeDecisionFailure(outcome.failure));
+  if (outcome.kind === 'Undecided' && outcome.why.kind === 'StateTooLarge') {
+    return some(`the state is ${outcome.why.bytes} bytes, over the decision service's limit of ${outcome.why.limit}, so nothing was sent`);
+  }
+  return none;
+}
+
 /** Whether the turn stops because the answer was needed and there was none. Never in shadow mode. */
 export function stopsForLackOfAnswer(mode: DecisionMode, outcome: DecisionOutcome): boolean {
-  return outcome.kind === 'Unavailable' && mode.kind === 'Act' && mode.whenUnavailable === 'Stop';
+  return lackOfAnswer(outcome).kind === 'Some' && mode.kind === 'Act' && mode.whenUnavailable === 'Stop';
 }
 
 /**
@@ -351,8 +365,9 @@ export function hookEffectOf(outcome: DecisionOutcome, onYes: 'Deny' | 'AddConte
  * `Undecided` and shadow mode are all `Allow`: the same as no hook.
  */
 export function decisionHookAnswer(mode: DecisionMode, outcome: DecisionOutcome, onYes: DecisionHookEffect): HookAnswer {
-  if (stopsForLackOfAnswer(mode, outcome) && outcome.kind === 'Unavailable') {
-    return { kind: 'Unavailable', detail: `${describeDecisionFailure(outcome.failure)}; this hook's whenUnavailable is "Stop"` };
+  const lacking = lackOfAnswer(outcome);
+  if (stopsForLackOfAnswer(mode, outcome) && lacking.kind === 'Some') {
+    return { kind: 'Unavailable', detail: `${lacking.value}; this hook's whenUnavailable is "Stop"` };
   }
   if (mode.kind === 'Act' && outcome.kind === 'Decided' && outcome.answer === 'Yes') {
     return { kind: 'Verdict', verdict: onYes.kind === 'Deny' ? { kind: 'Deny', reason: onYes.reason } : { kind: 'AddContext', text: onYes.text } };
@@ -379,11 +394,12 @@ export function judgeStep(record: DecisionRecord): JudgeStep {
         ? { kind: 'Pass', reason: `decided by the decision model, not the judge: the probability that the criterion is met is ${shown(outcome.yes)}, at or above passAtLeast ${shown(thresholds.yesAtLeast)}` }
         : { kind: 'Fail', reason: `decided by the decision model, not the judge: the probability that the criterion is met is ${shown(outcome.yes)}, at or below failAtMost ${shown(thresholds.noAtMost)}` };
     case 'Undecided':
-      return { kind: 'AskJudge' };
-    case 'Unavailable':
-      return mode.whenUnavailable === 'Stop'
-        ? { kind: 'Fail', reason: `not judged: ${describeDecisionFailure(outcome.failure)}, and acceptanceJudge.decideFirst says the task stops then` }
+    case 'Unavailable': {
+      const lacking = lackOfAnswer(outcome);
+      return lacking.kind === 'Some' && mode.whenUnavailable === 'Stop'
+        ? { kind: 'Fail', reason: `not judged: ${lacking.value}, and acceptanceJudge.decideFirst says the task stops then` }
         : { kind: 'AskJudge' };
+    }
   }
 }
 
@@ -440,8 +456,8 @@ function isAnswer(outcome: DecisionOutcome, answer: 'Yes' | 'No'): boolean {
  * What the outcomes of the questions answered so far, of `total`, make under
  * `rule`. An answer that settles the rule settles it whatever the others say.
  * With every question answered and none settling it, an unavailable answer
- * comes first, so that the hook's `whenUnavailable` holds, then an undecided
- * one. Every question is still asked, in one request, so each has its record
+ * comes first, a state too large to send included, so that the hook's
+ * `whenUnavailable` holds, then an undecided one. Every question is still asked, in one request, so each has its record
  * (27.4).
  */
 export function probeStep(rule: ProbeRule, outcomes: readonly DecisionOutcome[], total: number): ProbeStep {
@@ -451,7 +467,7 @@ export function probeStep(rule: ProbeRule, outcomes: readonly DecisionOutcome[],
   if (outcomes.length < total) return { kind: 'AskNext' };
   const last = outcomes[outcomes.length - 1];
   if (last !== undefined && outcomes.every((outcome) => isAnswer(outcome, all))) return { kind: 'Settled', outcome: last };
-  const unavailable = outcomes.find((outcome) => outcome.kind === 'Unavailable');
+  const unavailable = outcomes.find((outcome) => lackOfAnswer(outcome).kind === 'Some');
   if (unavailable !== undefined) return { kind: 'Settled', outcome: unavailable };
   const undecided = outcomes.find((outcome) => outcome.kind === 'Undecided');
   if (undecided !== undefined) return { kind: 'Settled', outcome: undecided };

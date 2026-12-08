@@ -236,10 +236,10 @@ from the milestone that delivers the component it measures.
 | K1 | There is no shutdown code: no shutdown hooks, no flush on exit, no cleanup path. Stopping an agent records a `Stopped` state and kills it. |
 | K2 | Startup and recovery are the same code path. |
 | K3 | A message is committed to the recipient's mailbox before it is acknowledged to the sender. |
-| K4 | Every effect carries a deadline. An effect not answered by its deadline produces a failure message. |
+| K4 | Every effect carries a deadline. An effect not answered by its deadline produces a failure message. Work that waits its turn before it starts (a program queued behind others in the realm) has its whole deadline counted again from when it starts. |
 | K5 | Restart units are named: executor process, workspace realm, actor. Killing any of them loses no committed data. |
-| K6 | A fault in the pure core is not retried. The session halts with an error and a bug record carrying the reproducing sequence. |
-| K7 | If recovery fails at the same log position more than the configured number of times, the actor stops and reports. |
+| K6 | A fault in the pure core is not retried. The actor halts with an error and a bug record carrying the reproducing sequence; the rest of the session runs on. The shell reports for the halted actor: its spawner is told it failed, what it started is cancelled, and the directory records how it ended. |
+| K7 | If recovery fails at the same log position more than the configured number of times, the actor halts and is reported for, as under K6. |
 | K8 | Recovery meets a time budget. The core emits checkpoint events at a configured interval so folding starts from the latest one. |
 | K9 | Nothing is held in memory across a wait. Long tool runs, timers and pending results are states in the log. |
 
@@ -301,7 +301,7 @@ the agent uses one.
 | DM3 | Each service is reached only through the egress proxy, as a role that holds no tools, allowed one method on one exact path at the service's host, by a rule of its own. Its key is bound to the roles of decision services, at decision service hosts, alone. An agent's role may reach the same host only with a key of its own. Services share a role only when they share the endpoint. |
 | DM4 | A decision can only deny an action before it happens, or add context after one. It never allows what policy denies, never changes arguments or results, and never chooses a model, a tool or an argument. |
 | DM5 | What is decided is computed from the returned probabilities and the configured thresholds, never from a confidence the service reports. A decision is the agent's own machinery and is never shown to its model. |
-| DM6 | The state is written by pure code from the event in question and the log, and from nothing else. It is sent whole or not at all: a state over the configured limit is not cut, nothing is sent, and the point is undecided. |
+| DM6 | The state is written by pure code from the event in question and the log, and from nothing else. It is sent whole or not at all: a state over the configured limit is not cut and nothing is sent. That is no answer, so the point's `whenUnavailable` says what follows, as when the service cannot be reached: a state the model padded past the limit does not pass a gate that stops then. |
 | DM7 | A model-judged acceptance check may be put to the decision model first. A decided answer settles the check and the judge model is not asked; otherwise the judge model decides as without a decision model. The result says which decided. MA13 is unchanged. |
 | DM8 | Every decision point has a mode. `Shadow`: the question is asked and recorded, and the agent does exactly what it would have done without it. `Act`: the answer is followed. |
 | DM9 | Every decision is an event holding the point, the service asked, the probabilities, the outcome, the mode, the tokens, the cost and the time, enough to fit thresholds again from the log. Its tokens and cost count against the bounds of the agent it was asked for, and are also reported apart. |
@@ -1099,6 +1099,12 @@ Event version 9 added `asked` to `hook_call` and to every gate in a checkpoint's
 An older log loads with `{"kind": "Unrecorded"}`, which on recovery builds the request
 from the state at the restart, as version 8 did. Effects and messages did not change.
 
+Event version 10 added `modelCalls` to a checkpoint's state: the model calls not yet
+answered, each with the model it was sent to, so that an answer that comes late, after a
+model change, is priced at that model's rates (R1). An older checkpoint holds the call
+its phase awaits, at the agent's model then; a restart re-sends what was awaited, so no
+other could still be answered. Effects and messages did not change.
+
 When an awaited effect's deadline passes, or its agent stops, the imperative shell
 abandons the work: an open model request is aborted and not retried. An answer that
 still arrives is recorded as late; a completed model answer's tokens and cost are
@@ -1128,7 +1134,10 @@ counted, because they were spent.
   or merge.
 - Depth limit, spawn-rate limit and budgets are configured. Exceeding one ends the
   subtree with a reported error.
-- On Cloudflare, each agent is its own Durable Object using hibernating WebSockets.
+- On Cloudflare, one Durable Object per session holds all its agents (7.3), and clients
+  connect over hibernating WebSockets. One object per agent is not built: mail between
+  agents would cross storage, and would be delivered at least once rather than exactly
+  once (`reports/Actor model for agents.md`).
 
 ### 9.2 Context management
 
@@ -2259,7 +2268,10 @@ calls `plan` with the whole plan each time; the tool replaces the plan it had.
   handed on, or from the layer of a delegated task it comes after.
 - **Checks.** The plan must be a graph of known tasks with no cycle; an own task cannot
   be done before what it comes after; delegated tasks keep to the lead's authority,
-  depth and spawn limits; and two delegated tasks may share a write scope only when one
+  depth and spawn limits (the plan's workflow is one spawn and each task handed on
+  another, so `spawnsPerAgent` bounds how many agents a plan can run, at once or in
+  all; a workflow spawned with `spawn_workflow` counts one and each node another); and
+  two delegated tasks may share a write scope only when one
   comes after the other, through any task (MA14). A plan written again keeps every task
   handed on and every own task done as it was, may raise its budget but not lower it,
   and keeps its concurrency once a task has been handed on. A plan that fails a check
@@ -2287,7 +2299,12 @@ calls `plan` with the whole plan each time; the tool replaces the plan it had.
   aside from the lead's budget when it is handed on, and released when its report
   comes, with what every attempt used counted as spent. The plan's budget bounds what its tasks
   may be given in all.
-- **Waiting.** A report opens a turn when the lead has stopped. `wait` on the plan's
+- **Waiting.** A report opens a turn when the lead has stopped. That turn is part of
+  the user turn that set the plan going: the bounds per user turn (R1), the hooks'
+  budgets (27.4) and the counts of denials go on from where they were, and only the
+  wall time per user turn is counted afresh. Only the user's message starts a user
+  turn; otherwise a child that kept writing would give its parent a fresh set of
+  bounds for each message. `wait` on the plan's
   workflow ends when no task handed on is still running, and `wait` for any child ends
   with the next report.
 - **Context.** Each report reaches the lead's context as it comes: a task's output as
@@ -2604,8 +2621,8 @@ suite (17.1), the configuration as it is and the fact tools removed from every r
 |---|---|
 | Expected failure: a tool error, a parse error, a failed check | A typed result or message. No crash |
 | Unexpected fault in the imperative shell | Kill the unit and recover |
-| Fault in the pure core (K6) | Halt the session, report, record a bug with the reproducing sequence. Replaying would hit the same fault |
-| Recovery failing repeatedly at one log position (K7) | Stop the actor and report |
+| Fault in the pure core (K6) | Halt the actor; tell its spawner it failed, cancel what it started, record how it ended in the directory, and record a bug with the reproducing sequence. Replaying would hit the same fault |
+| Recovery failing repeatedly at one log position (K7) | Halt the actor and report for it, as for K6, from what of its log could be read |
 | An external action that may or may not have happened | `tool_outcome_unknown`; restarting cannot settle it |
 
 ### 23.3 Consequences
@@ -2753,18 +2770,31 @@ handed out, and only with at most an hour to live (five minutes more are allowed
 clock here that is behind the issuer's); a stored secret never is.
 
 - The token is then in the agent's conversation and its log, so E6 makes room for it:
-  the roles it is handed to may send it to the model and the decision service, which
-  carry the conversation, and in the requests its bindings cover. Anywhere else it is
-  refused like any secret. A role it is handed to must have a binding of it.
+  the roles it is handed to may send it to their model, which carries the
+  conversation, and in the requests its bindings cover. A decision request may carry
+  it too: it is asked as the decision service's own role (DM3) about the state of the
+  agent that holds it, and only the session makes one, to its service's one endpoint.
+  Anywhere else it is refused like any secret. A role it is handed to must have a
+  binding of it.
 - A token handed out is still attached by the proxy where its bindings cover a
   request: `web_fetch` needs none.
 - L4 holds as for bindings: a role that may start another with tools must be handed
   out every token that one is. The repository host's credential is never handed out
-  (X7).
+  (X7), and neither is a credential minted from the same key: two credentials minted
+  from one GitHub App key, or one client secret, are one credential to every check
+  that a credential is one role's alone (X7, DM3), since either can be given what the
+  other has.
 - The egress hooks are not asked: the hand-out sends nothing of the agent's.
 
 **What remains.** These are what the design does not prevent, and the reasons.
 
+- The tokens minted are known to the proxy that minted them, for as long as it runs.
+  Another process (a session opened again, a relay started again, another session in
+  the same named sandbox) does not look for a token handed out before it, and does not
+  redact it, for the rest of its hour. This is the same hour as the one below.
+- A token the upstream refuses with 401 is not used again once it has been held a
+  minute: one refused as soon as it was minted is refused for a reason a new one
+  would share, and minting one for every request would leave each live for its hour.
 - A token handed out works for its hour wherever it is used: an agent that writes it
   where the proxy cannot see, or encodes it in a way the scan does not know, has a
   credential for that hour. Hand out only what an hour of misuse would cost little to
@@ -3403,6 +3433,12 @@ for both kinds.
   sandbox can be rewound (S5). The bound on tool denials (R1) still holds over every
   hook together. The calls of one round may each be answered before any is counted,
   so they can overrun a budget.
+  A budget counts distinct calls and briefs: one the hook already denied in the user
+  turn is asked about again in the hook's own mode and denied again, and spends
+  nothing. Otherwise a model could repeat a denied call until the budget was spent and
+  the next try passed. A budget still makes a gate pass a new call once it is spent,
+  so a gate on what leaves the sandbox (`git_push`), which cannot be rewound, is
+  better without one.
 - **The uses it is for.** The example configuration
   (`examples/config.decisions.json`) has seven, all in shadow mode, with placeholder
   thresholds that are not fitted:
@@ -3438,9 +3474,9 @@ judge's configuration has a required `decideFirst`: `Off`, or `passAtLeast`,
 - In `Act`, a decided "yes" passes the check and a decided "no" fails it, with a
   reason naming the decision model and its probability. The judge model is not asked;
   that is the saving.
-- Undecided, a state over the limit, no answer with `whenUnavailable: Undecided`, and
-  shadow mode all go to the judge model exactly as without a decision model. With
-  `whenUnavailable: Stop`, no answer fails the check.
+- Undecided, no answer with `whenUnavailable: Undecided`, and shadow mode all go to
+  the judge model exactly as without a decision model. With `whenUnavailable: Stop`,
+  no answer fails the check. A state over the limit is no answer.
 - In shadow mode both are asked and both recorded, so agreement can be measured
   before the point acts.
 
@@ -3514,6 +3550,14 @@ cannot change what it is checked by.
 - **What the agent sees.** As for a configured hook (H1, L5): `self_state` and
   `self_events` show a hook the user changed or wrote by name, with its question and
   its probes' questions as `[not shown]`, as `self_config` does.
+- **Nor the numbers a decision is made by.** `self_config`, `self_state` and
+  `self_events` show a decision hook's thresholds and budget, the judge's
+  `passAtLeast` and `failAtMost`, and a service's `maxStateBytes` as `[not shown]`,
+  and a decision's record as the point and service that asked, its answer `[not
+  shown]`. An agent that read the probability its call got could change the call a
+  little at a time until it fell below the threshold, and one that read the limit
+  could pad its call past it. What a decision did reaches the agent anyway, as a
+  denial, added context or a stopped turn. The user sees all of it.
 
 ### 27.8 Deliberately not built
 
@@ -4931,8 +4975,12 @@ Deno launcher grants one session directory.
   sessions), the other workspaces with their sessions, then the sessions with a sandbox
   of their own, most recent first. A session's page has the same list as the
   **Sessions** side bar (Alt+3, and Sessions in Jump to), with its own session marked
-  as the current page. A new session or workspace is named in a dialog; Enter in the
-  name does what Create does. On a phone, Sessions in Jump to goes to the home page.
+  as the current page. **New session** asks nothing: the session is named `chat-<n>`,
+  one more than the highest such number, and opened; its first message titles it in
+  the list. A workspace's own button makes one in that workspace. A name another page
+  took meanwhile is passed over once, with the list read afresh. A new workspace is
+  named in a dialog; Enter in the name does what Create does. On a phone, Sessions in
+  Jump to goes to the home page.
   Each pin is a toggle button with `aria-pressed`, and what it did is said politely.
 - **The demo.** The demo keeps many sessions in the browser, each with its own log
   directory in the origin private file system (`fwa-agent` for the first, called
@@ -4941,10 +4989,16 @@ Deno launcher grants one session directory.
   browser (28.9), so the list says so and a pin can only be put on a session. The page
   answers the same home protocol itself, from a list kept in `localStorage`, and the
   Sessions side bar is the same. `?session=<name>` opens a session, a visit without
-  it opens the one opened last, and `?sessions` shows the list alone, as on a phone. A
-  new session is listed empty, and the chooser starts it as it starts the first. A
-  session that cannot be resumed is removed whole and taken off the list. "Clear data"
-  removes every session.
+  it opens the one opened last, and `?sessions` shows the list alone, as on a phone.
+  Another session is shown in the same document, with no reload: the session shown is
+  closed and its views removed (the web client's page puts `#app` back as the document
+  had it and answers nothing more), and the address changes as a link would change it,
+  so Back and Forward move between sessions. A started session's address names it. A
+  new session is started as the one before it when nothing need be asked (the scripted
+  demo, or a remembered key); otherwise the chooser starts it. The session's top bar
+  offers the other way to get a model, in a new session, since a session keeps the way
+  it was started. A session that cannot be resumed is removed whole and taken off the
+  list. "Clear data" removes every session.
 - **Not built.** Renaming, deleting or forking a session from the page
   (`fwa sessions fork` does the last), and a session's own title.
 

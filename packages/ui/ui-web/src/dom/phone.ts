@@ -120,6 +120,12 @@ export class Phone {
   }
 
   /** The agent open: its name at the top opens the sheet. */
+  /** Removes its sheets from the body (`Page.dispose`). */
+  dispose(): void {
+    this.agentsSheet.remove();
+    this.moreSheet.remove();
+  }
+
   setAgent(name: string): void {
     this.agentsButton.replaceChildren(el('span', { class: 'phone-agent-name' }, name), icon('chevron'));
     this.agentsButton.setAttribute('aria-label', `Agent: ${name}`);

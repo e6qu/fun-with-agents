@@ -818,6 +818,11 @@ function applyWorkflow(draft: Draft, event: WorkflowEvent): void {
       draft.stopped = event.succeeded ? 'Workflow succeeded' : 'Workflow failed';
       draft.items.push({ kind: 'Stopped', seq, completed: event.succeeded, text: draft.stopped });
       return;
+    case 'workflow_halted':
+      draft.activity = 'Stopped';
+      draft.stopped = `Workflow halted: ${event.reason.detail}`;
+      draft.items.push({ kind: 'Stopped', seq, completed: false, text: draft.stopped });
+      return;
   }
 }
 

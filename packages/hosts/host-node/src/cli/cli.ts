@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // The command line's entry on Node: `node packages/hosts/host-node/src/cli/cli.ts run|chat|log|serve|record|records|decisions|sandbox|relay|mcp|egress|rpc|acp|sessions ...`.
 
+// First: before any vendor SDK makes a client.
+import './vendor-environment.ts';
 import process from 'node:process';
 import { runCli } from './cli-main.ts';
 import { egressCommand } from './cli-egress.ts';

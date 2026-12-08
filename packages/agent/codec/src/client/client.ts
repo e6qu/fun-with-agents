@@ -519,7 +519,7 @@ export type AgentInfo =
       readonly workflow: Workflow;
       /** The sealed layer its nodes start from. */
       readonly start: LayerId;
-      readonly status: 'NotStarted' | 'Running' | 'Finished';
+      readonly status: 'NotStarted' | 'Running' | 'Finished' | 'Halted';
       readonly tokens: number;
       readonly spend: number;
       readonly cancel: Allowed;
@@ -538,7 +538,7 @@ const agentTask: Codec<AgentTask> = tagged<AgentTask, 'kind'>('kind', { Root: {}
 
 export const agentInfo: Codec<AgentInfo> = tagged<AgentInfo, 'kind'>('kind', {
   Agent: { id: actorId, role: string, model: modelRef, phase: string, task: agentTask, usage: agentUsage, limits: agentLimits, layer: layerId, children: list(childInfo), message: allowed, cancel: allowed },
-  Workflow: { id: actorId, spawner: actorId, workflow, start: layerId, status: oneOf(['NotStarted', 'Running', 'Finished']), tokens: integer, spend: integer, cancel: allowed },
+  Workflow: { id: actorId, spawner: actorId, workflow, start: layerId, status: oneOf(['NotStarted', 'Running', 'Finished', 'Halted']), tokens: integer, spend: integer, cancel: allowed },
 });
 
 /**

@@ -85,6 +85,14 @@ export interface Counters {
   readonly tokens: number;
   readonly spend: number;
   readonly spawns: number;
+  /**
+   * The agents this agent's workflows and plans were given to run: each node of
+   * a workflow it spawned and each task of its plan handed on. With `spawns`,
+   * what `spawnsPerAgent` bounds (R1, 20.8): one plan or workflow is not one
+   * agent but as many as it has nodes, and running them at once is the model's
+   * choice.
+   */
+  readonly delegated: number;
   readonly stopDenialsThisUserTurn: number;
   readonly toolDenialsThisUserTurn: number;
   readonly userTurnStartedAt: Millis;
@@ -105,6 +113,23 @@ export interface Counters {
 export interface HookActs {
   readonly hook: HookName;
   readonly acts: number;
+  /**
+   * What the hook denied in this user turn: each call's or brief's hash. A
+   * budget counts distinct things done (27.4): one the hook already denied is
+   * denied again without spending it, so repeating a denied call until the
+   * budget is spent does not get it through.
+   */
+  readonly denied: readonly Sha256[];
+}
+
+/** Whether `hook` already denied `subject` in this user turn. */
+export function deniedBefore(counters: Counters, hook: HookName, subject: Sha256): boolean {
+  return counters.hookActsThisUserTurn.find((entry) => entry.hook === hook)?.denied.includes(subject) ?? false;
+}
+
+/** How many agents this agent has started, itself or through its workflows and plans: what `spawnsPerAgent` bounds. */
+export function agentsStarted(counters: Counters): number {
+  return counters.spawns + counters.delegated;
 }
 
 /** How many times `hook` denied or added context in this user turn. */
@@ -169,6 +194,12 @@ export interface Epoch {
   readonly summary: { readonly kind: 'NoSummary' } | { readonly kind: 'Summary'; readonly text: string };
 }
 
+/** A model call sent and not yet answered, and the model it was sent to. */
+export interface OpenModelCall {
+  readonly effect: EffectId;
+  readonly model: ModelRef;
+}
+
 export interface AgentState {
   /** The sequence number the next event will get. */
   readonly seq: EventSeq;
@@ -178,6 +209,11 @@ export interface AgentState {
   readonly asides: readonly Aside[];
   readonly epoch: Epoch;
   readonly model: ModelRef;
+  /**
+   * The model calls not yet answered, each with the model it was sent to (R1): an answer, in time or
+   * late, is priced at that model's rates, which need not be the agent's model by the time it comes.
+   */
+  readonly modelCalls: readonly OpenModelCall[];
   readonly layer: LayerId;
   readonly counters: Counters;
   readonly loop: LoopState;

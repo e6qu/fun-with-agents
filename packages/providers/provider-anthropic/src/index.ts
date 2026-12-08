@@ -251,7 +251,9 @@ export function anthropicProvider(): ModelProvider {
     call: async (request, context) => {
       // No retries here: repeating a request is the session's decision, bounded and logged (principle 2).
       // The address is stated here so that nothing in the environment can redirect the request.
-      const client = new Anthropic({ apiKey: PLACEHOLDER_KEY, baseURL: API_BASE, fetch: context.fetch, maxRetries: 0 });
+      // C1.3: so is every option the SDK would otherwise read from a variable; ANTHROPIC_CUSTOM_HEADERS, which no option
+      // overrides, is the host's to keep from it.
+      const client = new Anthropic({ apiKey: PLACEHOLDER_KEY, baseURL: API_BASE, fetch: context.fetch, maxRetries: 0, webhookKey: null, logLevel: 'off' });
       let tools: Anthropic.Tool[];
       try {
         tools = toolsOf(request);

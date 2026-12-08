@@ -3,7 +3,8 @@
 // names a merge, an approval, or an update of an existing branch, and the
 // configuration check below refuses egress rules that would allow one.
 
-import type { EgressRule, HostName, HttpMethod, RoleName, SecretBinding } from '@fwa/core';
+import { sameSecretSource } from '@fwa/core';
+import type { EgressRule, HostName, HttpMethod, MintedCredential, RoleName, SecretBinding } from '@fwa/core';
 
 export interface RepositoryIdentity {
   readonly host: HostName;
@@ -87,7 +88,13 @@ function isRead(method: HttpMethod): boolean {
  * an exact path, and be one of `repositoryRequests`. The host's credential may
  * be bound to the repository role alone, so no agent's request carries it.
  */
-export function checkRepositoryRules(repository: RepositoryIdentity, evaluator: EvaluatorRequests, rules: readonly EgressRule[], bindings: readonly SecretBinding[]): readonly string[] {
+export function checkRepositoryRules(
+  repository: RepositoryIdentity,
+  evaluator: EvaluatorRequests,
+  rules: readonly EgressRule[],
+  bindings: readonly SecretBinding[],
+  minted: readonly MintedCredential[],
+): readonly string[] {
   const problems: string[] = [];
   const allowed = repositoryRequests(repository, evaluator);
   for (const rule of rules) {
@@ -126,12 +133,19 @@ export function checkRepositoryRules(repository: RepositoryIdentity, evaluator: 
   }
   // The credential is the repository role's alone: bound a second time, to another host such as the git
   // host, or for another role, it would let an agent push with it, to the default branch among others.
+  // A credential minted from the same key is the same credential: it can be given the same repository and permissions.
   const credentials = bindings.filter((binding) => binding.hosts.includes(repository.host)).map((binding) => binding.secret);
   for (const binding of bindings) {
-    if (!credentials.includes(binding.secret)) continue;
+    const same = credentials.find((credential) => sameSecretSource(credential, binding.secret, minted));
+    if (same === undefined) continue;
     // A binding at the repository host itself is held to its role above.
     const elsewhere = binding.hosts.filter((host) => host !== repository.host);
-    if (elsewhere.length > 0) problems.push(`the secret "${binding.secret}" is the repository host's credential and is also bound to ${elsewhere.join(', ')}`);
+    if (elsewhere.length === 0) continue;
+    problems.push(
+      same === binding.secret
+        ? `the secret "${binding.secret}" is the repository host's credential and is also bound to ${elsewhere.join(', ')}`
+        : `the secret "${binding.secret}" is minted from the same key as "${same}", the repository host's credential, and is bound to ${elsewhere.join(', ')}`,
+    );
   }
   if (!bindings.some((binding) => binding.hosts.includes(repository.host) && binding.roles.includes(repository.role))) {
     problems.push(`no secret is bound to the repository host for role "${repository.role}"`);

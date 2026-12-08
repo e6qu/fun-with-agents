@@ -297,13 +297,25 @@ https://e6qu.github.io/fun-with-agents/demo/ runs the browser host from static f
   system if "Remember key" is ticked. Any script the page runs can read it: use a key
   with low limits. An optional Claude "Workspace ID"
   (https://platform.claude.com/settings/workspaces) is sent as the `anthropic-workspace-id` header.
+- **CORS.** The page calls the vendor's API from the browser, which works only where that API
+  allows a call from another origin: it must answer the preflight `OPTIONS` with
+  `Access-Control-Allow-Origin` (the page's origin or `*`), `Access-Control-Allow-Methods: POST` and
+  `Access-Control-Allow-Headers` listing what the call sends (`content-type`, `x-api-key` or
+  `authorization`, the version and idempotency headers). Anthropic's API does so for a call marked
+  `anthropic-dangerous-direct-browser-access: true`, which the page sends. A gateway or API that
+  does not answer so fails with a network error. In practice, put a backend between: a proxy that
+  holds the key and answers CORS for the page alone, such as `fwa relay` (Browser host above). The
+  chooser says this under "Needs CORS".
 - A reload continues the session, asking for the key again unless it is remembered. Past the stored
   workspace's size limit the page says so and goes on in memory until the next reload. "Clear data",
   in the chooser's footer or the session's top bar, deletes the demo's sessions and keys after
   asking.
 - **Sessions.** The Sessions side bar (Alt+3) lists the sessions kept in this browser, pins them and
-  makes a new one, each with a workspace of its own. `?session=<name>` opens one, and `?sessions`
-  lists them. Shared workspaces need `fwa serve --sessions --sandboxes`.
+  makes a new one, each with a workspace of its own. A new session is named for you and started as
+  the one before it, without a reload and, with the scripted demo or a remembered key, without a
+  question. "Use your API key" or "Scripted demo" in the top bar starts a session the other way.
+  Back and Forward move between sessions. `?session=<name>` opens one, and `?sessions` lists them.
+  Shared workspaces need `fwa serve --sessions --sandboxes`.
 - Static hosting cannot send headers, so the sandbox is an opaque frame on the same site, not a
   second origin, the page stores the workspace, and the policy is a `<meta>` tag, which cannot stop
   other sites from framing the page.

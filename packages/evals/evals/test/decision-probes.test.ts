@@ -137,6 +137,30 @@ test('27.4: decision hooks at one point that ask the same service are asked in o
   }
 });
 
+test('27.4: a budget counts distinct calls: a call the gate denied is denied again however often it is repeated, past the budget too', async () => {
+  const service = standIn(() => 0.99);
+  // A call repeated a few times more ends the turn as a loop (26.2); that is another bound.
+  const commands = ['echo one', 'echo two', 'echo three', 'echo one', 'echo four'];
+  const scripted = scriptedProvider('anthropic', [...commands.map((command, index) => reply(call(`c${index}`, 'shell', { command }))), reply(say('Done.'))]);
+  const opened = await open(tempDirectory('probes-budget-repeat'), config(hooks(ACT, ['destructive-command'])), scripted.provider, service.fetch, ENVIRONMENT);
+  try {
+    opened.session.send('Run the commands.', 'Next');
+    await settled(opened);
+    const records = decisions(log(opened));
+    // Three distinct denials spend the budget; the repeat is denied in Act and spends nothing; a new call past the budget is asked in shadow.
+    assert.deepEqual(
+      records.map((record) => [record.mode.kind, record.budget]),
+      [['Act', 'Within'], ['Act', 'Within'], ['Act', 'Within'], ['Act', 'Within'], ['Shadow', 'Spent']],
+    );
+    const told = toolResults(scripted.requests[commands.length]!.items);
+    assert.equal(told.filter((result) => /would delete or overwrite work/.test(result)).length, 4, 'the repeat of a denied call was denied');
+    assert.ok(told.at(-1)!.includes('four'), 'the new call past the budget ran');
+    assert.ok(!told.slice(0, -1).some((result) => /\b(one|two|three)\b/.test(result) && !/would delete/.test(result)), 'no denied call ran');
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
 test('27.4: past its budget for the user turn a gate is asked in shadow: the call runs, the record says why, and the next turn starts afresh', async () => {
   const service = standIn(() => 0.99);
   const commands = ['echo one', 'echo two', 'echo three', 'echo four'];

@@ -33,12 +33,25 @@ function me(): number {
  * own in its place.
  */
 export function sandboxesProblem(sandboxes: string): Option<string> {
-  if (!existsSync(sandboxes)) return none;
-  const found = statSync(sandboxes);
+  return holderProblem(sandboxes, 'sandboxes', "a sandbox's");
+}
+
+/**
+ * The same for a directory of sessions (`serve --sessions`): a session's directory holds its log, its
+ * terminals and its files, and another user who could put a directory of theirs in its place would be
+ * served what the session wrote there, and could plant a session for the page to open.
+ */
+export function sessionsDirectoryProblem(sessions: string): Option<string> {
+  return holderProblem(sessions, 'sessions', "a session's");
+}
+
+function holderProblem(directory: string, kept: string, whose: string): Option<string> {
+  if (!existsSync(directory)) return none;
+  const found = statSync(directory);
   const user = me();
-  if (found.uid !== user && found.uid !== 0) return some(`${sandboxes} belongs to another user (${found.uid}): keep sandboxes in a directory of your own`);
+  if (found.uid !== user && found.uid !== 0) return some(`${directory} belongs to another user (${found.uid}): keep ${kept} in a directory of your own`);
   if ((found.mode & WRITABLE_BY_OTHERS) !== 0 && (found.mode & STICKY) === 0) {
-    return some(`${sandboxes} may be written by other users (mode ${mode(found.mode)}) and is not sticky, so one of them could put a directory of theirs in place of a sandbox's: keep sandboxes in a directory of your own`);
+    return some(`${directory} may be written by other users (mode ${mode(found.mode)}) and is not sticky, so one of them could put a directory of theirs in place of ${whose}: keep ${kept} in a directory of your own`);
   }
   return none;
 }

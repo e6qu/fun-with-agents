@@ -3,23 +3,24 @@
 
 import { EventSeq, MicroUsd, TokenCount } from '../base/brand.ts';
 import { shareOf } from '../delegation/plan.ts';
-import type { HookName, Millis } from '../base/brand.ts';
+import type { EffectId, HookName, Millis } from '../base/brand.ts';
 import type { AgentEvent } from './events.ts';
 import { assistantText } from './context.ts';
 import { closeRound, emptyLoopState, recordCall, recordEdit } from '../control/loops.ts';
 import { usageCost, usageTotal } from './model.ts';
+import type { ModelRef } from './model.ts';
 import type { AgentParameters } from '../domain/params.ts';
 import { hashText, payloadHash } from '../base/payload.ts';
 import { describeDenial } from '../control/policy-types.ts';
 import { authorize } from '../control/policy.ts';
 import { judgeHookAnswer } from '../control/hooks.ts';
-import type { HookAnswer, HookJudgement, HookRef } from '../control/hooks.ts';
+import type { HookAnswer, HookEvent, HookJudgement, HookRef } from '../control/hooks.ts';
 import { callKey } from './protocol.ts';
 import type { CallRef } from './protocol.ts';
-import { briefHash, invocationHash } from './render.ts';
+import { briefHash, hookSubject, invocationHash } from './render.ts';
 import { isNonEmpty, none, some } from '../base/result.ts';
-import type { NonEmptyArray } from '../base/result.ts';
-import type { AgentState, ChildRecord, Counters, HookActs, Fingerprint, LoopState, Phase, Slot, SlotOutcome, SlotStage } from './state.ts';
+import type { NonEmptyArray, Option } from '../base/result.ts';
+import type { AgentState, ChildRecord, Counters, HookActs, Fingerprint, LoopState, OpenModelCall, Phase, Slot, SlotOutcome, SlotStage } from './state.ts';
 import type { ToolInvocation } from '../domain/tools.ts';
 import type { FileChange } from '../domain/workspace.ts';
 import { recordFiles } from '../control/read-before-write.ts';
@@ -31,6 +32,19 @@ export function seqOf(value: number): EventSeq {
   throw new Error(`not an event sequence number: ${value}`);
 }
 
+/**
+ * The model a call was sent to. A call answered again after a restart is re-sent to the agent's model
+ * (8.5); a checkpoint an older build wrote may not have recorded the call, and that is the model it
+ * was sent to.
+ */
+function calledModel(state: AgentState, effect: EffectId): ModelRef {
+  return state.modelCalls.find((open) => open.effect === effect)?.model ?? state.model;
+}
+
+function answered(state: AgentState, effect: EffectId): readonly OpenModelCall[] {
+  return state.modelCalls.filter((open) => open.effect !== effect);
+}
+
 export function initialState(parameters: AgentParameters, zero: Millis): AgentState {
   return {
     seq: seqOf(0),
@@ -39,6 +53,7 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
     asides: [],
     epoch: { index: 0, fromSeq: seqOf(0), summary: { kind: 'NoSummary' } },
     model: parameters.role.model,
+    modelCalls: [],
     layer: parameters.layer,
     counters: {
       userTurns: 0,
@@ -47,6 +62,7 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
       tokens: 0,
       spend: 0,
       spawns: 0,
+      delegated: 0,
       stopDenialsThisUserTurn: 0,
       toolDenialsThisUserTurn: 0,
       hookActsThisUserTurn: [],
@@ -161,8 +177,28 @@ export function slotGateJudgement(parameters: AgentParameters, hook: HookRef, re
   return allowed.ok ? judged : { kind: 'Deny', reason: `the rewritten call is not allowed: ${describeDenial(allowed.error)}` };
 }
 
-function countedAct(acts: readonly HookActs[], hook: HookName): readonly HookActs[] {
-  return acts.some((entry) => entry.hook === hook) ? acts.map((entry) => (entry.hook === hook ? { hook, acts: entry.acts + 1 } : entry)) : [...acts, { hook, acts: 1 }];
+/**
+ * A hook's act counted against its budget (27.4). A denial of what it already
+ * denied in this user turn is not counted again; a new denial is kept, so that
+ * a repeat of it is denied once the budget is spent.
+ */
+function countedAct(acts: readonly HookActs[], hook: HookName, denied: Option<Sha256>): readonly HookActs[] {
+  const entry = acts.find((candidate) => candidate.hook === hook) ?? { hook, acts: 0, denied: [] };
+  if (denied.kind === 'Some' && entry.denied.includes(denied.value)) return acts;
+  const counted: HookActs = { hook, acts: entry.acts + 1, denied: denied.kind === 'Some' ? [...entry.denied, denied.value] : entry.denied };
+  return acts.some((candidate) => candidate.hook === hook) ? acts.map((candidate) => (candidate.hook === hook ? counted : candidate)) : [...acts, counted];
+}
+
+/** What the gate that asked for `effect` tells its hooks, wherever the gate is. */
+function gateEvent(state: AgentState, effect: EffectId): Option<HookEvent> {
+  if (state.hold.kind === 'Held' && state.hold.gate.effect === effect) return some(state.hold.gate.event);
+  const aside = state.asides.find((candidate) => candidate.gate.effect === effect);
+  if (aside !== undefined) return some(aside.gate.event);
+  if (state.phase.kind !== 'AwaitingTools') return none;
+  for (const slot of state.phase.slots) {
+    if ((slot.stage.kind === 'BeforeHooks' || slot.stage.kind === 'AfterHooks') && slot.stage.gate.effect === effect) return some(slot.stage.gate.event);
+  }
+  return none;
 }
 
 function startUserTurn(counters: Counters, at: Millis): Counters {
@@ -177,6 +213,19 @@ function startUserTurn(counters: Counters, at: Millis): Counters {
     userTurnStartedAt: at,
     sessionStartedAt: counters.userTurns === 0 ? at : counters.sessionStartedAt,
   };
+}
+
+/**
+ * A turn that mail opened in a root agent at rest, a child's report or its
+ * message: part of the user turn that set the children going, not a new one.
+ * Its counters go on (D4.4): a model that had a child keep writing to it
+ * would otherwise have a fresh round of model turns, denials and hook budgets
+ * for each message, from one message of the user's. Only the wall time is
+ * counted from now: the time the agent waited for its children was not its
+ * own, and each child has its own.
+ */
+function continueUserTurn(counters: Counters, at: Millis): Counters {
+  return { ...counters, userTurnStartedAt: at };
 }
 
 function atRest(phase: Phase): boolean {
@@ -344,7 +393,8 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
           phase: { kind: 'Ready' },
           completion: 'Open',
           unseen: noneUnseen,
-          counters: startUserTurn(settled, event.at),
+          // An agent's first turn, opened by its brief, is its user turn; a root's later turn opened by mail goes on with its user turn.
+          counters: state.phase.kind === 'Idle' ? startUserTurn(settled, event.at) : continueUserTurn(settled, event.at),
           loop: { ...loop, warned: [], polls: [], roundsWithoutProgress: 0, progressThisRound: true },
         };
       }
@@ -352,15 +402,17 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
     }
 
     case 'model_call': {
+      const modelCalls = [...state.modelCalls.filter((open) => open.effect !== event.effect), { effect: event.effect, model: event.model }];
       if (event.purpose === 'Summary') {
         // What the summary may fold away is still unseen: only a turn request shows input to the model as it was sent.
-        return { ...next, completion: 'Open', phase: { kind: 'Compacting', effect: event.effect, fromSeq: event.fromSeq, switchTo: event.switchTo } };
+        return { ...next, modelCalls, completion: 'Open', phase: { kind: 'Compacting', effect: event.effect, fromSeq: event.fromSeq, switchTo: event.switchTo } };
       }
       // A handoff keeps no rounds: the next epoch starts from the plan file alone.
       const keep = parameters.compaction.mode === 'Handoff' ? 0 : parameters.compaction.keepRecentRounds;
       const recentRounds = keep === 0 ? [] : [...state.recentRounds, event.seq].slice(-keep);
       return {
         ...next,
+        modelCalls,
         phase: { kind: 'AwaitingModel', effect: event.effect, fromSeq: event.fromSeq },
         steering: 'None',
         unseen: noneUnseen,
@@ -375,9 +427,10 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       const counters: Counters = {
         ...next.counters,
         tokens: next.counters.tokens + usageTotal(usage),
-        spend: next.counters.spend + usageCost(usage, state.model.pricing),
+        spend: next.counters.spend + usageCost(usage, calledModel(state, event.effect).pricing),
       };
-      if (state.phase.kind === 'Compacting') return { ...next, counters };
+      const modelCalls = answered(state, event.effect);
+      if (state.phase.kind === 'Compacting') return { ...next, modelCalls, counters };
       const slots: Slot[] = [];
       for (const part of event.message.parts) {
         if (part.kind === 'ToolUse') {
@@ -386,6 +439,7 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       }
       return {
         ...next,
+        modelCalls,
         counters: {
           ...counters,
           modelTurnsThisUserTurn: counters.modelTurnsThisUserTurn + 1,
@@ -417,11 +471,13 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       const changed = event.answer.kind === 'Ran' ? event.answer.changes.length : 0;
       // 27.4: a hook's denials and added context are what its budget is counted against.
       const acted = event.answer.kind === 'Verdict' && (event.answer.verdict.kind === 'Deny' || event.answer.verdict.kind === 'AddContext');
+      const gated = gateEvent(state, event.effect);
+      const deniedNow = event.answer.kind === 'Verdict' && event.answer.verdict.kind === 'Deny' && gated.kind === 'Some' ? hookSubject(gated.value) : none;
       const counters: Counters = {
         ...next.counters,
         stopDenialsThisUserTurn: next.counters.stopDenialsThisUserTurn + (denied ? 1 : 0),
         filesChangedThisUserTurn: next.counters.filesChangedThisUserTurn + changed,
-        hookActsThisUserTurn: acted ? countedAct(next.counters.hookActsThisUserTurn, event.hook.hook) : next.counters.hookActsThisUserTurn,
+        hookActsThisUserTurn: acted ? countedAct(next.counters.hookActsThisUserTurn, event.hook.hook, deniedNow) : next.counters.hookActsThisUserTurn,
       };
       if (state.hold.kind === 'Held' && state.hold.gate.effect === event.effect) {
         // A denied end sends the agent back to the model (H6): the round that said so, or the acceptance checks
@@ -475,11 +531,15 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
         }
         return { ...next, todo, instructions: 'Loaded', phase: { kind: 'AwaitingTools', slots } };
       }
+      // A workflow's nodes are agents started (20.8), counted when it is asked for, once: a re-issued call is not asked for again.
+      const asked = findSlot(state, event.ref)?.stage.kind !== 'Running';
+      const nodes = event.invocation.kind === 'SpawnWorkflow' && asked ? event.invocation.workflow.nodes.length : 0;
       // A re-issued run keeps the calls it already made: they are its replay journal.
       return {
         ...next,
         todo,
         loadedTools,
+        counters: nodes === 0 ? next.counters : { ...next.counters, delegated: next.counters.delegated + nodes },
         phase: withSlot(state.phase, event.ref, (slot) => ({
           ...slot,
           stage: slot.stage.kind === 'Running' ? { ...slot.stage, effect: event.effect } : running,
@@ -572,7 +632,13 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
         ...next,
         plan: some({ ...known, workflow: some(event.workflow), released: [...known.released, ...event.tasks] }),
         children: state.children.map((entry) => (entry.id === event.workflow ? { ...entry, budget: { ...entry.budget, tokens: addTokens(entry.budget.tokens, event.reserved.tokens), spend: addSpend(entry.budget.spend, event.reserved.spend) } } : entry)),
-        counters: { ...next.counters, reservedTokens: next.counters.reservedTokens + event.reserved.tokens, reservedSpend: next.counters.reservedSpend + event.reserved.spend },
+        counters: {
+          ...next.counters,
+          reservedTokens: next.counters.reservedTokens + event.reserved.tokens,
+          reservedSpend: next.counters.reservedSpend + event.reserved.spend,
+          // Each task handed on is an agent started (20.8).
+          delegated: next.counters.delegated + event.tasks.filter((released) => known.plan.tasks.some((task) => task.id === released.task && task.work.kind === 'Delegated')).length,
+        },
       };
     }
 
@@ -628,15 +694,17 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       return event.body.kind === 'Cancel' ? { ...next, children: cancelling(state.children, (child) => child.id === event.to) } : next;
 
     case 'error': {
+      if (event.error.kind === 'LateAnswer') return { ...next, modelCalls: answered(state, event.error.effect) };
       if (event.error.kind !== 'LateModelAnswer') return next;
-      // The answer was discarded, but it was paid for (R1). Priced at the current model's rates.
+      // The answer was discarded, but it was paid for (R1), at the rates of the model it was sent to.
       const usage = event.error.usage;
       return {
         ...next,
+        modelCalls: answered(state, event.error.effect),
         counters: {
           ...next.counters,
           tokens: next.counters.tokens + usageTotal(usage),
-          spend: next.counters.spend + usageCost(usage, state.model.pricing),
+          spend: next.counters.spend + usageCost(usage, calledModel(state, event.error.effect).pricing),
         },
       };
     }

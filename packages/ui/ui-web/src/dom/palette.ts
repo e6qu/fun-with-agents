@@ -29,6 +29,11 @@ export class Palette {
     document.body.append(this.dialog);
   }
 
+  /** Removes the dialog from the body (`Page.dispose`). */
+  dispose(): void {
+    this.dialog.remove();
+  }
+
   open(): void {
     if (this.dialog.open) return;
     this.combobox.input.value = '';

@@ -167,8 +167,8 @@ test('32.2: the demo is chosen and started with the keyboard alone, with the foc
     assert.equal(now.shown, true, `the focus is shown on ${JSON.stringify(now)}`);
     stops.push(now.id !== '' ? `#${now.id}` : `${now.tag}:${now.text}`);
   }
-  // Help is behind the info button and two disclosures: the workspace ID and "About the demo" are closed until opened.
-  assert.deepEqual(stops.slice(0, 7), ['#demo-vendor', '#demo-key-info', '#demo-key-input', '#demo-remember', 'summary:Workspace ID', 'button:Start', 'summary:About the demo']);
+  // Help is behind the info button and three disclosures: the workspace ID, what CORS takes and "About the demo" are closed until opened.
+  assert.deepEqual(stops.slice(0, 8), ['#demo-vendor', '#demo-key-info', '#demo-key-input', '#demo-remember', 'summary:Workspace ID', 'summary:Needs CORS; a backend works better', 'button:Start', 'summary:About the demo']);
   // The info button says where the key goes, in its tooltip, which describes the key's field too.
   await page.focus('#demo-key-info');
   const help = await page.locator('#demo-key-info').getAttribute('aria-describedby');

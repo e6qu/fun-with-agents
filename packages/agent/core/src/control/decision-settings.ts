@@ -54,9 +54,14 @@ export interface DecisionHookSpec {
  */
 export type DecisionBudget = { readonly kind: 'Unlimited' } | { readonly kind: 'PerUserTurn'; readonly acts: Count };
 
-/** The mode a hook is asked in now: its own, or shadow once its budget for the user turn is spent. */
-export function budgetedMode(spec: DecisionHookSpec, actedThisUserTurn: number): { readonly mode: DecisionMode; readonly budget: 'Within' | 'Spent' } {
-  const spent = spec.mode.kind === 'Act' && spec.budget.kind === 'PerUserTurn' && actedThisUserTurn >= spec.budget.acts;
+/**
+ * The mode a hook is asked in now: its own, or shadow once its budget for the
+ * user turn is spent. A budget counts distinct things done: asked again about
+ * a call or a brief it already denied in this user turn (`deniedAlready`), a
+ * hook is asked in its own mode, and denying it again spends nothing.
+ */
+export function budgetedMode(spec: DecisionHookSpec, actedThisUserTurn: number, deniedAlready: boolean): { readonly mode: DecisionMode; readonly budget: 'Within' | 'Spent' } {
+  const spent = spec.mode.kind === 'Act' && spec.budget.kind === 'PerUserTurn' && actedThisUserTurn >= spec.budget.acts && !deniedAlready;
   return spent ? { mode: { kind: 'Shadow' }, budget: 'Spent' } : { mode: spec.mode, budget: 'Within' };
 }
 

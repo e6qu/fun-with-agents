@@ -3,7 +3,7 @@
 // the pins kept with the sessions.
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -102,6 +102,50 @@ function lockHeld(file: string): boolean {
     look.close();
   }
 }
+
+test('32.6: the sessions, each session and its workspace are the user\'s alone; pins are written as a new file, never through a link left where the partial one goes; a directory of sessions others may change is refused', async () => {
+  const served = await serveHome('home-private', scriptedProvider('anthropic', []).provider);
+  try {
+    const answer = await ask(served.base, { kind: 'NewSession', name: 'a', workspace: none });
+    assert.equal(answer.kind, 'Done');
+    for (const directory of [served.directory, join(served.directory, 'a'), join(served.directory, 'a', 'workspace')]) {
+      assert.equal(statSync(directory).mode & 0o777, 0o700, `${directory} is the user's alone`);
+    }
+
+    const outside = join(tempDirectory('home-private-outside'), 'kept.txt');
+    writeFileSync(outside, 'not to be written');
+    symlinkSync(outside, join(served.directory, `pins.json.${process.pid}.partial`));
+    const pinned = await ask(served.base, { kind: 'Pin', target: { kind: 'Session', name: 'a' }, pinned: true });
+    assert.equal(pinned.kind, 'Done');
+    assert.equal(readFileSync(outside, 'utf8'), 'not to be written', 'the link is removed, not written through');
+    const pins = join(served.directory, 'pins.json');
+    assert.equal(lstatSync(pins).isFile(), true);
+    assert.equal(statSync(pins).mode & 0o077, 0, 'pins.json is the user\'s alone');
+  } finally {
+    await served.close();
+  }
+
+  const home = (sessions: string): SessionsHome =>
+    new SessionsHome({
+      sessions,
+      sandboxes: none,
+      token: TOKEN,
+      followQueue: 10,
+      log: observer(silentTelemetry, 'server', () => Date.now()),
+      openSession: () => Promise.reject(new Error('never opened')),
+      makeWorkspace: () => Promise.reject(new Error('never made')),
+      startWorkspace: () => Promise.reject(new Error('never started')),
+    });
+  // One left open to others to read, as a umask of 0 would make it, is closed.
+  const open = tempDirectory('home-open');
+  chmodSync(open, 0o755);
+  home(open);
+  assert.equal(statSync(open).mode & 0o777, 0o700);
+  const shared = tempDirectory('home-shared');
+  chmodSync(shared, 0o777);
+  assert.throws(() => home(shared), /may be written by other users .* and is not sticky/);
+  assert.equal(statSync(shared).mode & 0o777, 0o777, 'a directory refused is left as it was');
+});
 
 test('32.6, K2: a session that could not be made lets go of its lock, so one made again with its name takes the lock on the new directory', async () => {
   const directory = tempDirectory('home-made-again');

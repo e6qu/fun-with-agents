@@ -166,6 +166,9 @@ test('DM7: a judged check is settled by a decided answer in Act mode, and goes t
   assert.equal(fail.kind, 'Fail');
   assert.equal(judgeStep(record(outcomeOf(p(0.5), T), ACT_GO_ON)).kind, 'AskJudge');
   assert.equal(judgeStep(record({ kind: 'Undecided', why: { kind: 'StateTooLarge', bytes: 900, limit: 100 } }, ACT_GO_ON)).kind, 'AskJudge');
+  const tooLarge = judgeStep(record({ kind: 'Undecided', why: { kind: 'StateTooLarge', bytes: 900, limit: 100 } }, ACT_STOP));
+  assert.equal(tooLarge.kind, 'Fail', 'a state too large to send is no answer, and the configuration says the check is not judged then');
+  assert.match(tooLarge.kind === 'Fail' ? tooLarge.reason : '', /the state is 900 bytes, over the decision service's limit of 100/);
   assert.equal(judgeStep(record(UNAVAILABLE, ACT_GO_ON)).kind, 'AskJudge');
   assert.equal(judgeStep(record(UNAVAILABLE, ACT_STOP)).kind, 'Fail', 'no answer, and the configuration says the check is not judged then');
   for (const outcome of [outcomeOf(p(0.99), T), outcomeOf(p(0.01), T)]) assert.equal(judgeStep(record(outcome, SHADOW)).kind, 'AskJudge', 'shadow asks the judge too');
@@ -363,8 +366,9 @@ test('27.4: a hook in Act mode is asked in shadow once it has acted as often as 
   const parsed = Count.parse(2);
   if (!parsed.ok) throw new Error('not a count');
   const two = { kind: 'PerUserTurn', acts: parsed.value } as const;
-  assert.deepEqual(budgetedMode(spec(ACT_GO_ON, two), 1), { mode: ACT_GO_ON, budget: 'Within' });
-  assert.deepEqual(budgetedMode(spec(ACT_GO_ON, two), 2), { mode: SHADOW, budget: 'Spent' });
-  assert.deepEqual(budgetedMode(spec(ACT_GO_ON, { kind: 'Unlimited' }), 99), { mode: ACT_GO_ON, budget: 'Within' });
-  assert.deepEqual(budgetedMode(spec(SHADOW, two), 5), { mode: SHADOW, budget: 'Within' }, 'a hook in shadow spends nothing');
+  assert.deepEqual(budgetedMode(spec(ACT_GO_ON, two), 1, false), { mode: ACT_GO_ON, budget: 'Within' });
+  assert.deepEqual(budgetedMode(spec(ACT_GO_ON, two), 2, false), { mode: SHADOW, budget: 'Spent' });
+  assert.deepEqual(budgetedMode(spec(ACT_GO_ON, { kind: 'Unlimited' }), 99, false), { mode: ACT_GO_ON, budget: 'Within' });
+  assert.deepEqual(budgetedMode(spec(SHADOW, two), 5, false), { mode: SHADOW, budget: 'Within' }, 'a hook in shadow spends nothing');
+  assert.deepEqual(budgetedMode(spec(ACT_GO_ON, two), 2, true), { mode: ACT_GO_ON, budget: 'Within' }, 'what it already denied is denied again, its budget spent or not');
 });

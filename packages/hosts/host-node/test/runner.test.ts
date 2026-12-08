@@ -97,7 +97,9 @@ function binding(self: ActorId): ActorBinding<Ledger, LedgerMessage, LedgerEvent
 }
 
 interface Rig {
+  /** Each timer asked for; one cancelled does nothing when fired. */
   readonly timers: (() => void)[];
+  readonly delays: number[];
   readonly performed: string[];
   readonly expired: string[];
   host(perform: RunnerHost<LedgerEvent>['perform'], store: Store): RunnerHost<LedgerEvent>;
@@ -105,20 +107,28 @@ interface Rig {
 
 function rig(): Rig {
   const timers: (() => void)[] = [];
+  const delays: number[] = [];
   const performed: string[] = [];
   const expired: string[] = [];
   let clock = 1_000;
   return {
     timers,
+    delays,
     performed,
     expired,
     host: (perform, store) => ({
       store,
       timers: {
         now: () => millis((clock += 10)),
-        after: (_delay, fire) => {
-          timers.push(fire);
-          return () => undefined;
+        after: (delay, fire) => {
+          let cancelled = false;
+          timers.push(() => {
+            if (!cancelled) fire();
+          });
+          delays.push(delay);
+          return () => {
+            cancelled = true;
+          };
         },
       },
       perform: (id, effect) => {
@@ -271,6 +281,27 @@ test('an awaited effect that passes its deadline fails once, and the host is tol
   assert.deepEqual(store.pendingEffects(main), []);
   r.timers[0]?.();
   assert.deepEqual(runner.state.failed, ['main#0:timer'], 'the deadline does not fire twice');
+});
+
+test('K4: an awaited effect whose work starts late has its whole deadline from the start, not from when it was asked for', () => {
+  const store = fresh('runner-started');
+  const r = rig();
+  const runner = new ActorRunner(binding(main), r.host(never, store));
+  runner.start();
+  runner.deliver({ kind: 'Ask' });
+  assert.deepEqual(r.delays, [1_000]);
+  // The work waited its turn (a program behind others in the realm) and starts now: its deadline counts again, whole.
+  runner.workStarted(effectOf('main#0:timer'));
+  assert.deepEqual(r.delays, [1_000, 1_000]);
+  r.timers[0]?.();
+  assert.deepEqual(r.expired, [], 'the deadline counted from the request no longer fires');
+  assert.deepEqual(runner.state.failed, []);
+  r.timers[1]?.();
+  assert.deepEqual(r.expired, ['main#0:timer'], 'the deadline counted from the start does');
+  assert.deepEqual(runner.state.failed, ['main#0:timer']);
+  // Once answered or expired, a late start changes nothing.
+  runner.workStarted(effectOf('main#0:timer'));
+  assert.equal(r.delays.length, 2);
 });
 
 test('a store written with another layout is refused', () => {

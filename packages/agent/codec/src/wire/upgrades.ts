@@ -109,3 +109,19 @@ export function addHookAsks(text: string): string {
       return text;
   }
 }
+
+/**
+ * Version 9 to 10 (R1): an agent's state holds the model calls not yet answered, each with the model it
+ * was sent to, so that an answer is priced at that model's rates. A checkpoint written before holds the
+ * one its phase awaits, sent to the agent's model then; no other could still be answered by the time a
+ * build that reads this version has started, since a restart re-sends what was awaited (8.5).
+ */
+export function addModelCalls(text: string): string {
+  const event = bag(JSON.parse(text), 'event');
+  if (event['kind'] !== 'checkpoint') return text;
+  const state = bag(event['state'], 'state');
+  if ('modelCalls' in state) return text;
+  const phase = bag(state['phase'], 'phase');
+  const awaited = phase['kind'] === 'AwaitingModel' || phase['kind'] === 'Compacting' ? [{ effect: phase['effect'], model: state['model'] }] : [];
+  return JSON.stringify({ ...event, state: { ...state, modelCalls: awaited } });
+}

@@ -1,5 +1,5 @@
 // The sessions of a server of many (design 32.6), for every reader: the home
-// page, the Sessions side bar, and the dialog that names a new session, with
+// page, the Sessions side bar, and the button that makes a new session, with
 // no WCAG 2.2 AA violation, the keyboard reaching each, and what a pin did
 // said to a screen reader.
 
@@ -29,7 +29,7 @@ async function focusedKey(page: Page): Promise<string> {
   });
 }
 
-test('32.6, UI2, UI3: axe finds no WCAG 2.2 AA violation on the home page, in the Sessions side bar or in the new-session dialog, light and dark, wide and on a phone; the targets are large enough, the keyboard reaches each row and pin, and a pin is said', async () => {
+test('32.6, UI2, UI3: axe finds no WCAG 2.2 AA violation on the home page, or in the Sessions side bar, light and dark, wide and on a phone; the targets are large enough, the keyboard reaches each row and pin, and a pin is said', async () => {
   const scripted = scriptedProvider('anthropic', [reply(say('Done.')), reply(say('Done.'))]);
   const served = await serveHome('a11y-sessions-home', scripted.provider);
   const browser = await chromium.launch();
@@ -65,13 +65,6 @@ test('32.6, UI2, UI3: axe finds no WCAG 2.2 AA violation on the home page, in th
         }
         // The theme button, in the page's header, has no key of its own.
         assert.deepEqual(order.slice(0, 7), ['', 'sessions-new', 'sessions-refresh', 'session:second', 'pin:Session:second', 'session:first', 'pin:Session:first'], `Tab goes through the header, the tools, then each session and its pin, pinned first: ${order.join(', ')}`);
-
-        // The new-session dialog.
-        await page.click('#sessions-new');
-        await page.waitForSelector('#new-session-name', { timeout: WAIT_MS });
-        assert.equal(await focusedKey(page), 'new-session-name', 'the dialog puts the focus in its field');
-        await noViolations(page, `the new-session dialog, ${at}`);
-        await page.keyboard.press('Escape');
 
         if (width === 1280) {
           // A pin is said politely, and the pinned row's pin says it is pressed.

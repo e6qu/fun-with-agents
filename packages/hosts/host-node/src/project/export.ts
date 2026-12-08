@@ -10,7 +10,7 @@ import { deflateSync } from 'node:zlib';
 import { MISSING_BLOB, err, filePatch, hashBytes, isNonEmpty, manifestChanges, ok, protectsPath, textOf } from '@fwa/core';
 import type { FilePair, LayerId, ProjectProtectedPath, Result, Sha256 } from '@fwa/core';
 import type { Project } from '@fwa/runtime';
-import { hiddenPatterns, readListed, scanDirectory } from './scan.ts';
+import { hiddenPatterns, importLeavesOut, isGitName, readListed, scanDirectory } from './scan.ts';
 import type { ImportLimits } from './scan.ts';
 
 /** The id git gives a blob: the SHA-1 of `blob <size>\0` and the content. */
@@ -79,7 +79,15 @@ export function exportGuard(paths: readonly ProjectProtectedPath[]): ExportGuard
 export interface Exported {
   readonly files: number;
   readonly hidden: readonly string[];
+  /**
+   * The changed paths it left alone because an import never copies such a path, each with why: one in
+   * a `.git` directory, and, written into a directory, one that directory's `.gitignore` files ignore.
+   * The session could make such a file; carried out, it would change what git or a tool runs there.
+   */
+  readonly leftOut: readonly string[];
 }
+
+const IN_GIT = 'it is in a .git directory, which an import never copies';
 
 /** Whether a ReadOnly or Hidden entry covers `path`, in any letter case, as the workspace's zones read them. */
 const matchesAny = (patterns: readonly string[], path: string): boolean => patterns.some((pattern) => protectsPath(pattern, path));
@@ -114,14 +122,20 @@ export async function exportPatch(project: Project, file: string, guard: ExportG
   if (!checked.ok) return checked;
   const encoder = new TextEncoder();
   let files = 0;
+  const leftOut: string[] = [];
   const written = await replaceFile(file, (descriptor) =>
     project.eachPair(layer, sealed, (pair) => {
       if (matchesAny(guard.hidden, pair.path)) return;
+      // `git apply` refuses such a path, but `patch` would write it.
+      if (pair.path.split('/').some(isGitName)) {
+        leftOut.push(`${pair.path}: ${IN_GIT}`);
+        return;
+      }
       writeAll(descriptor, encoder.encode(pairPatch(pair)));
       files++;
     }),
   );
-  return written.ok ? ok({ files, hidden: checked.value }) : written;
+  return written.ok ? ok({ files, hidden: checked.value, leftOut }) : written;
 }
 
 /** What a path in the directory holds now: the hash of a regular file, `Absent`, or something an export does not write over. */
@@ -178,10 +192,18 @@ export async function exportTo(project: Project, directory: string, limits: Impo
   const scanned = scanDirectory(directory, limits, guard.hidden);
   if (!scanned.ok) return err(`${directory} cannot be compared with the import: ${scanned.error}`);
   const root = scanned.value.root;
-  // First pass: what each changed file was and is to be, by hash; nothing is written yet.
+  // First pass: what each changed file was and is to be, by hash; nothing is written yet. A path an import
+  // never copies is never written: one in `.git` would be git's own configuration, and one git ignores,
+  // such as a virtual environment's, is code something else runs. Neither shows in `git status`.
   const planned: Planned[] = [];
+  const leftOut = new Map<string, string>();
   const listed = await project.eachPair(layer, move.sealed, (pair) => {
     if (matchesAny(guard.hidden, pair.path)) return;
+    const leaves = importLeavesOut(root, pair.path);
+    if (leaves.kind === 'Some') {
+      leftOut.set(pair.path, leaves.value);
+      return;
+    }
     planned.push({ path: pair.path, before: hashOf(pair.before), after: hashOf(pair.after) });
   });
   if (!listed.ok) return listed;
@@ -211,7 +233,7 @@ export async function exportTo(project: Project, directory: string, limits: Impo
   // Second pass: each file read from the session and written, one at a time.
   let files = 0;
   const written = await project.eachPair(layer, move.sealed, async (pair) => {
-    if (matchesAny(guard.hidden, pair.path)) return;
+    if (matchesAny(guard.hidden, pair.path) || leftOut.has(pair.path)) return;
     files++;
     const target = join(root, ...pair.path.split('/'));
     if (pair.after.kind === 'None') {
@@ -225,6 +247,6 @@ export async function exportTo(project: Project, directory: string, limits: Impo
       return ok(null);
     });
   });
-  return written.ok ? ok({ files, hidden: checked.value }) : written;
+  return written.ok ? ok({ files, hidden: checked.value, leftOut: [...leftOut.entries()].map(([path, why]) => `${path}: ${why}`) }) : written;
 }
 

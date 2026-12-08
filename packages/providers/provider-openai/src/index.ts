@@ -221,7 +221,20 @@ export function openaiProvider(): ModelProvider {
       // The address is stated here so that nothing in the environment can redirect the request.
       // The SDK refuses to start in a browser or a browser's Worker unless told to, because a key there can be read by
       // the page. This client is given no key: the placeholder is all it holds on any host (E5), so the refusal is lifted.
-      const client = new OpenAI({ apiKey: PLACEHOLDER_KEY, baseURL: API_BASE, fetch: context.fetch, maxRetries: 0, dangerouslyAllowBrowser: true });
+      // C1.3: every option the SDK would otherwise read from a variable is stated; OPENAI_CUSTOM_HEADERS, which no option
+      // overrides, is the host's to keep from it.
+      const client = new OpenAI({
+        apiKey: PLACEHOLDER_KEY,
+        baseURL: API_BASE,
+        fetch: context.fetch,
+        maxRetries: 0,
+        dangerouslyAllowBrowser: true,
+        organization: null,
+        project: null,
+        adminAPIKey: null,
+        webhookSecret: null,
+        logLevel: 'off',
+      });
       let tools: FunctionTool[];
       try {
         tools = toolsOf(request);

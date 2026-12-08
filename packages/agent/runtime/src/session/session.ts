@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, CONFIGURED_DECISIONS, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, budgetedMode, effectiveDecideFirst, hookActs, probeStep, currentRequest, reportOutcome, reportRecords, sameDecisionSettings, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, haltEvents, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, CONFIGURED_DECISIONS, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, budgetedMode, deniedBefore, effectiveDecideFirst, hookActs, hookSubject, probeStep, currentRequest, reportOutcome, reportRecords, sameDecisionSettings, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, haltEvents, haltedWorkflowGrowth, haltedWorkflowReports, workflowHaltEvents, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   DecisionHookSpec,
   DecisionMode,
@@ -15,6 +15,7 @@ import type {
   MailBody,
   TaskResult,
   WorkflowEvent,
+  WorkflowHaltReason,
   WorkflowMessage,
   WorkflowParameters,
   WorkflowState,
@@ -82,6 +83,7 @@ import { factErrorCodec, queryOutputCodec } from '@fwa/facts/pure';
 import { actorSpec } from './actor-spec.ts';
 import { chooseModel, modelOffer } from './model-choice.ts';
 import type { ModelOffer } from './model-choice.ts';
+import { configShown, eventShown, stateShown } from './self-view.ts';
 import { agentParameters, decideFirstThresholds, decisionService, hiddenDecisionSettings, publicConfigJson } from '../config/config.ts';
 import type { Config } from '../config/config.ts';
 import { applyDecisionChange, decisionsView } from './decision-changes.ts';
@@ -272,10 +274,6 @@ function toolStatus(outcome: ToolRunOutcome): SpanStatus {
 }
 
 /** A run asked for in a span carries it to the realm (OB2); one asked for outside any is sent without. */
-function traceArgument(trace: Option<TraceContext>): [] | [TraceContext] {
-  return trace.kind === 'Some' ? [trace.value] : [];
-}
-
 function retryable(failure: ModelFailure): boolean {
   return failure.kind === 'ProviderError' && (failure.status === 0 || failure.status === 408 || failure.status === 429 || failure.status >= 500);
 }
@@ -474,14 +472,17 @@ export class Session {
         priorityOf: (message) => (message.kind === 'CancelRequested' || message.kind === 'Resumed' ? 'Interrupt' : 'Next'),
         resumed: (at, unanswered) => ({ kind: 'Resumed', at, unanswered }),
         effectFailed: (at, effect, failure) => ({ kind: 'EffectFailed', at, effect, failure }),
-        halt: () => [],
+        halt: (next, at, reason) => workflowHaltEvents(next, at, reason),
       },
       {
         store,
         timers,
         perform: (actor, effect) => this.performForWorkflow(actor, effect),
         committed: (actor, events) => {
-          for (const event of events) this.deps.notify({ kind: 'WorkflowEvent', actor, event });
+          for (const event of events) {
+            this.deps.notify({ kind: 'WorkflowEvent', actor, event });
+            if (event.kind === 'workflow_halted') this.afterWorkflowHalt(actor, event.reason);
+          }
         },
         expired: () => undefined,
         faulted: (actor, detail) => this.deps.notify({ kind: 'Fault', actor, detail }),
@@ -562,6 +563,14 @@ export class Session {
     const { store } = this.deps;
     const at = this.deps.timers.now();
     const workflow = this.workflows.get(to);
+    if (workflow !== undefined && workflow.runner.isHalted) {
+      // A halted workflow takes nothing more. Its spawner was told; tasks a planner adds to its plan are reported failed.
+      if (mail.kind === 'PlanGrow' && from === workflow.parameters.spawner) {
+        for (const report of haltedWorkflowGrowth(workflow.parameters, workflow.runner.state, mail.workflow)) this.route(to, from, report, none);
+      }
+      if (settles.kind === 'Some') store.settleEffect(from, settles.value);
+      return;
+    }
     if (workflow !== undefined) {
       let message: WorkflowMessage;
       if (mail.kind === 'Cancel') message = { kind: 'CancelRequested', at, by: from };
@@ -619,6 +628,7 @@ export class Session {
     if (reason.kind !== 'CoreFault' && reason.kind !== 'RecoveryFailed') return;
     const halted = this.agents.get(actor);
     if (halted === undefined) return;
+    this.recordHalted(actor, reason.kind);
     const state = halted.runner.state;
     // Its children would otherwise run on with nobody to report to.
     for (const child of state.children) {
@@ -637,6 +647,27 @@ export class Session {
         none,
       );
     }
+  }
+
+  /**
+   * A workflow the shell halted cannot report for itself: its running nodes are
+   * cancelled, and its spawner is told what became of every node that had not ended.
+   */
+  private afterWorkflowHalt(actor: ActorId, reason: WorkflowHaltReason): void {
+    const halted = this.workflows.get(actor);
+    if (halted === undefined) return;
+    this.recordHalted(actor, reason.kind);
+    const reports = haltedWorkflowReports(halted.parameters, halted.runner.state, reason);
+    // A node whose spawn was never performed has no agent to cancel.
+    for (const agent of reports.cancel) if (this.agents.has(agent)) this.route(actor, agent, { kind: 'Cancel' }, none);
+    for (const body of reports.mail) this.route(actor, halted.parameters.spawner, body, none);
+  }
+
+  /** The directory records a halted actor's end, which its core, having halted, cannot record. */
+  private recordHalted(actor: ActorId, state: 'CoreFault' | 'RecoveryFailed'): void {
+    const { store, timers } = this.deps;
+    store.transaction(() => this.directory.post({ kind: 'Record', at: timers.now(), record: { kind: 'State', id: actor, state, at: timers.now() } }));
+    this.directory.wake();
   }
 
   /** MA9: a result whose output does not parse to the shape its brief declared is a failure. */
@@ -852,11 +883,13 @@ export class Session {
       case 'Directory':
         return { kind: 'NotNow', reason: 'the session directory is a record of links, and runs nothing' };
       case 'Workflow': {
-        const status = this.workflowState(actor).status;
+        const status = this.workflowStatus(actor);
         if (status === 'Running') return { kind: 'Allowed' };
-        return { kind: 'NotNow', reason: status === 'Finished' ? 'the workflow has finished' : 'the workflow has not started' };
+        return { kind: 'NotNow', reason: status === 'Finished' ? 'the workflow has finished' : status === 'Halted' ? 'the workflow was halted' : 'the workflow has not started' };
       }
       case 'Agent': {
+        // A halted agent takes no more messages, whatever its state was when it halted (K6, K7).
+        if (this.agent(actor).runner.isHalted) return { kind: 'NotNow', reason: 'the agent was halted' };
         const phase = this.stateOf(actor).phase.kind;
         return phase === 'Idle' || phase === 'Stopped' ? { kind: 'NotNow', reason: 'nothing is running' } : { kind: 'Allowed' };
       }
@@ -913,7 +946,7 @@ export class Session {
         spawner: parameters.spawner,
         workflow: parameters.workflow,
         start: parameters.start,
-        status: state.status,
+        status: this.workflowStatus(actor),
         tokens: state.tokens,
         spend: state.spend,
         cancel: this.cancelAllowed(actor),
@@ -1089,6 +1122,13 @@ export class Session {
   }
 
   /** A workflow's own record: its node states (G1, 21.1). */
+  /** A workflow's status. One halted after a recovery that could not rebuild its state is halted all the same (K7). */
+  private workflowStatus(actor: ActorId): WorkflowState['status'] {
+    const found = this.workflows.get(actor);
+    if (found === undefined) throw new Error(`there is no workflow "${actor}" in this session`);
+    return found.runner.isHalted ? 'Halted' : found.runner.state.status;
+  }
+
   workflowState(actor: ActorId): WorkflowState {
     const found = this.workflows.get(actor);
     if (found === undefined) throw new Error(`there is no workflow "${actor}" in this session`);
@@ -1361,11 +1401,14 @@ export class Session {
           const records: EgressRecord[] = [];
           const counters = this.stateOf(actor).counters;
           // 27.4: past its budget for the user turn, a hook is asked in shadow: recorded, and it does nothing.
-          const own: HookAsk = { spec: hook.spec, ...budgetedMode(hook.spec, hookActs(counters, hook.spec.name)) };
+          // A budget counts distinct calls: one this hook already denied is asked about in its own mode, and denied again.
+          const subject = hookSubject(body.event);
+          const budgeted = (spec: DecisionHookSpec) => budgetedMode(spec, hookActs(counters, spec.name), subject.kind === 'Some' && deniedBefore(counters, spec.name, subject.value));
+          const own: HookAsk = { spec: hook.spec, ...budgeted(hook.spec) };
           // The decision hooks next at this gate that ask the same service are asked in the same request.
           const others: HookAsk[] = body.alongside.flatMap((name) => {
             const next = this.decisionHookFor(actor, name);
-            return next.kind === 'Decision' && next.spec.service === hook.spec.service ? [{ spec: next.spec, ...budgetedMode(next.spec, hookActs(counters, name)) }] : [];
+            return next.kind === 'Decision' && next.spec.service === hook.spec.service ? [{ spec: next.spec, ...budgeted(next.spec) }] : [];
           });
           // The controller `decide` registered is removed however this ends: reading the records can throw after the answer came.
           const [decided, ...further] = await this.inSpan(span, effect.id, records, () => this.decideHooks(actor, effect.id, [own, ...others], body.event, parameters, records)).finally(() => this.aborts.delete(effect.id));
@@ -1408,7 +1451,7 @@ export class Session {
               // The realm's shell calls no tools; a call that came anyway is refused, never run as the hook.
               workspace.hostReturn(request.execution, call.index, call.index, { kind: 'Failed', content: textPayload('a command hook cannot call tools') });
             },
-            span.context,
+            { trace: some(span.context), started: () => runner.workStarted(effect.id) },
           ),
         );
         const answer: HookAnswer = { kind: 'Ran', end: result.end, stdout: octetPayload(result.stdout), stderr: octetPayload(result.stderr), changes: result.changes };
@@ -1469,7 +1512,7 @@ export class Session {
                 { kind: 'WorkspaceResult', at: timers.now(), effect: effect.id, body: { kind: 'HostCall', index: call.index, invocation, argHash: invocationHash(invocation) } },
                 false,
               );
-              }, span.context));
+              }, { trace: some(span.context), started: () => runner.workStarted(effect.id) }));
             } finally {
               running();
             }
@@ -1840,6 +1883,14 @@ export class Session {
    * limits. A call made from a running program names that program, which
    * waits for the answer.
    */
+  /**
+   * A program a tool call runs has started: the call's deadline counts from here (K4). A call made from
+   * a running program has no deadline of its own; that program's is already running.
+   */
+  private callStarted(call: CallContext): void {
+    if (call.caller.kind !== 'Code') this.agent(call.agent).runner.workStarted(call.effect);
+  }
+
   private async runIndexer(call: CallContext, language: IndexedLanguage, files: readonly WorkspacePath[]): Promise<IndexerRun> {
     const { workspace } = this.deps;
     const { parameters } = this.agent(call.agent);
@@ -1862,7 +1913,7 @@ export class Session {
       },
       // An indexer has no tools. One that asks for a tool is not the indexer.
       () => workspace.kill(execution, 'Ask'),
-      ...traceArgument(this.deps.traces.get(call.effect)),
+      { trace: this.deps.traces.get(call.effect), started: () => this.callStarted(call) },
     );
     if (signal.aborted) return { kind: 'Abandoned' };
     return { kind: 'Ended', end: result.end, value: result.value, stderr: result.stderr };
@@ -1897,7 +1948,7 @@ export class Session {
       },
       // The checker has no tools. One that asks for a tool is not the checker.
       () => workspace.kill(execution, 'Ask'),
-      ...traceArgument(trace),
+      { trace, started: () => this.callStarted(call) },
     );
     if (signal.aborted) return { kind: 'Abandoned' };
     if (result.end.kind !== 'Exited' || result.end.code !== 0 || result.value.kind === 'None') {
@@ -1933,11 +1984,11 @@ export class Session {
           .search(query, limit, agent)
           .map((hit) => ({ conversation: hit.actor, seq: hit.seq, kind: hit.kind, excerpt: hit.excerpt })),
       selfManifest: () => this.deps.manifest,
-      selfConfig: () => publicConfigJson(config),
+      selfConfig: () => configShown(publicConfigJson(config)),
       // H1, L5: the hooks the user wrote or changed (27.7) are shown by name, as `self_config` shows the configuration's.
       selfState: (agent) => {
         const state = this.agent(agent).runner.state;
-        return wire.agentState.encode({ ...state, decisionSettings: hiddenDecisionSettings(state.decisionSettings) });
+        return stateShown(wire.agentState.encode({ ...state, decisionSettings: hiddenDecisionSettings(state.decisionSettings) }));
       },
       selfEvents: (agent, fromSeq, limit, kind: Option<string>) => {
         const lines: string[] = [];
@@ -1947,7 +1998,8 @@ export class Session {
           for (const stored of page) {
             if (kind.kind === 'Some' && stored.kind !== kind.value) continue;
             // A checkpoint repeats the whole state; it is named, not shown.
-            lines.push(stored.kind === 'checkpoint' ? `{"kind":"checkpoint","seq":${stored.seq}}` : stored.kind === 'decision_settings' ? hiddenSettingsEvent(stored) : wire.upgradedEventText(stored.body, stored.version));
+            // D4.3: nor the numbers a decision was made by.
+            lines.push(stored.kind === 'checkpoint' ? `{"kind":"checkpoint","seq":${stored.seq}}` : eventShown(stored.kind === 'decision_settings' ? hiddenSettingsEvent(stored) : wire.upgradedEventText(stored.body, stored.version)));
             if (lines.length >= limit) break;
           }
           if (page.length < EVENT_PAGE) break;

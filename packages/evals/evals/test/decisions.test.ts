@@ -456,6 +456,42 @@ test('DM6: a state larger than the limit is not cut and not sent; the point is u
   assert.equal(record!.usage.inputTokens, 0);
 });
 
+test('DM6, 27.3: a state padded past the limit does not pass a gate whose whenUnavailable is "Stop": nothing is sent, and the turn ends as failed', async () => {
+  const run = await gateRun('decision-too-large-stop', () => ({ kind: 'Yes', probability: 0.01 }), { kind: 'Act', whenUnavailable: 'Stop' }, { maxStateBytes: 10 });
+  assert.equal(run.sent.length, 0, 'nothing was sent');
+  assert.equal(run.scripted.requests.length, 1, 'the command was never run and the model not asked again');
+  assert.ok(run.state.phase.kind === 'Stopped' && run.state.phase.reason.kind === 'Failed');
+  assert.match(JSON.stringify(run.state.phase), /over the decision service's limit of 10, so nothing was sent; this hook's whenUnavailable is \\"Stop\\"/);
+});
+
+test('27.4, L5: an agent reading its own log, state and configuration sees which hook asked, and not the probability its call got, the thresholds, the budget or the limit on the state', async () => {
+  const stand = standIn(() => ({ kind: 'Yes', probability: 0.6312 }));
+  const scripted = scriptedProvider('anthropic', [
+    reply(call('c1', 'shell', { command: 'echo ran' })),
+    reply(call('c2', 'self_events', {})),
+    reply(call('c3', 'self_state', {})),
+    reply(call('c4', 'self_config', {})),
+    reply(say('Done.')),
+  ]);
+  const text = config(hooks(ACT, ['destructive-command']), { kind: 'On', service: HOSTED_DECISION_SERVICE.name, passAtLeast: 0.93, failAtMost: 0.07, mode: ACT }, { maxStateBytes: 48_123 });
+  const opened = await open(tempDirectory('decision-oracle'), text, scripted.provider, stand.fetch, ENVIRONMENT);
+  try {
+    opened.session.send('Run it.', 'Next');
+    await settled(opened);
+    assert.equal(decisions(everyEvent(opened)).length, 1, 'the hook was asked');
+    const [events, state, configuration] = [2, 3, 4].map((index) => toolResults(scripted.requests[index]!.items).at(-1)!);
+    for (const [name, shown] of [['self_events', events!], ['self_state', state!], ['self_config', configuration!]] as const) {
+      assert.match(shown, /^Ok: /, `${name} answered`);
+      for (const hidden of ['0.6312', '"yesAtLeast"', '"noAtMost"', '"acts"', '48123', '0.93', '0.07']) assert.ok(!shown.includes(hidden), `${name} shows ${hidden}`);
+    }
+    assert.match(events!, /"kind":"decision".*"use":\{"kind":"Hook","hook":"destructive-command".*"answer":"\[not shown\]"/);
+    assert.match(configuration!, /"thresholds":"\[not shown\]"/);
+    assert.match(configuration!, /"maxStateBytes":"\[not shown\]"/);
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
 // --- configuration (DM1, DM3) -------------------------------------------------------------------
 
 type Editable = { [key: string]: unknown };

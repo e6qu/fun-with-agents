@@ -176,11 +176,22 @@ export interface HostCallRequest {
  */
 export type KillMode = 'Ask' | 'EndRealm';
 
+/** What the caller of a run is told of it besides its tool calls and its end. */
+export interface ExecWatch {
+  /** The span the run is asked for in, carried to the realm with the request (OB2). */
+  readonly trace: Option<TraceContext>;
+  /**
+   * Called once, when the program starts to run. Programs run one at a time, so one may wait its turn
+   * behind others; a deadline on running it counts from here, not from when it was asked for (K4).
+   */
+  readonly started: () => void;
+}
+
 /** The workspace realm, reached over one message channel. Everything it says is untrusted input. */
 export interface Workspace {
   readonly fs: (request: FsRequest) => Promise<FsReply>;
-  /** `trace` is the span the run is asked for in, carried to the realm with the request (OB2). */
-  readonly exec: (request: ExecRequest, onHostCall: (call: HostCallRequest) => void, trace?: TraceContext) => Promise<ProcessResult>;
+  /** `watch`, where given, carries the run's span and hears when the run starts. */
+  readonly exec: (request: ExecRequest, onHostCall: (call: HostCallRequest) => void, watch?: ExecWatch) => Promise<ProcessResult>;
   /** `order` is the result's place among those returned to this run (T6). */
   readonly hostReturn: (execution: ExecutionId, index: number, order: number, result: HostCallResult) => void;
   readonly kill: (execution: ExecutionId, mode: KillMode) => void;

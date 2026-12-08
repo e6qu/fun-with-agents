@@ -25,19 +25,28 @@
 // continues the session. It does so without asking when nothing has to be
 // asked: with the scripted demo, or a remembered key. "Clear data" removes all
 // of it: one button, in the chooser's footer and, while a session is shown, in
-// the session's top bar beside the "Scripted" badge. Used in a session, it
-// reloads the page once done, so the next session starts in a clean one.
+// the session's top bar beside the "Scripted" badge.
 //
 // The demo keeps many sessions (design 32.6), each with a workspace of its own
 // (28.9): `?session=<name>` opens one, and a visit without it opens the one
 // opened last. The Sessions side bar lists them, pins them and makes new ones;
-// `?sessions` lists them alone, as a phone shows them. A session is made empty,
-// and the chooser starts it as it starts the first.
+// `?sessions` lists them alone, as a phone shows them. Another session is shown
+// in the same document, with no reload: the one shown is closed, its views
+// removed, and the address changed as a link would change it, so that Back
+// returns to it. A new session is named for the visitor and started as the one
+// before it was, when nothing need be asked: the scripted demo, or a remembered
+// key. The top bar also offers the other way to get a model, in a new session.
+//
+// A call to the vendor's API goes from this browser to another origin, which a
+// browser allows only when that API says so (CORS). The chooser says what that
+// takes, and that a backend between the page and the vendor is what works in
+// practice.
 
 import { button, el, icon, iconButton, notice, openDialog, statusBadge, Toaster, tooltip } from '@fwa/design';
 import { client, parseJson } from '@fwa/codec';
 import { none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
+import { freshSessionName } from '@fwa/ui-web';
 import { SessionsView, message, need, preparePage } from '@fwa/ui-web/page';
 import type { HomeApi } from '@fwa/ui-web/page';
 import { paragraph, showGate, startHostPage } from '../page/host-page.ts';
@@ -87,16 +96,22 @@ const gateForm = need('#gate-form', HTMLFormElement);
 
 // --- which session, and the list of them (design 32.6) -------------------------------------------------------
 
-const ADDRESS = new URLSearchParams(location.search);
+/** What the address asks for: the list alone (`?sessions`), or a session, the one it names or else the one opened last. */
+function addressed(): { readonly listing: boolean; readonly session: string } {
+  const address = new URLSearchParams(location.search);
+  return { listing: address.has('sessions'), session: address.get('session') ?? lastOpened() };
+}
+
+const first = addressed();
 /** `?sessions`: the list alone, with no session started. */
-const LISTING = ADDRESS.has('sessions');
-/** The session this page shows: the one its address names, or else the one opened last. */
-const CURRENT = ADDRESS.get('session') ?? lastOpened();
-/** Where it is kept. Worked out at the start, so that a name no session can have stops the page before anything is stored. */
+let listing = first.listing;
+/** The session this page shows. */
+let current = first.session;
+/** Where it is kept. Worked out when it is first needed, so that a name no session can have stops it before anything is stored. */
 let place: SessionPlace | undefined;
 
 function here(): SessionPlace {
-  place ??= placeOf(CURRENT);
+  place ??= placeOf(current);
   return place;
 }
 
@@ -112,18 +127,20 @@ function titleOf(text: string): string {
 
 /** The sessions this browser keeps, as the Sessions side bar and `?sessions` show them. Each has a workspace of its own. */
 const demoHome: HomeApi = {
-  current: LISTING ? undefined : CURRENT,
+  get current() {
+    return listing ? undefined : current;
+  },
   homeAddress: '?sessions',
   home: () => Promise.resolve(listedHome()),
   ask: (request) => Promise.resolve(askHome(request)),
-  open: (name) => location.assign(sessionAddress(name)),
+  open: (name) => void showSession(name, none).catch(couldNotShow),
 };
 
 function listedHome(): client.Home {
   return {
     sessions: readListed().map((entry) => ({
       name: entry.name,
-      open: !LISTING && entry.name === CURRENT ? 'Here' : 'Closed',
+      open: !listing && entry.name === current ? 'Here' : 'Closed',
       atRest: true,
       lastAt: entry.lastAt,
       title: entry.title,
@@ -191,6 +208,32 @@ function choice(input: HTMLInputElement, name: string, meta: string): HTMLLabelE
   );
 }
 
+/** Text with `code` spans, as `parts` alternate plain text and code. */
+function withCode(...parts: string[]): HTMLParagraphElement {
+  return element('p', {}, ...parts.map((part, index) => (index % 2 === 1 ? element('code', { textContent: part }) : part)));
+}
+
+/**
+ * Why a call with the visitor's key may fail, and what works in practice. The
+ * page calls the vendor's API on another origin, which a browser allows only
+ * when that API answers its preflight saying so (CORS).
+ */
+function corsNote(): HTMLDetailsElement {
+  return element(
+    'details',
+    { id: 'demo-cors', className: 'demo-more' },
+    element('summary', { textContent: 'Needs CORS; a backend works better' }),
+    element(
+      'div',
+      { className: 'demo-more-body' },
+      element('p', { textContent: "This page calls the provider's API from your browser. A browser lets a page call an API on another origin only when the API allows it (CORS); otherwise the call fails with a network error." }),
+      withCode('The API must answer the preflight ', 'OPTIONS', ' request with ', `Access-Control-Allow-Origin: ${location.origin}`, ' (or ', '*', '), ', 'Access-Control-Allow-Methods: POST', ', and ', 'Access-Control-Allow-Headers', " listing the headers the call sends: ", 'content-type', ', the key\'s header (', 'x-api-key', ' or ', 'authorization', "), and the provider's version and idempotency headers."),
+      withCode("Anthropic's API allows it for a call marked ", 'anthropic-dangerous-direct-browser-access: true', ', which this page sends. An API, gateway or proxy in between that does not answer so cannot be used from here.'),
+      element('p', { textContent: 'In practice, put a backend between the page and the provider: a proxy on your own server that holds the key and answers CORS for this page alone. Then no key is in the browser either. fwa relay is such a proxy (Docs, the browser host).' }),
+    ),
+  );
+}
+
 function agentOf(chosen: Choice): DemoAgent {
   return chosen.kind === 'Scripted' ? 'scripted' : chosen.vendor;
 }
@@ -215,11 +258,17 @@ async function showClear(): Promise<void> {
   clearButton.hidden = !(await holdsAnything());
 }
 
-/** Puts "Clear data", and with the scripted demo its badge, in the session's top bar, before the theme button. */
+/**
+ * Puts "Clear data", and with the scripted demo its badge, in the session's
+ * top bar, before the theme button; with them, the other way to get a model,
+ * which starts a new session, since a session keeps the way it was started.
+ */
 function placeInSession(scripted: boolean): void {
   const bar = need('#app > header', HTMLElement);
   const group = element('div', { className: 'demo-session' });
   if (scripted) group.append(statusBadge('Scripted', 'info', { id: 'demo-scripted-label' }));
+  const other: Mode = scripted ? 'Key' : 'Scripted';
+  group.append(button(scripted ? 'Use your API key' : 'Scripted demo', { variant: 'quiet', attributes: { id: 'demo-switch-mode', title: 'In a new session' }, onClick: () => void newSession(other).catch(couldNotShow) }));
   group.append(clearButton);
   clearButton.hidden = false;
   bar.querySelector(':scope > .demo-session')?.remove();
@@ -230,15 +279,24 @@ function placeInSession(scripted: boolean): void {
 
 let settings: DemoSettings | undefined;
 let running: { readonly host: HostPage; readonly keeper: DemoKeeper } | undefined;
+/** How the session shown last was started, which a new one follows when nothing need be asked. */
+let lastChoice: Choice | undefined;
+
+/** The two ways the agent gets its model, as a visitor picks them. */
+type Mode = 'Scripted' | 'Key';
 /** The start under way, which a clear waits for. */
 let starting: Promise<unknown> = Promise.resolve();
 
-/** Shows the choice of how the agent gets its model. With `resume`, the session stored is continued, with the same agent. */
-function showChooser(problem: string, said: string, resume: Option<Resumed>): void {
+/**
+ * Shows the choice of how the agent gets its model, with `preferred` chosen.
+ * With `resume`, the session stored is continued, with the same agent.
+ */
+function showChooser(problem: string, said: string, resume: Option<Resumed>, preferred: Mode = 'Scripted'): void {
   const locked = resume.kind === 'Some' ? resume.value.record.agent : undefined;
-  const scripted = element('input', { type: 'radio', name: 'demo-mode', id: 'demo-mode-scripted', value: 'scripted', checked: locked === undefined || locked === 'scripted', disabled: locked !== undefined && locked !== 'scripted' });
-  const ownKey = element('input', { type: 'radio', name: 'demo-mode', id: 'demo-mode-key', value: 'key', checked: locked !== undefined && locked !== 'scripted', disabled: locked === 'scripted' });
-  const modes = element('fieldset', { className: 'demo-modes' }, element('legend', { className: 'fwa-visually-hidden', textContent: 'Model' }), choice(scripted, 'Scripted demo', 'No key, offline'), choice(ownKey, 'Your API key', 'Claude or OpenAI'));
+  const keyFirst = locked === undefined ? preferred === 'Key' : locked !== 'scripted';
+  const scripted = element('input', { type: 'radio', name: 'demo-mode', id: 'demo-mode-scripted', value: 'scripted', checked: !keyFirst, disabled: locked !== undefined && locked !== 'scripted' });
+  const ownKey = element('input', { type: 'radio', name: 'demo-mode', id: 'demo-mode-key', value: 'key', checked: keyFirst, disabled: locked === 'scripted' });
+  const modes = element('fieldset', { className: 'demo-modes' }, element('legend', { className: 'fwa-visually-hidden', textContent: 'Model' }), choice(scripted, 'Scripted demo', 'No key, offline'), choice(ownKey, 'Your API key', 'Claude or OpenAI; needs CORS'));
 
   const vendor = element('select', { id: 'demo-vendor', className: 'fwa-select', disabled: locked !== undefined }, ...DEMO_VENDORS.map((entry) => element('option', { value: entry, textContent: VENDOR_LABELS[entry], selected: entry === locked })));
   const key = element('input', { id: 'demo-key-input', className: 'fwa-input', type: 'password', autocomplete: 'off', spellcheck: false });
@@ -272,6 +330,7 @@ function showChooser(problem: string, said: string, resume: Option<Resumed>): vo
     status,
     rememberRow,
     workspaceField,
+    corsNote(),
   );
 
   const problemLine = element('p', { id: 'demo-problem', className: 'demo-problem', textContent: problem });
@@ -346,9 +405,9 @@ function showChooser(problem: string, said: string, resume: Option<Resumed>): vo
       element('p', { className: 'demo-links' }, element('a', { href: '../index.html', textContent: 'Site' }), element('a', { href: '../docs/index.html', textContent: 'Docs' })),
     ),
   );
-  const named = CURRENT !== FIRST_SESSION || readListed().length > 1;
+  const named = current !== FIRST_SESSION || readListed().length > 1;
   showGate(
-    ...(named ? [element('p', { id: 'demo-session-line', className: 'demo-session-line', textContent: `Session ${CURRENT}` })] : []),
+    ...(named ? [element('p', { id: 'demo-session-line', className: 'demo-session-line', textContent: `Session ${current}` })] : []),
     ...(said === '' ? [] : [notice(said, { tone: 'info', attributes: { id: 'demo-notice' } })]),
     ...(locked === undefined ? [] : [notice('Resume with your key, or clear data', { tone: 'info', attributes: { id: 'demo-resume' } })]),
     modes,
@@ -427,19 +486,24 @@ async function start(chosen: Choice, resume: Option<Resumed>): Promise<void> {
     await forgetSession(here());
     record = recordSession(here(), agentOf(chosen));
   }
-  changeListed(CURRENT, (entry) => entry);
-  setLastOpened(CURRENT);
+  // The session this start is for: what it records later is recorded for it, whichever is shown by then.
+  const session = current;
+  // The address names it, so that Back to this entry shows it, whichever was opened last since.
+  if (new URLSearchParams(location.search).get('session') !== session) history.replaceState(history.state, '', `${sessionAddress(session)}${location.hash}`);
+  changeListed(session, (entry) => entry);
+  setLastOpened(session);
+  lastChoice = chosen;
   const kept = workspaceKeeper(here(), record, settings.storedWorkspaceBytes, resume.kind === 'Some' ? some(resume.value.database) : none, sayStoreProblem);
   // A workspace kept is the session at work: the list says when it last was.
   const keeper: DemoKeeper = {
     ...kept,
     save: async (database) => {
       const saved = await kept.save(database);
-      if (saved === 'Stored') changeListed(CURRENT, (entry) => ({ ...entry, lastAt: some(Date.now()) }));
+      if (saved === 'Stored') changeListed(session, (entry) => ({ ...entry, lastAt: some(Date.now()) }));
       return saved;
     },
   };
-  const sent = (text: string): void => changeListed(CURRENT, (entry) => ({ ...entry, title: entry.title === '' ? titleOf(text) : entry.title, lastAt: some(Date.now()) }));
+  const sent = (text: string): void => changeListed(session, (entry) => ({ ...entry, title: entry.title === '' ? titleOf(text) : entry.title, lastAt: some(Date.now()) }));
   if (chosen.kind === 'Scripted') {
     const host = startHostPage({
       agentScript: withLog(DEMO_SCRIPTS.scriptedAgent, new URLSearchParams()),
@@ -486,51 +550,137 @@ function begin(chosen: Choice, resume: Option<Resumed>): void {
   starting = started;
 }
 
-/** What a clear says, kept across the reload that follows it when a session was shown. */
-interface Cleared {
-  readonly problem: string;
-  readonly said: string;
-}
-
-/** Where the outcome of a clear waits for the reload; read once, and removed as it is read. */
-const CLEARED_KEY = 'fwa-demo.cleared';
-
-function takeCleared(): Cleared {
-  const kept = sessionStorage.getItem(CLEARED_KEY);
-  sessionStorage.removeItem(CLEARED_KEY);
-  if (kept === null) return { problem: '', said: '' };
-  const parsed: unknown = JSON.parse(kept);
-  if (typeof parsed !== 'object' || parsed === null || !('problem' in parsed) || !('said' in parsed) || typeof parsed.problem !== 'string' || typeof parsed.said !== 'string') throw new Error(`${CLEARED_KEY} is not what a clear writes`);
-  return { problem: parsed.problem, said: parsed.said };
-}
-
-/** Ends the session, removes everything the demo stored, and offers a new start. */
-async function clearStored(): Promise<void> {
+/** Ends the session shown, if one is, once its start has settled: its agent is closed and its views removed. */
+async function closeShown(): Promise<void> {
   await starting;
   const ended = running;
   running = undefined;
   // The agent is ended once it has closed: one ended while it opens its database could leave a file behind.
-  await ended?.host.stop('Clearing…');
-  // The last save is let finish, so that nothing is written after the removal.
+  await ended?.host.close();
+  // The last save is let finish, so that nothing is written after the session is left.
   await ended?.keeper.close();
-  let outcome: Cleared;
+}
+
+/** Ends the session, removes everything the demo stored, and offers a new start at the demo's own address. */
+async function clearStored(): Promise<void> {
+  await closeShown();
+  showGate(paragraph('Clearing…', 'status'));
+  let problem = '';
+  let said = '';
   try {
     await forgetEverything();
-    outcome = { problem: '', said: 'Stored data cleared' };
+    said = 'Stored data cleared';
   } catch (cause) {
-    outcome = { problem: `Partly cleared: ${message(cause)}`, said: '' };
+    problem = `Partly cleared: ${message(cause)}`;
   }
-  if (ended !== undefined || location.search !== '') {
-    // The web client's page is made once per document: a second session in this one would share its
-    // controls with the first. A new page starts the next from a clean one, and says the outcome there.
-    // It is the demo's own address: the session or list this one named is gone.
-    sessionStorage.setItem(CLEARED_KEY, JSON.stringify(outcome));
-    location.replace(location.pathname);
+  // The session or the list the address named is gone.
+  history.replaceState(null, '', location.pathname);
+  listing = false;
+  current = FIRST_SESSION;
+  place = undefined;
+  lastChoice = undefined;
+  if (problem === '') clearButton.hidden = true;
+  showChooser(problem, said, none);
+}
+
+/**
+ * Shows another session in this document: the one shown is closed, the
+ * address changed as a link would change it, so that Back returns, and the
+ * session opened as a visit opens one. An empty one is started in `mode`, or
+ * else as the one before it was, when nothing need be asked.
+ */
+async function showSession(name: string, mode: Option<Mode>): Promise<void> {
+  await closeShown();
+  history.pushState(null, '', sessionAddress(name));
+  listing = false;
+  current = name;
+  place = undefined;
+  await openCurrent(mode);
+}
+
+/** Makes a session, named for the visitor and titled later by its first message, and shows it started in `mode`. */
+async function newSession(mode: Mode): Promise<void> {
+  const name = freshSessionName(listedHome());
+  changeListed(name, (entry) => entry);
+  await showSession(name, some(mode));
+}
+
+/** Says why a session could not be shown, in place of it. */
+function couldNotShow(cause: unknown): void {
+  showGate(paragraph(`Couldn't open session: ${message(cause)}`, 'alert'));
+}
+
+/** How an empty session is started without asking: in `mode`, or else as the one before it, when that needs nothing asked. */
+async function startWithoutAsking(mode: Option<Mode>): Promise<Option<Choice>> {
+  const before = lastChoice;
+  const wanted: Mode | undefined = mode.kind === 'Some' ? mode.value : before === undefined ? undefined : before.kind === 'Scripted' ? 'Scripted' : 'Key';
+  if (wanted === 'Scripted') return some({ kind: 'Scripted' });
+  // A key the visitor did not have remembered is not kept by the page: it is asked for again.
+  if (wanted === 'Key' && before?.kind === 'OwnKey' && (await isRemembered(DEMO_KEY_NAMES[before.vendor]))) {
+    return some({ kind: 'OwnKey', vendor: before.vendor, key: '', remember: true, workspace: before.vendor === 'claude' ? rememberedWorkspaceId() : '' });
+  }
+  return none;
+}
+
+/** Opens what the address asks for: the list, or the session, continued when nothing need be asked, and offering the choice otherwise. */
+async function openCurrent(mode: Option<Mode>): Promise<void> {
+  if (listing) {
+    await showClear();
+    showSessions();
     return;
   }
-  if (outcome.problem === '') clearButton.hidden = true;
-  showChooser(outcome.problem, outcome.said, none);
+  const found = await readStored(here());
+  // Before anything is shown, so that the chooser does not change under the visitor.
+  await showClear();
+  switch (found.kind) {
+    case 'Nothing': {
+      const chosen = await startWithoutAsking(mode);
+      if (chosen.kind === 'Some') {
+        begin(chosen.value, none);
+        return;
+      }
+      showChooser('', '', none, mode.kind === 'Some' ? mode.value : lastChoice?.kind === 'OwnKey' ? 'Key' : 'Scripted');
+      return;
+    }
+    case 'Unusable':
+      // Never a mix of two sessions: what cannot be continued whole is removed whole, and the visitor is told.
+      await forgetSession(here());
+      // Nothing of it is left to list, nor to open first.
+      unlist(current);
+      setLastOpened(FIRST_SESSION);
+      await showClear();
+      showChooser('', `Earlier session couldn't resume: ${found.why}`, none);
+      return;
+    case 'Session': {
+      const resume = some({ record: found.record, database: found.database });
+      const agent = found.record.agent;
+      if (agent === 'scripted') {
+        begin({ kind: 'Scripted' }, resume);
+        return;
+      }
+      if (await isRemembered(DEMO_KEY_NAMES[agent])) {
+        begin({ kind: 'OwnKey', vendor: agent, key: '', remember: true, workspace: agent === 'claude' ? rememberedWorkspaceId() : '' }, resume);
+        return;
+      }
+      showChooser('', '', resume);
+      return;
+    }
+  }
 }
+
+// Back and Forward between sessions: the address says which, and it is shown. A change of the fragment alone is the session's views' to follow.
+window.addEventListener('popstate', () => {
+  const wanted = addressed();
+  if (wanted.listing === listing && (listing || wanted.session === current)) return;
+  closeShown()
+    .then(() => {
+      listing = wanted.listing;
+      current = wanted.session;
+      place = undefined;
+      return openCurrent(none);
+    })
+    .catch(couldNotShow);
+});
 
 clearButton.addEventListener('click', () => {
   void openDialog({
@@ -552,50 +702,14 @@ clearButton.addEventListener('click', () => {
   });
 });
 
-/** Reads the demo's settings, then continues the stored session when nothing need be asked, and offers the choice otherwise. */
+/** Reads the demo's settings, then opens what the address asks for. */
 async function open(): Promise<void> {
   const response = await fetch(DEMO_BOOT.settings, { cache: 'no-cache' });
   if (!response.ok) throw new Error(`${DEMO_BOOT.settings} could not be read: ${response.status}`);
   const parsed = parseJson(demoSettings, await response.text());
   if (!parsed.ok) throw new Error(`${DEMO_BOOT.settings} does not parse at ${parsed.error.path}`);
   settings = parsed.value;
-  const cleared = takeCleared();
-  if (LISTING) {
-    await showClear();
-    showSessions();
-    return;
-  }
-  const found = await readStored(here());
-  // Before anything is shown, so that the chooser does not change under the visitor.
-  await showClear();
-  switch (found.kind) {
-    case 'Nothing':
-      showChooser(cleared.problem, cleared.said, none);
-      return;
-    case 'Unusable':
-      // Never a mix of two sessions: what cannot be continued whole is removed whole, and the visitor is told.
-      await forgetSession(here());
-      // Nothing of it is left to list, nor to open first.
-      unlist(CURRENT);
-      setLastOpened(FIRST_SESSION);
-      await showClear();
-      showChooser(cleared.problem, `Earlier session couldn't resume: ${found.why}`, none);
-      return;
-    case 'Session': {
-      const resume = some({ record: found.record, database: found.database });
-      const agent = found.record.agent;
-      if (agent === 'scripted') {
-        begin({ kind: 'Scripted' }, resume);
-        return;
-      }
-      if (await isRemembered(DEMO_KEY_NAMES[agent])) {
-        begin({ kind: 'OwnKey', vendor: agent, key: '', remember: true, workspace: agent === 'claude' ? rememberedWorkspaceId() : '' }, resume);
-        return;
-      }
-      showChooser('', '', resume);
-      return;
-    }
-  }
+  await openCurrent(none);
 }
 
 gateForm.classList.add('demo-card');

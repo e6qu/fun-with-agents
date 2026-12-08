@@ -134,6 +134,7 @@ export async function projectCommand(opened: NodeSession, command: ProjectComman
       const written = await exportPatch(project, command.file, exportGuard(opened.config.project.protectedPaths));
       if (!written.ok) return failed(written.error);
       for (const left of written.value.hidden) process.stderr.write(`# left out, hidden by project.protectedPaths: ${left}\n`);
+      for (const left of written.value.leftOut) process.stderr.write(`# left out, not written: ${left}\n`);
       process.stdout.write(`wrote the changes to ${written.value.files} files to ${command.file}\n`);
       return 0;
     }
@@ -141,6 +142,7 @@ export async function projectCommand(opened: NodeSession, command: ProjectComman
       const written = await exportTo(project, command.directory, opened.config.project.import, exportGuard(opened.config.project.protectedPaths));
       if (!written.ok) return failed(written.error);
       for (const left of written.value.hidden) process.stderr.write(`# left out, hidden by project.protectedPaths: ${left}\n`);
+      for (const left of written.value.leftOut) process.stderr.write(`# left out, not written: ${left}\n`);
       process.stdout.write(`wrote the changes to ${written.value.files} files into ${command.directory}\n`);
       return 0;
     }
