@@ -95,7 +95,7 @@ fwa export --to ~/code/app --config examples/config.claude.json --dir ./session
 
 `project.protectedPaths` lists the files the agent may not change or see; nothing else is protected.
 Each entry has a pattern from the project's root (`*` within a segment, `**` across any), an effect
-and roles:
+and roles. A pattern matches in any letter case, as on macOS or Windows: `.env` covers `.ENV` too.
 
 | Effect | Meaning |
 |---|---|

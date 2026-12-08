@@ -98,6 +98,8 @@ export interface RunRequest {
   readonly memoryBytes?: number;
   readonly outputBytes?: number;
   readonly hostCall?: (message: string) => string;
+  /** Whether the run is to be stopped, as a kill asks; never, when absent. */
+  readonly stopRequested?: () => boolean;
 }
 
 export async function run(request: RunRequest): Promise<PythonRun> {
@@ -115,6 +117,7 @@ export async function run(request: RunRequest): Promise<PythonRun> {
     },
     nowMs: () => performance.now(),
     hostCall: request.hostCall === undefined ? { kind: 'None' } : { kind: 'Some', value: request.hostCall },
+    stopRequested: request.stopRequested ?? (() => false),
   });
 }
 

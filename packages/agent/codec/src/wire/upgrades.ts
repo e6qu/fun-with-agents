@@ -77,3 +77,35 @@ export function addWriteGuards(text: string): string {
   if ((request['kind'] !== 'Write' && request['kind'] !== 'Edit') || 'guard' in request) return text;
   return JSON.stringify({ ...effect, body: { ...body, op: { ...op, request: { ...request, guard: { kind: 'Unguarded' } } } } });
 }
+
+/** What a hook asked before version 9 is given: it recorded nothing its request was built from. */
+const UNRECORDED_ASK = { kind: 'Unrecorded' };
+
+/** `value` with `asked` added to every hook gate in it that has none. */
+function withUnrecordedAsks(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withUnrecordedAsks);
+  if (typeof value !== 'object' || value === null) return value;
+  const inner = Object.fromEntries(Object.entries(bag(value, 'state')).map(([key, item]) => [key, withUnrecordedAsks(item)]));
+  const isGate = 'effect' in inner && 'current' in inner && 'rest' in inner && 'event' in inner;
+  return isGate && !('asked' in inner) ? { ...inner, asked: UNRECORDED_ASK } : inner;
+}
+
+/**
+ * Version 8 to 9 (8.5, 26.4, 27.7): a hook's ask records what its request was
+ * built from (`asked`: the command hook's layer, the decision hooks asked
+ * alongside), in the `hook_call` event and in each gate a checkpoint's state
+ * holds, so a restart asks the hook again as it was. One logged before
+ * recorded none, which is what `Unrecorded` says: its request is built from
+ * the state at the restart, as it was then.
+ */
+export function addHookAsks(text: string): string {
+  const event = bag(JSON.parse(text), 'event');
+  switch (event['kind']) {
+    case 'hook_call':
+      return 'asked' in event ? text : JSON.stringify({ ...event, asked: UNRECORDED_ASK });
+    case 'checkpoint':
+      return text.includes('"current"') ? JSON.stringify({ ...event, state: withUnrecordedAsks(event['state']) }) : text;
+    default:
+      return text;
+  }
+}

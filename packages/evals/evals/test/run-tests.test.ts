@@ -114,6 +114,8 @@ test('18.3 step 5: in a proposal, the regression case runs in the sandbox agains
 
 /** The core's own tests of the read-only zones: they import nothing but the core and node:test. */
 const PROTECTION_TESTS = readFileSync(fileURLToPath(new URL('../../../agent/core/test/protection.test.ts', import.meta.url)), 'utf8');
+/** How many tests that file declares: every one of them is to run and pass in the checkout. */
+const PROTECTION_TEST_COUNT = PROTECTION_TESTS.match(/^test\(/gm)?.length ?? 0;
 
 test('18.4: in a proposal checkout, whose source is read-only, the agent\'s tests run against the checked-out core, and scratch output goes to the workspace', async () => {
   const opened = await session('run-tests-read-only');
@@ -133,7 +135,8 @@ test('18.4: in a proposal checkout, whose source is read-only, the agent\'s test
     ]);
     const [ran, scratch, refused] = told(opened).slice(-3);
     assert.match(ran ?? '', /ok 18\.4: the agent may write a path the writable list covers and no denied pattern does/);
-    assert.match(ran ?? '', /8 passed, 0 failed, 0 skipped, in 1 file/);
+    assert.ok(PROTECTION_TEST_COUNT > 0);
+    assert.ok((ran ?? '').includes(`${PROTECTION_TEST_COUNT} passed, 0 failed, 0 skipped, in 1 file`), ran);
     assert.match(scratch ?? '', /status 0\n\d+\n/);
     assert.ok((refused ?? '').includes('status 1'), refused);
     assert.ok((refused ?? '').includes(`fwa: refused: ${root}/packages/agent/core/src/exports.txt is protected: no entry of the agent-writable list covers it`), refused);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { count, decideAcceptance, describeDecision, improvedBeyond, metricValue, microUsd, regressedBeyond } from '../src/index.ts';
+import { some } from '@fwa/core';
+import { armTotals, count, decideAcceptance, describeDecision, improvedBeyond, metricValue, microUsd, regressedBeyond } from '../src/index.ts';
 import type { AcceptanceDecision, AcceptanceSettings, Metric, RejectionReason, ResultRecord } from '../src/index.ts';
 import { config, runsOf } from './eval-support.ts';
 import type { RecordFields } from './eval-support.ts';
@@ -151,6 +152,17 @@ test('17.3: a per-solved metric counts what failed runs used, and has no value w
   assert.equal(improvedBeyond(change(none, some)), true, 'solving something where nothing was solved is an improvement');
   assert.equal(regressedBeyond(change(none, none)), false);
   assert.equal(improvedBeyond(change(none, none)), false);
+});
+
+test('17.3, DM9: cost per solved task counts the decision requests a run made, as the arms report does', () => {
+  const asked = (fields: RecordFields): ResultRecord => {
+    const plain = runsOf(fields, 1, 1)[0]!;
+    return { ...plain, decisions: some({ calls: 2, inputTokens: 400, outputTokens: 8, spend: microUsd(250), counts: { asked: 2, decidedYes: 0, decidedNo: 2, undecided: 0, tooLarge: 0, unavailable: 0, inputTokens: 400, outputTokens: 8, cost: 250 }, judge: [] }) };
+  };
+  const records = [asked({ spend: 1_000 }), ...runsOf({ spend: 1_000 }, 1, 0)];
+  assert.deepEqual(metricValue('CostPerSolved', records), { numerator: 2_250, denominator: 1 });
+  // The arms report's figure for the same runs, the decision request included.
+  assert.deepEqual(armTotals('baseline', records).costPerSolved, some(2_250));
 });
 
 test('12, 17.3: the configuration\'s evaluation settings are what the rule takes', () => {

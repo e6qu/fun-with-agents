@@ -82,7 +82,7 @@ import { factErrorCodec, queryOutputCodec } from '@fwa/facts/pure';
 import { actorSpec } from './actor-spec.ts';
 import { chooseModel, modelOffer } from './model-choice.ts';
 import type { ModelOffer } from './model-choice.ts';
-import { agentParameters, decideFirstThresholds, decisionService, publicConfigJson } from '../config/config.ts';
+import { agentParameters, decideFirstThresholds, decisionService, hiddenDecisionSettings, publicConfigJson } from '../config/config.ts';
 import type { Config } from '../config/config.ts';
 import { applyDecisionChange, decisionsView } from './decision-changes.ts';
 import { askYesNos } from '../decisions/ask.ts';
@@ -1934,7 +1934,11 @@ export class Session {
           .map((hit) => ({ conversation: hit.actor, seq: hit.seq, kind: hit.kind, excerpt: hit.excerpt })),
       selfManifest: () => this.deps.manifest,
       selfConfig: () => publicConfigJson(config),
-      selfState: (agent) => wire.agentState.encode(this.agent(agent).runner.state),
+      // H1, L5: the hooks the user wrote or changed (27.7) are shown by name, as `self_config` shows the configuration's.
+      selfState: (agent) => {
+        const state = this.agent(agent).runner.state;
+        return wire.agentState.encode({ ...state, decisionSettings: hiddenDecisionSettings(state.decisionSettings) });
+      },
       selfEvents: (agent, fromSeq, limit, kind: Option<string>) => {
         const lines: string[] = [];
         // Read a page at a time, so that the first few lines of a long log do not load all of it.
@@ -1943,7 +1947,7 @@ export class Session {
           for (const stored of page) {
             if (kind.kind === 'Some' && stored.kind !== kind.value) continue;
             // A checkpoint repeats the whole state; it is named, not shown.
-            lines.push(stored.kind === 'checkpoint' ? `{"kind":"checkpoint","seq":${stored.seq}}` : wire.upgradedEventText(stored.body, stored.version));
+            lines.push(stored.kind === 'checkpoint' ? `{"kind":"checkpoint","seq":${stored.seq}}` : stored.kind === 'decision_settings' ? hiddenSettingsEvent(stored) : wire.upgradedEventText(stored.body, stored.version));
             if (lines.length >= limit) break;
           }
           if (page.length < EVENT_PAGE) break;
@@ -1967,6 +1971,14 @@ export class Session {
 
 /** How many events `self_events` reads from the store at a time. */
 const EVENT_PAGE = 256;
+
+/** A `decision_settings` event as `self_events` shows it: its hooks by name (H1, L5). */
+function hiddenSettingsEvent(stored: { readonly seq: number; readonly body: string; readonly version: number }): string {
+  const parsed = parseJson(wire.agentEvent, wire.upgradedEventText(stored.body, stored.version));
+  if (!parsed.ok) throw new Error(`event ${stored.seq} does not parse at ${parsed.error.path}`);
+  const event = parsed.value;
+  return wire.agentEvent.encode(event.kind === 'decision_settings' ? { ...event, settings: hiddenDecisionSettings(event.settings) } : event);
+}
 
 function microUsd(value: number): MicroUsd {
   if (MicroUsd.is(value)) return value;

@@ -110,7 +110,7 @@ test('30.3: diff against Base after an import is a patch of the agent\'s changes
   }
 });
 
-test('30.3: with nothing imported, Base is the empty workspace; paths narrow the files, a binary file is named and a hidden one is counted, never shown', async () => {
+test('30.3: with nothing imported, Base is the empty workspace; paths narrow the files, a binary file is named and a hidden one, in any letter case, is counted, never shown', async () => {
   const scripted = scriptedProvider('anthropic', [
     reply(call('m1', 'make_dir', { path: 'src' }), call('m2', 'make_dir', { path: 'docs' })),
     reply(
@@ -118,6 +118,8 @@ test('30.3: with nothing imported, Base is the empty workspace; paths narrow the
       call('w2', 'write_file', { path: 'docs/two.md', content: 'two\n' }),
       call('w3', 'write_file', { path: '.env', content: 'TOKEN=not-a-real-one\n' }),
       call('w4', 'run_python', { code: 'open("blob.bin", "wb").write(bytes([0, 1, 2, 255, 0]))' }),
+      // The Hidden entry is `.env`: on a case-insensitive file system this is that file.
+      call('w5', 'write_file', { path: '.ENV', content: 'TOKEN=not-a-real-one-either\n' }),
     ),
     reply(
       call('d1', 'diff', { against: { kind: 'Base' }, format: 'Patch' }),
@@ -134,19 +136,20 @@ test('30.3: with nothing imported, Base is the empty workspace; paths narrow the
     opened.session.send('Write the files and review them.', 'Next');
     await settled(opened);
     const results = toolResults(scripted.requests[3]!.items).slice(2);
-    const patch = body(results[4]);
+    const patch = body(results[5]);
     assert.match(patch, /^# Changed since the empty workspace \(nothing was imported\): 3 file\(s\), \+2 -0 lines\.\n/);
     assert.ok(patch.includes('# Binary, not shown:\n#   blob.bin (added)\n'), patch);
-    assert.ok(patch.includes('# 1 hidden by project.protectedPaths, not shown.\n'), patch);
+    assert.ok(patch.includes('# 2 hidden by project.protectedPaths, not shown.\n'), patch);
     assert.ok(patch.includes('+++ b/src/one.txt') && patch.includes('+++ b/docs/two.md'), patch);
-    assert.ok(!patch.includes('.env') && !patch.includes('not-a-real-one'), 'a hidden file is never named or shown');
-    const stat = body(results[5]);
+    assert.ok(!/\.env/i.test(patch) && !patch.includes('not-a-real-one'), 'a hidden file is never named or shown');
+    const stat = body(results[6]);
     assert.ok(stat.endsWith(' blob.bin | Bin\n docs/two.md | 1 +\n src/one.txt | 1 +\n 3 files changed, 2 insertions(+), 0 deletions(-)\n'), stat);
-    assert.ok(!stat.includes('.env'));
-    assert.match(body(results[6]), /: 1 file\(s\), \+1 -0 lines\.\n src\/one\.txt \| 1 \+\n 1 file changed/);
-    assert.match(body(results[7]), /: 1 file\(s\), \+1 -0 lines\.\n docs\/two\.md \| 1 \+\n 1 file changed/);
-    assert.equal(results[8], 'Error: paths: "/etc/*": not under /workspace');
-    assert.equal(body(results[9]), '# No changes since the empty workspace (nothing was imported).\n# 1 hidden by project.protectedPaths, not shown.\n');
+    assert.ok(!/\.env/i.test(stat));
+    assert.match(body(results[7]), /: 1 file\(s\), \+1 -0 lines\.\n src\/one\.txt \| 1 \+\n 1 file changed/);
+    assert.match(body(results[8]), /: 1 file\(s\), \+1 -0 lines\.\n docs\/two\.md \| 1 \+\n 1 file changed/);
+    assert.equal(results[9], 'Error: paths: "/etc/*": not under /workspace');
+    // The paths given are read as written: `**/.env` asks for that spelling, and the one it asks for is hidden.
+    assert.equal(body(results[10]), '# No changes since the empty workspace (nothing was imported).\n# 1 hidden by project.protectedPaths, not shown.\n');
   } finally {
     await opened.workspace.terminate();
   }

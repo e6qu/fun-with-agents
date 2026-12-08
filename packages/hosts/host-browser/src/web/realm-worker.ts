@@ -26,10 +26,10 @@ import { parseJson, wire } from '@fwa/codec';
 import { loadPythonAssets } from '@fwa/python';
 import { realmMessage } from '@fwa/ports';
 import type { RealmMessageBody } from '@fwa/ports';
-import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
+import { compileQuickJsNow, wasiToolPins } from '@fwa/wasm-tools';
 import { WorkspaceFs } from '@fwa/workspace-host';
 import { programStripper, serveRealm } from '@fwa/workspace-host/realm';
-import { PATHS, readRealmInit, readWorkspaceSaved, typescriptLibrary } from '../messages/messages.ts';
+import { PATHS, REALM_LISTENING, readRealmInit, readWorkspaceSaved, typescriptLibrary } from '../messages/messages.ts';
 import type { RealmInit, WorkspaceSave } from '../messages/messages.ts';
 import { blockStore, openSqliteInMemory, openSqlitePool } from './sqlite.ts';
 import type { MemoryDatabase } from './sqlite.ts';
@@ -212,7 +212,8 @@ async function main(init: RealmInit, appOrigin: string, kept: Option<Kept>, dire
     database = 'Created';
   }
 
-  const quickjs = await compileQuickJs(new Uint8Array(init.quickjsWasm));
+  // On this thread, as in the agent's Worker: WebKit's asynchronous compile in a Worker has been seen not to settle.
+  const quickjs = compileQuickJsNow(new Uint8Array(init.quickjsWasm));
   answerLoaderReads();
   const assets = await loadPythonAssets({ wasm: new Uint8Array(init.pyodideWasm), stdlib: new Uint8Array(init.pyodideStdlib), lock: new Uint8Array(init.pyodideLock) });
   if (!assets.ok) throw new Error(`the Python interpreter could not be loaded: ${assets.error.kind}`);
@@ -271,6 +272,9 @@ async function main(init: RealmInit, appOrigin: string, kept: Option<Kept>, dire
     send,
     // The Worker handles nothing more. The agent's side then has the frame terminate it, which is what reports the end.
     end: () => self.close(),
+    // A Worker reads its messages only between tasks, and this realm is not cross-origin isolated (no
+    // SharedArrayBuffer): a running program hears no kill, and is ended by terminating the Worker (7.1).
+    readWaiting: none,
   });
   send(0, { kind: 'Ready', root, database });
   return receive;
@@ -308,3 +312,6 @@ self.addEventListener('message', (event) => {
     );
   }
 });
+
+// Said once the listener above is there: the frame sends the start message only then (`REALM_LISTENING`).
+self.postMessage(REALM_LISTENING);

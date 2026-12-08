@@ -3,7 +3,7 @@
 
 import type { ActorId, EffectId, EventSeq, HookName, LayerId, Millis, Sha256, ToolName, WorkspacePath } from '../base/brand.ts';
 import type { BudgetShare, Goal } from '../delegation/brief.ts';
-import type { AsideThen, Continuation, ModelSwitch, StopReason } from './events.ts';
+import type { AsideThen, Continuation, HookAsked, ModelSwitch, StopReason } from './events.ts';
 import type { HookEvent, HookRef } from '../control/hooks.ts';
 import type { DecisionSettings } from '../control/decision-settings.ts';
 import type { AheadDecision } from '../control/decisions.ts';
@@ -26,6 +26,8 @@ export interface Gate {
   readonly event: HookEvent;
   /** Answers already asked for hooks of this gate not yet reached, `current` among them perhaps (27.4). */
   readonly ahead: readonly AheadDecision[];
+  /** What `current`'s request was built from when it was asked: a restart asks it again from this (8.5). */
+  readonly asked: HookAsked;
 }
 
 export type SlotOutcome =

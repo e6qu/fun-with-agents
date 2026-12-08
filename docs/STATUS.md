@@ -101,7 +101,7 @@ Parts that cannot yet be used alone:
 | Modes (18.2) `off`, `report`, `propose` | `examples/config.self-improvement.json` is `propose` |
 | The proposal flow (18.3) | With a stand-in repository host under the real proxy, a kill at any of fourteen points resumes without a second branch or pull request |
 | Self-review (17.4) | Works |
-| Protected paths (18.4) | Enforced in the proposal checkout; `protected-paths.yml` fails a pull request touching a path the agent may not write, and one a person opens unless the owner did |
+| Protected paths (18.4) | Enforced in the proposal checkout; `protected-paths.yml` fails a pull request touching a path the agent may not write, and one a person opens unless the owner did. Protected entries, and a project's `ReadOnly` and `Hidden` entries, match in any letter case and Unicode composition |
 
 ### Checks and observability
 
@@ -192,7 +192,7 @@ review](SECURITY-REVIEW.md), have regression tests. Open:
 | V5 | Node | 10,000 files, 50 MiB: grep in about 0.4 s cold, cache at 8 MiB. Process RSS is not bounded by the cache budget (SQLite and V8 allocate per read); to re-check on Cloudflare. `workspace-host/bench/v5.ts` |
 | V6 | Size confirmed; Cloudflare heap not measured | Core 46.6 KB of 150 KB; agent Worker 667.6 KB (browser) and 330.4 KB (Cloudflare) of 1 MB |
 | V7 | Node | numpy imports from site-packages on the SQLite filesystem in a fresh interpreter |
-| V8 | Cooperative only | A deadline through the interpreter's interrupt check and a ceiling on wasm memory growth. Long C calls are not interrupted; the hard kill covers them (7.1). Memory outside the wasm heap is not capped |
+| V8 | Cooperative only | A deadline, and on Node a kill, through the interpreter's interrupt check, and a ceiling on wasm memory growth. Long C calls are not interrupted; the hard kill covers them (7.1). Memory outside the wasm heap is not capped |
 | V9 | **False on Node 24**; true on Node 25+ and Deno 2.9 with stated denials | Node 24 does not deny network, so Node 26 is required (P3). On Deno, imports from default hosts work without network permission, a bare `--deny-import` does nothing, and `localStorage` and the Cache API need no permission: the realm states each denial, names import hosts and checks itself at start (S6) |
 | V10 | Decided; tested in local workerd; limits unverified | Compiled packages are Worker modules fixed at deploy (`adoptCompiledPythonAssets`, `runPython`); an agent installs numpy through the egress Worker and uses it. Workspace code with numpy 9.29 of 10 MB. The 128 MB and startup limits untested |
 | V11 | Half | Type-checking the core in QuickJS: 6 to 8 s, about 107 MiB of wasm memory for 27 files. The core's tests in QuickJS: 87 of 87 in about 11 s and 62 MiB (`wasm-tools/bench/tests-in-quickjs.ts`). `/self` holds no tests, so the agent cannot run them on its checkout. Tight for Cloudflare |
@@ -282,6 +282,11 @@ already describes is not repeated.
   commands of at most 16 KiB.
 - **Ctrl+C of a command the shell cannot hear ends the realm** after `processKillGraceMs` (32.5);
   the agent's kills leave such a program to its hard limit. `host-node/test/realm-kill.test.ts`.
+- **A kill reaches a running Python program, indexer, type check or test run on Node only** (7.1):
+  the interrupt check reads the realm's input without waiting. Deno's input reads block, and the
+  browser has no shared memory, so there the kill is read when the program ends.
+  `host-node/test/realm-kill.test.ts`, `host-node/test/indexers.test.ts`,
+  `python/test/limits.test.ts`.
 - **The file tree is read, not followed**: on opening and on Refresh, a directory at a time. Reads
   are not policy-checked or logged: the token's holder is the session's user.
 - **The WebSocket is written here** (RFC 6455, server side, `host-node/src/websocket`): no extension
@@ -398,6 +403,10 @@ already describes is not repeated.
   placeholders too, all in shadow mode.
 - **A hook's further questions** are shown in `/decisions` and the Decisions view but not edited
   there: a hook with several questions is written in configuration.
+- **Defaults left against DM1**: a hook filter's `stops`, `paths` and `prompts` default to none, for
+  every kind of hook; and the client protocol's `ChangeDecisions` reads a hook with the stored
+  events' codec, whose `probes`, `rule` and `budget` have defaults. Configuration files state all of
+  them.
 
 ### Extensions, MCP and indexing
 
@@ -426,7 +435,9 @@ already describes is not repeated.
 - **A blocking finding is withdrawn by a reviewer of that aspect, or the proposal is abandoned**:
   the code cannot change after its commit is planned.
 - **Step 5 runs only pure tests, through `run_tests`**: the TypeScript compiler in the JavaScript
-  engine with its own `node:test` (no hooks or subtests) and `node:assert`. Measured: 219 of 220
+  engine with its own `node:test` (no hooks, subtests or async suite bodies; `describe.skip`,
+  `todo` and done callbacks work) and `node:assert`. The tests run in the same engine as the
+  runner, so test code could patch built-ins and forge a passing report. Measured: 219 of 220
   (core 87, codec 11, workspace-core 59 of 60, codemode 3, self 55, ui-web 4); egress and facts
   need Node APIs.
 - **The retrospective is mechanical**: errors, bound stops, loop warnings and repeated calls.
@@ -582,6 +593,12 @@ What Firefox and WebKit do differently, and what the host or the tests do about 
   redirect test is skipped there.
 - **WebKit ends a persistent context when its last page closes**, so each WebKit test context keeps
   a blank page open.
+- **WebKit's `WebAssembly.compile` in a Worker once never settled**: an open in CI stopped at
+  "assembling the session", whose only wait before the realm starts is that compile of QuickJS.
+  Both browser Workers compile QuickJS on their own thread, as a step of its own. Earlier opens hung
+  at "Opening…" with nothing logged, so each step of opening is now named and bounded at 60 s; the
+  realm says `fwa-realm-listening` before it gets its start, and a realm silent for 30 s is ended.
+  `host-browser/test-browser/opening.test.ts`.
 
 ### Images
 
@@ -634,7 +651,8 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
   and mounts work.
 - **No text search in the fact graph**: the engine lacks `Intl`, `String.prototype.normalize` and
   Unicode property escapes, so asserting a fact about a concept or literal, or searching text,
-  fails.
+  fails. For the same reason a protected path matches in any letter case but only in the Unicode
+  composition it is written in (18.4, 30.1); this matters only for names outside ASCII.
 - **Slow**: an engine that compiles ahead (weval) was not reachable here.
 
   | Measure | Value |
@@ -793,14 +811,10 @@ the limits and the upload size are later work.
    workspace code: 10.29 MB gzipped. Each part is within 3.8; the platform's 10 MB is not. Leaving
    the sources out of `/self` (661 KB) would fit, narrowly. Deferred with the rest of [that
    host](#the-cloudflare-host).
-2. **Unclassified paths**: `host-node/src/interop/**`, `cli-rpc.ts`, `cli-acp.ts`,
-   `cli-sessions.ts`, `cli-stdio.ts` and `cost-line.ts` are on neither protected-path list, so
-   protected until classified. None applies policy, containment or egress; `cli-sessions.ts` copies
-   session directories whole and is the one to look at first.
-3. **The repository's test suites in `/self`** (17.2 builds it from `src` only): adding the pure
+2. **The repository's test suites in `/self`** (17.2 builds it from `src` only): adding the pure
    suites would take about 470 KB and 46 files, and would let the agent run them on its checkout
    (V11).
-4. **Open security findings that need the owner**: W4's rest (a fresh user per side and per
+3. **Open security findings that need the owner**: W4's rest (a fresh user per side and per
    evaluation), W7 (a ruleset requiring the protected-path workflow), W10 (the target and selection
    in the run's title and verdict), and a limit on the HTTP routes' connections (C1.2).
 

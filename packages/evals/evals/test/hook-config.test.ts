@@ -120,6 +120,27 @@ test('H1, L5: the public configuration shows a decision hook by name, with neith
   }
 });
 
+test('DM1: a decision hook\'s probes, rule and budget, and a service\'s cached and cache-write prices, have no default: a missing one is named, and null states a price the service does not offer', () => {
+  const text = readFileSync(new URL('../../../../examples/config.decision-models.json', import.meta.url), 'utf8');
+  for (const field of ['probes', 'rule', 'budget']) {
+    const config = JSON.parse(text);
+    const at = config.hooks.findIndex((hook: { kind: string }) => hook.kind === 'Decision');
+    delete config.hooks[at][field];
+    assert.equal(problems(parseConfig(JSON.stringify(config), descriptors)), `configuration: $.hooks[${at}].${field}: expected a value, found nothing`, field);
+  }
+  for (const field of ['cachedInputPerMillion', 'cacheWritePerMillion']) {
+    const config = JSON.parse(text);
+    delete config.decisions.services[0].pricing[field];
+    assert.equal(problems(parseConfig(JSON.stringify(config), descriptors)), `configuration: $.decisions.services[0].pricing.${field}: expected a value, found nothing`, field);
+  }
+  const parsed = parseConfig(text, descriptors);
+  assert.ok(parsed.ok && parsed.value.decisions.kind === 'On', problems(parsed));
+  const priced = parsed.value.decisions.services.map((service) => [service.name, service.pricing.cachedInputPerMillion, service.pricing.cacheWritePerMillion]);
+  assert.deepEqual(priced.find(([name]) => name === 'luna'), ['luna', { kind: 'Some', value: 10_000 }, { kind: 'Some', value: 125_000 }]);
+  assert.deepEqual(priced.find(([name]) => name === 'jev'), ['jev', { kind: 'None' }, { kind: 'None' }]);
+  assert.match(text, /"cachedInputPerMillion": null/);
+});
+
 test('26.4: a decision hook cannot rewrite a call: only a program hook can, so a decision hook\'s onYes of Rewrite is refused', () => {
   const config = JSON.parse(readFileSync(new URL('../../../../examples/config.decisions.json', import.meta.url), 'utf8'));
   const decision = config.hooks.find((hook: { kind: string }) => hook.kind === 'Decision');

@@ -7,6 +7,14 @@
 // characters within one segment; a segment that is exactly `**` stands for any
 // number of segments, none included. Nothing else is special.
 //
+// A pattern that protects (an entry of the protected-path list, a `ReadOnly` or
+// `Hidden` entry of `project.protectedPaths`) matches whatever the letter case
+// and Unicode composition of the path: on a case-insensitive file system
+// (macOS, Windows) `DOCS/Design.md` is the file `docs/DESIGN.md`, and a name
+// written in other letters is still the file the entry means. A pattern that
+// allows (the agent-writable list) matches exactly. Deny beats allow, so the
+// difference can only protect more.
+//
 // Pure, and importing nothing: CI loads this file from the base branch with no
 // dependency installed (`scripts/check-protected-paths.ts`).
 
@@ -106,6 +114,41 @@ export function matchesPattern(pattern: string, path: string): boolean {
   return patternMatchesSegments(pattern, parsed.segments);
 }
 
+/**
+ * A name in one Unicode composition, where the engine can say it: the
+ * components built for wasmtime have no `String.prototype.normalize`, and
+ * there a name is compared as it is composed (see STATUS). Only names with
+ * letters outside ASCII are composed more than one way.
+ */
+const composed: (name: string) => string = typeof Reflect.get(String.prototype, 'normalize') === 'function' ? (name) => name.normalize('NFC') : (name) => name;
+
+/**
+ * A name with letter case and Unicode composition taken away, so that names a
+ * case-insensitive file system takes for one compare equal. Upper then lower
+ * case folds more than lower case alone (the long s is an s), and a fold that
+ * joins more names only protects more.
+ */
+function folded(name: string): string {
+  return composed(composed(name).toUpperCase().toLowerCase());
+}
+
+/** Whether a pattern that protects matches exactly these segments, whatever the letter case and composition of either. */
+export function protectsSegments(pattern: string, segments: readonly string[]): boolean {
+  return patternMatchesSegments(folded(pattern), segments.map(folded));
+}
+
+/** Whether a pattern that protects matches `path`, whatever the letter case and composition of either. */
+export function protectsPath(pattern: string, path: string): boolean {
+  const parsed = repositoryPath(path);
+  if (parsed.kind === 'Unusable') return false;
+  return protectsSegments(pattern, parsed.segments);
+}
+
+/** Whether a pattern that protects matches some path strictly beneath the directory `segments`, whatever the letter case and composition of either. */
+export function protectsBeneath(pattern: string, segments: readonly string[]): boolean {
+  return patternMatchesBeneath(folded(pattern), segments.map(folded));
+}
+
 /** Whether `pattern` matches some path strictly beneath the directory `segments` (none: the root). */
 export function patternMatchesBeneath(pattern: string, segments: readonly string[]): boolean {
   const split = pattern.split('/');
@@ -142,11 +185,12 @@ export function patternProblem(pattern: string): string | undefined {
 
 /**
  * Whether the agent may write a repository path: a pattern of `writable`
- * covers it and no pattern of `denied` does. Deny beats allow, and a path on
+ * covers it exactly and no pattern of `denied` covers it in any letter case.
+ * Deny beats allow, and a path on
  * neither list is not writable: a new path needs the owner until it is classified.
  */
 export function agentMayWrite(writable: readonly string[], denied: readonly string[], segments: readonly string[]): boolean {
-  if (denied.some((pattern) => patternMatchesSegments(pattern, segments))) return false;
+  if (denied.some((pattern) => protectsSegments(pattern, segments))) return false;
   return writable.some((pattern) => patternMatchesSegments(pattern, segments));
 }
 
@@ -160,13 +204,13 @@ export function agentMayWrite(writable: readonly string[], denied: readonly stri
 export type AgentAccess = 'Write' | 'CreateOnly' | 'None';
 
 export function agentAccess(writable: readonly string[], createOnly: readonly string[], denied: readonly string[], segments: readonly string[]): AgentAccess {
-  if (denied.some((pattern) => patternMatchesSegments(pattern, segments))) return 'None';
+  if (denied.some((pattern) => protectsSegments(pattern, segments))) return 'None';
   if (writable.some((pattern) => patternMatchesSegments(pattern, segments))) return 'Write';
   return createOnly.some((pattern) => patternMatchesSegments(pattern, segments)) ? 'CreateOnly' : 'None';
 }
 
 /** Whether the agent may write everything that can lie beneath the directory `segments`. */
 export function agentMayWriteBeneath(writable: readonly string[], denied: readonly string[], segments: readonly string[]): boolean {
-  if (denied.some((pattern) => patternMatchesBeneath(pattern, segments))) return false;
+  if (denied.some((pattern) => protectsBeneath(pattern, segments))) return false;
   return writable.some((pattern) => patternCoversBeneath(pattern, segments));
 }

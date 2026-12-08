@@ -665,6 +665,14 @@ manifest in v1, because there the hard limit would be the only stop.
 - The realm runs one program at a time; another asked for meanwhile waits its turn.
 - Both time limits count from when the realm starts the program, so waiting costs none.
 - The hard kill comes a configured grace period after the cooperative limit.
+- A kill (32.5) is heard through the cooperative mechanism where the host can read it
+  while a program runs. On Node the interrupt check also reads the realm's input
+  without waiting, at most every 20 ms, so a kill stops Python, the indexers, a type
+  check, a test run or JavaScript between host calls at once, and the run ends as
+  killed; other requests read then are handled after the run, in the order sent. On
+  Deno (whose input reads block), in the browser (no shared memory without
+  cross-origin isolation), on Cloudflare and on wasmtime the kill is read when the
+  program ends. The shell and the WASI tools never hear it.
 - A program whose output passed the cap is reported as such however it ended.
 
 The limits on a WASI tool (D5):
@@ -813,8 +821,10 @@ The Cloudflare profile, as built (in local workerd only; nothing is deployed):
 
 - **One Durable Object per session.** Its SQLite holds the event log and, under a prefix,
   the project memory's tables (see STATUS for the departure from 22.8). Timers are kept
-  in memory and the object's alarm is set to the earliest, so an evicted object is
-  started again, and starting is recovery. The object is named by the session's name,
+  in memory and the object's alarm is set to the earliest of them and of the sockets'
+  deadlines to present the token, so an evicted object is started again, and starting
+  is recovery. An alarm opens the session only in an object that holds one; an instance
+  without the session open never puts off or deletes an alarm an earlier one set. The object is named by the session's name,
   which creates it; the agent's Worker names one only for a request carrying the
   session's ticket (21.4), so a caller without the client token creates no object.
 - **The workspace realm is a facet of the agent object.** The agent's Worker hands the
@@ -1066,7 +1076,12 @@ the effects committed but never answered. The core decides each:
   verify state before continuing;
 - a code-mode run recovers by replay (section 10);
 - a snapshot, rewind or fork is asked again under its key, and the workspace answers as
-  the first time (6.2).
+  the first time (6.2);
+- a hook is asked again as it was asked. `hook_call`, and the gate in the state, carry
+  `asked`: `Program`; `Decision` with `alongside`, the decision hooks after it asked in
+  the same request; `Command` with `layer`, the agent's layer when it was asked; or
+  `Unrecorded`. The `RunHook` or `RunHookCommand` and its deadline are built from that
+  record, not from the decision settings or the layer at the restart.
 
 A log that cannot be folded is a fatal error for that session.
 
@@ -1079,6 +1094,10 @@ and adds only what is missing:
 - version 7 added the read-only zones; an older one has none;
 - a judge's request has carried its objective since version 1 with no new version, so a
   judge left waiting by an older build does not parse.
+
+Event version 9 added `asked` to `hook_call` and to every gate in a checkpoint's state.
+An older log loads with `{"kind": "Unrecorded"}`, which on recovery builds the request
+from the state at the restart, as version 8 did. Effects and messages did not change.
 
 When an awaited effect's deadline passes, or its agent stops, the imperative shell
 abandons the work: an open model request is aborted and not retried. An answer that
@@ -1578,7 +1597,8 @@ section 18.
 
 - The metrics are the solve rate, and money, tokens and wall time per solved task. A
   per-solved metric divides the total over every run, failed ones included, by the
-  number of solved runs.
+  number of solved runs. Money includes decision requests (DM9), as the arms' report
+  and the budget do.
 - The target is measured on the development tasks; all four metrics are checked for
   regression on the held-out tasks.
 - A threshold is in basis points: for the solve rate, a difference of rates; for a
@@ -1865,12 +1885,14 @@ flowchart TB
   - `Write` entries cover the facts and file tools (each call becomes an operation
     policy checks), the model vendors' adapters, the design system and the web client's
     views, the facts and indexers, a few pure core helpers, the command line's usage
-    text, and the documents other than this one and the review records.
+    text and cost line, and the documents other than this one and the review records.
   - The delegation tools, test helpers and conformance suites are on neither list.
   - Inside a listed directory, a file that makes an access decision has its own
     protected entry: the exec and fetch tools (how a fetch is built before the egress
-    gate), the memory tools (which path a note may become), the installer, the facts
-    index, and the web client's files that hold or send its token or load its code.
+    gate), the memory tools (which path a note may become), `diff` (which changed files
+    it shows), the installer, the facts index, the fact store's write rule (which
+    predicates a write may assert), and the web client's files that hold or send its
+    token or load its code.
 - **Tests are added, never changed.** The one `CreateOnly` entry,
   `packages/*/*/test*/**/*`, lets the agent add a test file under any package's test
   directories but not change, rename, remove or chmod one, so no check on protected code
@@ -1880,8 +1902,10 @@ flowchart TB
   `packages/agent/self/src/protected-paths/protected-paths.ts`. It names:
   - policy and the code that applies it to every call (the agent loop, the core's
     control code, the tool registry, extension and MCP admission, the session, the
-    realm client and the relay);
-  - containment, sandbox-parameter, hook and egress code; this section's rules;
+    realm client and the relay), and the ways another program drives a session (`fwa
+    mcp serve`, `fwa rpc`, `fwa acp` and their dialects, 29.4, 29.5);
+  - containment, sandbox-parameter, hook and egress code, `fwa sessions fork` among it;
+    this section's rules and the review records;
   - the evaluation harness, graders, held-out tasks, results, CI configuration and the
     scripts CI runs; budgets; the configuration schema; the dependency allowlist and
     lockfiles.
@@ -1892,6 +1916,14 @@ flowchart TB
 - **Patterns.** Repository paths, matched by a pure function: `*` is any run of
   characters within one segment; a segment that is exactly `**` is any number of
   segments, none included.
+  - A protected entry matches in any letter case and Unicode composition, as a
+    case-insensitive file system (macOS, Windows) names files: `docs/**/*review*` covers
+    `docs/Code-REVIEW.md`, and `DOCS/design.md` is this document. The wasmtime
+    components' engine cannot normalise text, so there composition is not folded; only
+    names with letters outside ASCII are composed more than one way. An agent-writable entry
+    matches as written. Deny beats allow, so the difference only protects more.
+  - The protected-path check in CI, the checkout's zones and `proposal_change` all match
+    so.
 - **Read-only in the sandbox.** In `propose` mode every agent gets a read-only zone for
   its checkout (`<checkout>/**`) with the two lists; `/self` is a read-only mount already.
   - A file tool's write, patch, move or removal of a zone path that is not
@@ -2401,9 +2433,9 @@ files as a tree. Bug records and pull requests link back to the conversations th
     is refused with 403.
   - Whether a socket presented the token, and when it was accepted, are in its
     attachment, so they outlive the instance. A socket without the token within ten
-    seconds is closed with 1008 (by an instance timer or, if the instance went, at its
-    next message or the next upgrade). At most sixteen wait at once; one more upgrade is
-    refused with 503.
+    seconds is closed with 1008, by the object's alarm, which outlives an evicted
+    instance while the hibernating socket stays open (or sooner, at its next message or
+    the next upgrade). At most sixteen wait at once; one more upgrade is refused with 503.
   - A binary message closes the socket with 1003, a call that does not parse with 1008.
 - **The terminal is a view** of the conversation's program runs, from its events: what
   ran, the output, and whether it exited with 0 (any other ending is in the output's
@@ -2963,6 +2995,9 @@ These match Claude Code's hooks and pi's extension events.
     hook can only add context.
   - Its changes to files are the agent's changes in that layer: they appear in the
     turn's diff and can be rewound.
+  - It runs in the layer it was asked in. One beside the main line (at `SubagentStop`
+    or `AfterCompaction`) may find that layer sealed by a snapshot or a spawn made
+    since: it then reads the layer as sealed, and a write there fails the hook (H4).
   - Command hooks are allowed at the tool-call, compaction and stop points, not at
     egress points, whose requests are already in flight.
 - **The hooks file.** Hooks may be given in the form Claude Code uses (event, then
@@ -3179,8 +3214,9 @@ flowchart TB
 - **Cost (DM9).** The service reports tokens; the configured price, by the million
   tokens in and out and `perAnswer` for each answer, turns them into cost. A service
   that says how many of its input tokens it read from its cache, or wrote to it, has
-  them priced at `cachedInputPerMillion` and `cacheWritePerMillion` when those are
-  configured, and at the input price when not. Each request carries a cache key, the
+  them priced at `cachedInputPerMillion` and `cacheWritePerMillion`. Both are
+  required; `null` says the service offers no such price, and those tokens are then
+  priced as input. Each request carries a cache key, the
   same for every request of one agent in a session and made of nothing that names
   anyone, so a service that keeps a cache by key keeps one agent's together. A
   classifier reports no tokens and is priced by the answer alone. A failure records no
@@ -3242,7 +3278,9 @@ for both kinds.
   "no" as soon as one is a decided no; `AnyYes` the other way round. With the rule not
   settled, an unavailable answer counts before an undecided one, so `whenUnavailable`
   holds. Every question is asked in both modes and recorded under its own name, and
-  `fwa decisions` reports each apart (27.6).
+  `fwa decisions` reports each apart (27.6). A configured hook states `probes` (`[]`
+  for none), `rule` and `budget` (`{"kind": "Unlimited"}` for none): none has a
+  default (DM1).
 - **The hooks of one point, in one request.** When the gate reaches a decision hook,
   the decision hooks right after it at the same point (up to a program hook, which
   could rewrite the call) are asked in the same request, if they ask the same
@@ -3382,6 +3420,9 @@ cannot change what it is checked by.
 - **What the user sees.** Each decision hook with where it comes from (as configured,
   changed, or written in this session), whether it is on, its question, service,
   thresholds and mode; and the judge's setting as configured and as it is now.
+- **What the agent sees.** As for a configured hook (H1, L5): `self_state` and
+  `self_events` show a hook the user changed or wrote by name, with its question and
+  its probes' questions as `[not shown]`, as `self_config` does.
 
 ### 27.8 Deliberately not built
 
@@ -3940,7 +3981,9 @@ its own. `run --events jsonl` has `run`'s signals.
   the host; the code that does is protected (containment).
 - **Protected paths.** `project.protectedPaths` is required: entries `{pattern, effect,
   roles}`, patterns relative to the project root (the working directory), matched as in
-  18.4. What to protect is the user's choice per project; nothing is protected unless
+  18.4, in any letter case and Unicode composition: `.env` hides `.ENV` too, and a
+  read-only `CODEOWNERS` is `codeowners` too, as on a case-insensitive file system. The
+  paths a `diff` call asks for match as written. What to protect is the user's choice per project; nothing is protected unless
   listed. The shipped examples make `CODEOWNERS`, `.github/CODEOWNERS` and
   `docs/CODEOWNERS` read-only, and hide `.env` and `.env.*`, `*.pem`, `*.key`, `id_rsa*`,
   `.npmrc` and `.pypirc` anywhere; pipelines and the rest stay writable.
@@ -4715,7 +4758,8 @@ On a phone it is the Terminal surface.
   for each run; `exit`, a limit or a stop keeps what the shell had before. `HOME` stays
   the directory the shell started in.
 - **Stopping.** Ctrl+C asks the realm to kill the run. One that waits its turn ends
-  before it starts. The shell runs synchronously and cannot hear a kill, so one that
+  before it starts. The shell runs synchronously and cannot hear a kill (nor, off
+  Node, can Python or the indexers; 7.1), so one that
   runs and has not ended after `processKillGraceMs` is ended by ending the realm, as
   the hard limit does (7.1). Other programs waiting in the realm fail then, as at a
   hard limit; in a named sandbox, those of the other sessions too. The agent's kills

@@ -45,7 +45,17 @@ export interface RealmRuntime {
   readonly uncontained: (database: string) => Promise<Option<string>>;
   /** Whatever this runtime needs done before the Python interpreter is loaded. */
   readonly beforePython: () => void;
+  /**
+   * Reads into `buffer` what has come on standard input and was not read
+   * yet, without waiting: the number of bytes, 0 when nothing is there. Used
+   * while a program runs synchronously, so that a kill sent meanwhile stops it
+   * (7.1). None on a runtime where such a read could wait.
+   */
+  readonly readInputNow: Option<(buffer: Uint8Array) => number>;
 }
+
+/** What one read of standard input takes at most while a program runs. */
+const READ_WAITING_BYTES = 64 * 1024;
 
 function now(): Millis {
   const value = Date.now();
@@ -142,6 +152,10 @@ async function main(runtime: RealmRuntime): Promise<void> {
           return path === undefined ? none : some(readFileSync(path, 'utf8'));
         });
 
+  // Set once the stream is read: what is read while a program runs goes through the same framing.
+  let split: (chunk: Buffer) => void = () => undefined;
+  const readInputNow = runtime.readInputNow;
+  const buffer = Buffer.alloc(READ_WAITING_BYTES);
   const receive = serveRealm({
     fs,
     quickjs: some(quickjs),
@@ -155,11 +169,22 @@ async function main(runtime: RealmRuntime): Promise<void> {
     stackBytes: options.stackBytes,
     send,
     end: () => process.exit(1),
+    readWaiting:
+      readInputNow.kind === 'None'
+        ? none
+        : some(() => {
+            for (;;) {
+              const count = readInputNow.value(buffer);
+              if (count === 0) return;
+              // Copied: the framing keeps what does not end a line, and the buffer is read into again.
+              split(Buffer.from(buffer.subarray(0, count)));
+            }
+          }),
   });
 
   send(0, { kind: 'Ready', root, database });
 
-  onLines(
+  split = onLines(
     process.stdin,
     receive,
     // Crash-only (K1): when the agent goes away the realm is simply gone too. Committed data is in the database.

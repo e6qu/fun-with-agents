@@ -205,3 +205,22 @@ test('18.4, 29.4: the two servers another agent reaches this one through need th
     assert.ok(protectedAmong(PROTECTED_PATHS, [path])[0]?.covers.includes(covers), path);
   }
 });
+
+test('18.4, 29.5: the ways a program drives a session (fwa rpc, fwa acp, their dialects) need the owner as policy enforcement, and a session fork as containment', () => {
+  const driven = [
+    ['packages/hosts/host-node/src/interop/acp/acp-agent.ts', 'policy enforcement'],
+    ['packages/hosts/host-node/src/interop/pi/pi-rpc.ts', 'policy enforcement'],
+    ['packages/hosts/host-node/src/interop/local-channel.ts', 'policy enforcement'],
+    ['packages/hosts/host-node/src/cli/cli-rpc.ts', 'policy enforcement'],
+    ['packages/hosts/host-node/src/cli/cli-acp.ts', 'policy enforcement'],
+    ['packages/hosts/host-node/src/cli/cli-stdio.ts', 'policy enforcement'],
+    ['packages/hosts/host-node/src/cli/cli-sessions.ts', 'containment'],
+    // What `diff` shows, and which facts a write may assert: access decisions inside writable directories.
+    ['packages/agent/tools/src/workspace/diff-tool.ts', 'policy enforcement'],
+    ['packages/agent/facts/src/store/project-memory.ts', 'policy enforcement'],
+  ] as const;
+  for (const [path, covers] of driven) {
+    assert.equal(agentOf(path), 'NeedsOwner', path);
+    assert.ok(protectedAmong(PROTECTED_PATHS, [path])[0]?.covers.includes(covers), path);
+  }
+});

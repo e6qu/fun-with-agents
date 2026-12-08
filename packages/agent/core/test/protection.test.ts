@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { RoleName, WorkspacePath, agentAccess, agentMayWrite, describeProtectedChange, matchesPattern, patternMatchesBeneath, patternProblem, protectedChange, protectedZones, protectionApplies } from '../src/index.ts';
+import { RoleName, WorkspacePath, agentAccess, agentMayWrite, describeProtectedChange, matchesPattern, patternMatchesBeneath, patternProblem, protectedChange, protectedZones, protectionApplies, protectsBeneath, protectsPath } from '../src/index.ts';
 import type { ProtectedZone, ProtectionParameters } from '../src/index.ts';
 
 function path(text: string): WorkspacePath {
@@ -152,4 +152,45 @@ test('18.4, X12: what the agent may do to a path is the strongest entry that cov
   assert.equal(agentAccess(writable, createOnly, denied, ['packages', 'agent', 'core', 'src', 'a.ts']), 'None');
   assert.equal(agentAccess(writable, createOnly, denied, ['packages', 'providers', 'openai', 'package.json']), 'None');
   assert.equal(agentAccess(writable, createOnly, denied, ['packages', 'agent', 'core', 'test', 'package.json']), 'None');
+});
+
+test('18.4, 30.1: a pattern that protects matches in any letter case and Unicode composition; one that allows matches exactly', () => {
+  // As a case-insensitive file system (macOS, Windows) names one file.
+  assert.equal(protectsPath('docs/DESIGN.md', 'DOCS/design.md'), true);
+  assert.equal(protectsPath('**/.env', 'src/.ENV'), true);
+  assert.equal(protectsPath('docs/**/*review*', 'docs/a/Code-REVIEW.md'), true);
+  assert.equal(protectsPath('docs/**/*review*', 'docs/a/notes.md'), false);
+  // \u00e9 is \u00e9 as one character, or e and its accent: one name either way. The long s folds to s.
+  assert.equal(protectsPath('caf\u00e9/**', 'cafe\u0301/menu.txt'), true);
+  assert.equal(protectsPath('secret.txt', '\u017fecret.txt'), true);
+  assert.equal(protectsPath('secret.txt', 'SECRET.TXT'), true);
+  assert.equal(protectsPath('secret.txt', 'secret.TXT/inside'), false);
+  assert.equal(protectsBeneath('docs/notes/SECRET.md', ['DOCS', 'Notes']), true);
+  // Allowing is read as written.
+  assert.equal(matchesPattern('docs/DESIGN.md', 'DOCS/design.md'), false);
+  const writable = ['docs/**'];
+  const denied = ['docs/DESIGN.md', '.github/**'];
+  assert.equal(agentMayWrite(writable, denied, ['docs', 'design.md']), false);
+  assert.equal(agentAccess(writable, [], denied, ['docs', 'Design.MD']), 'None');
+  assert.equal(agentAccess(writable, [], denied, ['DOCS', 'STATUS.md']), 'None', 'the writable entry does not cover another spelling');
+  assert.equal(agentAccess(writable, [], denied, ['docs', 'STATUS.md']), 'Write');
+});
+
+test('18.4, 30.1: a read-only zone holds against a path written in other letters, for a file and for a directory replaced whole', () => {
+  const folded: readonly ProtectedZone[] = [
+    { kind: 'Project', root: path('/workspace'), readOnly: ['CODEOWNERS', '.github/workflows/**'] },
+    { kind: 'SelfCheckout', root: path('/proposals'), writable: ['docs/**'], createOnly: [], denied: ['docs/DESIGN.md', 'docs/notes/SECRET.md'] },
+  ];
+  assert.deepEqual(protectedChange(folded, path('/workspace/codeowners'), 'NewFile'), {
+    kind: 'Some',
+    value: { path: '/workspace/codeowners', zone: 'Project', rule: { kind: 'Listed', pattern: 'CODEOWNERS' } },
+  });
+  assert.equal(protectedChange(folded, path('/workspace/.GitHub/Workflows/ci.yml'), 'File').kind, 'Some');
+  assert.equal(protectedChange(folded, path('/workspace/.GITHUB'), 'Subtree').kind, 'Some');
+  assert.deepEqual(protectedChange(folded, path('/proposals/p.1/docs/design.md'), 'File'), {
+    kind: 'Some',
+    value: { path: '/proposals/p.1/docs/design.md', zone: 'SelfCheckout', rule: { kind: 'Listed', pattern: 'docs/DESIGN.md' } },
+  });
+  assert.equal(protectedChange(folded, path('/proposals/p.1/docs/NOTES'), 'Subtree').kind, 'Some');
+  assert.equal(protectedChange(folded, path('/proposals/p.1/docs/status.md'), 'File').kind, 'None');
 });

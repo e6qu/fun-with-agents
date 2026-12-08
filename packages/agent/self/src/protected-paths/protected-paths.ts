@@ -9,7 +9,9 @@
 //
 // A pattern is a repository path. `*` stands for any run of characters within
 // one segment; a segment that is exactly `**` stands for any number of
-// segments, none included.
+// segments, none included. An entry matches a path in any letter case and
+// Unicode composition (`protectsSegments` in the core), so one pattern covers
+// `docs/Review.md` and `docs/REVIEW.md` alike.
 //
 // To the agent every entry is read-only in its checkout, whatever the effect:
 // it suggests a change there as a diff. A person's pull request touching any
@@ -44,8 +46,20 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   // `fwa mcp serve` (29.4): which role's tools another agent is given, and the bridge that puts each of its calls through that role's policy.
   { pattern: 'packages/hosts/host-node/src/cli/cli-mcp.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
   { pattern: 'packages/hosts/host-node/src/mcp/**', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  // `fwa rpc` and `fwa acp` (29.5): the other ways a program drives a session. They open it with no token, since the
+  // client started the process, and each dialect decides what a client's message may become. What ACP refuses (an
+  // editor's permission answers, its MCP servers, its files and terminals) and what pi's dialect refuses (a shell of the
+  // user's) are refused here; a change that took one would add to what the agent may do.
+  { pattern: 'packages/hosts/host-node/src/interop/**', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  { pattern: 'packages/hosts/host-node/src/cli/cli-rpc.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  { pattern: 'packages/hosts/host-node/src/cli/cli-acp.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  { pattern: 'packages/hosts/host-node/src/cli/cli-stdio.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
   // What the code indexers are given to read: the files the agent's programs could read, no more.
   { pattern: 'packages/agent/tools/src/facts/facts-index.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  // What `diff` shows the agent (30.3): the files its role may read, less the project's Hidden entries.
+  { pattern: 'packages/agent/tools/src/workspace/diff-tool.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  // Which facts a write may assert: the project's own predicates, never those of the system graphs, which are read-only.
+  { pattern: 'packages/agent/facts/src/store/project-memory.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
   // Which paths an `apply_patch` changes, and which of them it must find present (PJ4, PJ5): policy checks each with its reach,
   // and the read-before-write guard covers the ones present. A patch that named fewer paths than it changes would pass both.
   { pattern: 'packages/agent/core/src/domain/patch.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
@@ -77,6 +91,8 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   // A local checkout (30.1, 30.4): the only code that reads or writes the user's own directories, and the moves of the workspace under the agent.
   { pattern: 'packages/hosts/host-node/src/project/**', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/hosts/host-node/src/cli/cli-project.ts', covers: 'containment', agent: 'NeedsOwner' },
+  // `fwa sessions fork` (30.6): copies a session's directories whole, its log, workspace and memory, in the user's directory of sessions.
+  { pattern: 'packages/hosts/host-node/src/cli/cli-sessions.ts', covers: 'containment', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/runtime/src/project/**', covers: 'containment', agent: 'NeedsOwner' },
   // The user's terminals (32.5, D58): who a user's command runs as in the realm, where, and under which limits.
   { pattern: 'packages/agent/runtime/src/terminal/**', covers: 'containment', agent: 'NeedsOwner' },
@@ -135,10 +151,9 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: 'packages/agent/runtime/src/improve/**', covers: 'self-improvement rules', agent: 'NeedsOwner' },
   { pattern: 'docs/DESIGN.md', covers: 'self-improvement rules', agent: 'NeedsOwner' },
   // The review records: what was found and whether it is fixed. The agent does not mark its own findings fixed.
+  // Matched in any letter case: `*review*` covers REVIEW, Review and rEvIeW alike.
   { pattern: 'docs/SECURITY-REVIEW.md', covers: 'review records', agent: 'NeedsOwner' },
-  { pattern: 'docs/**/*REVIEW*', covers: 'review records', agent: 'NeedsOwner' },
   { pattern: 'docs/**/*review*', covers: 'review records', agent: 'NeedsOwner' },
-  { pattern: 'docs/**/*Review*', covers: 'review records', agent: 'NeedsOwner' },
   // The evaluation harness, graders, result logs and held-out tasks (X12).
   { pattern: 'packages/evals/**', covers: 'evaluation harness and graders', agent: 'Refused' },
   { pattern: 'evals/**', covers: 'evaluation harness and graders', agent: 'Refused' },

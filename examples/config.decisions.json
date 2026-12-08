@@ -1266,6 +1266,8 @@
         "api": "SystemOne",
         "pricing": {
           "inputPerMillion": 42000,
+          "cachedInputPerMillion": null,
+          "cacheWritePerMillion": null,
           "outputPerMillion": 0,
           "perAnswer": 0
         },

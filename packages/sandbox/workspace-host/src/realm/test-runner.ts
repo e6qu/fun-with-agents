@@ -17,7 +17,7 @@
 // how each ended, or why the file could not be loaded.
 
 /** Bumped when what the runner reports changes. */
-export const TEST_RUNNER_REVISION = 2;
+const TEST_RUNNER_REVISION = 3;
 
 /**
  * Evaluates to nothing and leaves `__fwaRunTests(root, files)` behind: an
@@ -136,6 +136,16 @@ var __fwaRunTests = (function () {
     if (a instanceof Date) return a.getTime() === b.getTime();
     if (a instanceof RegExp) return String(a) === String(b);
     if (a instanceof Error && (a.message !== b.message || a.name !== b.name)) return false;
+    // Boxed primitives have no keys of their own to compare: their values are compared, as in Node.
+    if ((a instanceof Number || a instanceof String || a instanceof Boolean) && !Object.is(a.valueOf(), b.valueOf())) return false;
+    // A data view and a buffer have no elements to compare: their bytes are compared, as in Node.
+    if (a instanceof DataView || a instanceof ArrayBuffer) {
+      var bytesA = a instanceof DataView ? new Uint8Array(a.buffer, a.byteOffset, a.byteLength) : new Uint8Array(a);
+      var bytesB = b instanceof DataView ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : new Uint8Array(b);
+      if (bytesA.length !== bytesB.length) return false;
+      for (var d = 0; d < bytesA.length; d++) if (bytesA[d] !== bytesB[d]) return false;
+      return true;
+    }
     if (ArrayBuffer.isView(a)) {
       if (a.length !== b.length) return false;
       for (var v = 0; v < a.length; v++) if (!Object.is(a[v], b[v])) return false;
@@ -176,9 +186,12 @@ var __fwaRunTests = (function () {
       if (Error.isPrototypeOf(expected) || expected === Error) return false;
       return expected(error) === true;
     }
-    if (expected instanceof RegExp) return expected.test(String(error && error.message !== undefined ? (error.name ? error.name + ': ' : '') + error.message : error)) || expected.test(String(error && error.message));
+    // As in Node, against the error as a string: "TypeError: message" for an Error.
+    if (expected instanceof RegExp) return expected.test(String(error));
     if (typeof expected === 'object' && expected !== null) {
       var keys = Object.keys(expected);
+      // As in Node, an Error given as expected is matched on its name and message too, which are not enumerable.
+      if (expected instanceof Error) keys = keys.concat(['name', 'message'].filter(function (key) { return keys.indexOf(key) < 0; }));
       for (var i = 0; i < keys.length; i++) {
         var want = expected[keys[i]];
         var got = error === null || error === undefined ? undefined : error[keys[i]];
@@ -213,14 +226,17 @@ var __fwaRunTests = (function () {
   assert.doesNotThrow = function (run, message) { try { run(); } catch (error) { failWith(message, 'Got unwanted exception: ' + show(error && error.message)); } };
   assert.rejects = async function (promise, expected, message) {
     if (typeof expected === 'string') { message = expected; expected = undefined; }
-    try { await (typeof promise === 'function' ? promise() : promise); } catch (error) {
+    // A function that throws before it returns a promise has not rejected: what it threw is passed on, as in Node.
+    var pending = typeof promise === 'function' ? promise() : promise;
+    try { await pending; } catch (error) {
       if (!matches(error, expected)) failWith(message, 'The rejection does not match: ' + show(error && error.message));
       return;
     }
     failWith(message, 'Missing expected rejection.');
   };
   assert.doesNotReject = async function (promise, message) {
-    try { await (typeof promise === 'function' ? promise() : promise); } catch (error) { failWith(message, 'Got unwanted rejection: ' + show(error && error.message)); }
+    var pending = typeof promise === 'function' ? promise() : promise;
+    try { await pending; } catch (error) { failWith(message, 'Got unwanted rejection: ' + show(error && error.message)); }
   };
   assert.strict = assert;
   assert.AssertionError = AssertionError;
@@ -229,12 +245,34 @@ var __fwaRunTests = (function () {
 
   var registered = [];
   var prefix = [];
+  // How many of the suites being described were skipped or marked todo: the tests in them do not run.
+  var skippedSuites = 0;
+
+  function marked(options) {
+    return options.skip === true || typeof options.skip === 'string' || options.todo === true || typeof options.todo === 'string';
+  }
 
   function register(name, options, run, skip) {
     if (typeof options === 'function') { run = options; options = {}; }
     if (options === undefined || options === null) options = {};
     var fullName = prefix.concat([String(name)]).join(' > ');
-    registered.push({ name: fullName, run: run, skip: skip || options.skip === true || typeof options.skip === 'string', todo: options.todo === true || typeof options.todo === 'string' });
+    registered.push({ name: fullName, run: run, skip: skip || skippedSuites > 0 || marked(options) });
+  }
+
+  function suite(name, options, body, skip) {
+    if (typeof options === 'function') { body = options; options = {}; }
+    if (options === undefined || options === null) options = {};
+    var skipped = skip || marked(options);
+    prefix.push(String(name));
+    if (skipped) skippedSuites += 1;
+    try {
+      var result = body();
+      // Tests an async body registers after it awaits would come when no one is collecting them.
+      if (result !== null && typeof result === 'object' && typeof result.then === 'function') throw new Error('the suite "' + prefix.join(' > ') + '" has an async body, which is not supported in the sandbox');
+    } finally {
+      prefix.pop();
+      if (skipped) skippedSuites -= 1;
+    }
   }
 
   var test = function (name, options, run) { register(name, options, run, false); };
@@ -243,11 +281,10 @@ var __fwaRunTests = (function () {
   test.todo = function (name, options, run) { register(name, options, run, true); };
   test.only = test;
   test.it = test;
-  test.describe = function (name, options, body) {
-    if (typeof options === 'function') { body = options; }
-    prefix.push(String(name));
-    try { body(); } finally { prefix.pop(); }
-  };
+  test.describe = function (name, options, body) { suite(name, options, body, false); };
+  test.describe.skip = function (name, options, body) { suite(name, options, body, true); };
+  test.describe.todo = test.describe.skip;
+  test.describe.only = test.describe;
   test.suite = test.describe;
   test.before = test.after = test.beforeEach = test.afterEach = function () { throw new Error('hooks of node:test are not supported in the sandbox'); };
 
@@ -296,12 +333,28 @@ var __fwaRunTests = (function () {
         if (Object.prototype.hasOwnProperty.call(BUILTINS, specifier)) return BUILTINS[specifier];
         return load(resolve(specifier, path));
       };
-      var body = new Function('exports', 'require', 'module', '__filename', '__dirname', output + '\n//# sourceURL=' + path);
-      body(module.exports, require, module, path, dirname(path));
+      try {
+        var body = new Function('exports', 'require', 'module', '__filename', '__dirname', output + '\n//# sourceURL=' + path);
+        body(module.exports, require, module, path, dirname(path));
+      } catch (error) {
+        // As in Node: a module that threw is forgotten, so the next import of it throws again instead of getting what it made before.
+        delete cache[path];
+        throw error;
+      }
       return module.exports;
     }
 
     return load;
+  }
+
+  // A test that takes a second parameter is given a done callback, as in Node, and ends when it is called.
+  function run(body, context) {
+    if (typeof body !== 'function' || body.length < 2) return body(context);
+    return new Promise(function (resolve, reject) {
+      var done = function (error) { if (error === undefined || error === null) resolve(); else reject(error); };
+      var returned = body(context, done);
+      if (returned !== null && typeof returned === 'object' && typeof returned.then === 'function') reject(new Error('a test that takes a done callback also returned a promise'));
+    });
   }
 
   function describe(error) {
@@ -315,6 +368,7 @@ var __fwaRunTests = (function () {
     for (var i = 0; i < files.length; i++) {
       registered = [];
       prefix = [];
+      skippedSuites = 0;
       var file = { path: files[i], loaded: true, problem: '', tests: [] };
       try {
         load(files[i]);
@@ -326,14 +380,14 @@ var __fwaRunTests = (function () {
       registered = [];
       for (var t = 0; t < tests.length; t++) {
         var entry = tests[t];
-        if (entry.skip || entry.todo) { file.tests.push({ name: entry.name, outcome: 'Skipped', message: '' }); continue; }
+        if (entry.skip) { file.tests.push({ name: entry.name, outcome: 'Skipped', message: '' }); continue; }
         // A test that calls t.skip() or t.todo() runs on, as in Node, and is reported as skipped, not as passed.
-        var marked = { skipped: false };
+        var selfSkipped = { skipped: false };
         try {
-          var context = { name: entry.name, skip: function () { marked.skipped = true; }, todo: function () { marked.skipped = true; }, diagnostic: function () {}, test: function () { throw new Error('subtests are not supported in the sandbox'); } };
-          await entry.run(context);
+          var context = { name: entry.name, skip: function () { selfSkipped.skipped = true; }, todo: function () { selfSkipped.skipped = true; }, diagnostic: function () {}, test: function () { throw new Error('subtests are not supported in the sandbox'); } };
+          await run(entry.run, context);
           if (registered.length > 0) throw new Error('a test registered further tests while it ran, which is not supported in the sandbox');
-          file.tests.push({ name: entry.name, outcome: marked.skipped ? 'Skipped' : 'Passed', message: '' });
+          file.tests.push({ name: entry.name, outcome: selfSkipped.skipped ? 'Skipped' : 'Passed', message: '' });
         } catch (error) {
           registered = [];
           file.tests.push({ name: entry.name, outcome: 'Failed', message: describe(error) });

@@ -11,6 +11,7 @@ import type {
   AgentParameters,
   CompactionSettings,
   DecideFirst,
+  DecisionHookSpec,
   DecisionSettings,
   EffectDeadlines,
   EgressBudget,
@@ -1297,6 +1298,16 @@ export function relaySettingsJson(config: RelaySettings): string {
 
 const HIDDEN_QUESTION = { instructions: '[not shown]', yes: '[not shown]', no: '[not shown]' } as const;
 
+/** A decision hook as an agent may see it (H1, L5): by name, its question and its probes' questions not shown. An agent that could read them could write to them. */
+export function hiddenDecisionHook<H extends DecisionHookSpec>(hook: H): H {
+  return { ...hook, question: HIDDEN_QUESTION, probes: hook.probes.map((probe) => ({ ...probe, question: HIDDEN_QUESTION })) };
+}
+
+/** The user's decision settings (27.7) as an agent may see them, in `self_state` and `self_events`: the hooks they hold are shown as `hiddenDecisionHook` shows them. */
+export function hiddenDecisionSettings(settings: DecisionSettings): DecisionSettings {
+  return { ...settings, hooks: settings.hooks.map(hiddenDecisionHook) };
+}
+
 /**
  * The configuration as an agent may see it (L5): secret bindings by id, hooks
  * by name. Hook sources and the names of the variables that hold secrets are
@@ -1311,7 +1322,7 @@ export function publicConfigJson(config: Config): string {
         case 'Program':
           return { ...hook, source: '[not shown]' };
         case 'Decision':
-          return { ...hook, question: HIDDEN_QUESTION, probes: hook.probes.map((probe) => ({ ...probe, question: HIDDEN_QUESTION })) };
+          return hiddenDecisionHook(hook);
         case 'Command':
           return { ...hook, command: '[not shown]' };
       }

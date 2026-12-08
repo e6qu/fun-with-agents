@@ -16,7 +16,7 @@
  * Where the compiler's library files appear to the compiler. Not a workspace
  * path the checker reads: a name under it is answered by the host's library.
  */
-export const TYPESCRIPT_LIBRARY_DIRECTORY = '/__fwa_typescript_lib__';
+const TYPESCRIPT_LIBRARY_DIRECTORY = '/__fwa_typescript_lib__';
 
 /** A library file name the host may be asked for: `lib.<name>.d.ts`, nothing with a directory in it. */
 export const TYPESCRIPT_LIBRARY_FILE = /^lib(?:\.[a-z0-9]+(?:[-.][a-z0-9]+)*)?\.d\.ts$/;

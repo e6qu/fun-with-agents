@@ -2,7 +2,7 @@
 // Pure: the lists and a path in, what they say of it out. The matcher itself
 // is the core's, shared with the read-only zones the host enforces.
 
-import { agentAccess, matchesPattern, patternMatchesSegments, repositoryPath } from '@fwa/core';
+import { agentAccess, matchesPattern, protectsSegments, repositoryPath } from '@fwa/core';
 import type { AgentAccess, RepositoryPath } from '@fwa/core';
 import type { ProtectedEntry } from './protected-paths.ts';
 import type { WritableEntry } from './agent-writable.ts';
@@ -25,11 +25,14 @@ export type Protection =
   /** `entries` are every entry that covers the path. `agent` is `Refused` when any of them refuses. */
   | { readonly kind: 'Protected'; readonly path: string; readonly agent: 'NeedsOwner' | 'Refused'; readonly covers: readonly string[] };
 
-/** What the list says about one path. A path that cannot be normalised is protected and refused: nothing is assumed about it. */
+/**
+ * What the list says about one path, its entries matched in any letter case. A
+ * path that cannot be normalised is protected and refused: nothing is assumed about it.
+ */
 export function protectionOf(list: readonly ProtectedEntry[], path: string): Protection {
   const parsed = repositoryPath(path);
   if (parsed.kind === 'Unusable') return { kind: 'Protected', path, agent: 'Refused', covers: ['a path that is not inside the repository'] };
-  const entries = list.filter((entry) => patternMatchesSegments(entry.pattern, parsed.segments));
+  const entries = list.filter((entry) => protectsSegments(entry.pattern, parsed.segments));
   if (entries.length === 0) return { kind: 'Unprotected' };
   const covers: string[] = [];
   for (const entry of entries) {

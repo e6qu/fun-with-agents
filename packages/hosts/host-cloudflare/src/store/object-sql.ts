@@ -21,6 +21,9 @@ import type { DurableStorage } from '../platform/platform.ts';
 
 const VERSION_TABLE = '_fwa_store_layout';
 
+/** The platform keeps tables of its own in an object's database under this prefix (the alarm among them); none is the store's. */
+const PLATFORM_PREFIX = '_cf_';
+
 function bound(value: SqlStoreValue): unknown {
   // The platform binds numbers, text, blobs and null; a whole number too large for a double does not occur in the store.
   return typeof value === 'bigint' ? Number(value) : value;
@@ -56,6 +59,10 @@ export function objectStoreConnection(storage: DurableStorage): SqlConnection {
     },
     all: (sql, params) => rows(storage, sql, params),
     transaction: (work) => storage.transactionSync(work),
+    tables: () =>
+      rows(storage, "SELECT name FROM sqlite_master WHERE type = 'table'", [])
+        .map((row) => String(row['name']))
+        .filter((name) => !name.startsWith(PLATFORM_PREFIX)),
     layoutVersion: () => {
       const table = rows(storage, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", [VERSION_TABLE]);
       if (table.length === 0) return 0;

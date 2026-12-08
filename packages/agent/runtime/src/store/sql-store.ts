@@ -23,13 +23,19 @@ export interface SqlConnection {
    * Durable Object's) has its own way.
    */
   transaction<T>(work: () => T): T;
+  /**
+   * The names of the database's tables, leaving out those the platform keeps
+   * in it for itself (a Durable Object's `_cf_` tables, which hold its alarm
+   * among other things). A database with none holds nothing yet.
+   */
+  tables(): readonly string[];
   /** The layout version this database records for the store; 0 when it records none. */
   layoutVersion(): number;
   setLayoutVersion(version: number): void;
 }
 
-/** Transactions and the layout version for a SQLite connection that takes `BEGIN` and `PRAGMA user_version`, as Node's and the browser's do. */
-export function sqliteTransactions(db: Pick<SqlConnection, 'exec' | 'all'>): Pick<SqlConnection, 'transaction' | 'layoutVersion' | 'setLayoutVersion'> {
+/** Transactions, the tables and the layout version for a SQLite connection that takes `BEGIN` and `PRAGMA user_version`, as Node's and the browser's do. */
+export function sqliteTransactions(db: Pick<SqlConnection, 'exec' | 'all'>): Pick<SqlConnection, 'transaction' | 'tables' | 'layoutVersion' | 'setLayoutVersion'> {
   return {
     transaction: <T>(work: () => T): T => {
       db.exec('BEGIN IMMEDIATE');
@@ -42,6 +48,7 @@ export function sqliteTransactions(db: Pick<SqlConnection, 'exec' | 'all'>): Pic
         throw cause;
       }
     },
+    tables: () => db.all("SELECT name FROM sqlite_master WHERE type = 'table'", []).map((row) => text(row, 'name')),
     layoutVersion: () => {
       const row = db.all('PRAGMA user_version', [])[0];
       return row === undefined ? 0 : int(row, 'user_version');
@@ -123,10 +130,10 @@ function kindOf(value: string): ActorRecord['kind'] {
 export function sqlStore(db: SqlConnection, name: string): Store {
   const first = (sql: string, params: readonly SqlStoreValue[]): Row | undefined => db.all(sql, params)[0];
   // A store written by another layout is not read: there is no guessing at what its tables mean.
-  const tables = first("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'", []);
+  const tables = db.tables();
   const found = db.layoutVersion();
-  if (tables !== undefined && int(tables, 'n') > 0 && found !== STORE_VERSION) {
-    throw new Error(`the store at ${name} has layout version ${found}; this build reads version ${STORE_VERSION}`);
+  if (tables.length > 0 && found !== STORE_VERSION) {
+    throw new Error(`the store at ${name} has layout version ${found} (tables ${tables.join(', ')}); this build reads version ${STORE_VERSION}`);
   }
   db.exec(SCHEMA);
   db.setLayoutVersion(STORE_VERSION);

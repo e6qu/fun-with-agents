@@ -447,3 +447,59 @@ test('X16, 27.2: a decision logged at version 7, and an answer waiting with one,
   assert.ok(message.ok && message.value.kind === 'HookVerdict' && message.value.decision.kind === 'Asked', JSON.stringify(message));
   assert.equal(message.value.decision.record.service, wire.UNNAMED_DECISION_SERVICE);
 });
+
+/** `text` with `asked` taken out wherever it is: what version 8 logged of a hook's ask. */
+function withoutAsks(text: string): string {
+  return JSON.stringify(JSON.parse(text), (key, value: unknown) => (key === 'asked' ? undefined : value));
+}
+
+test('X16, 8.5: a hook asked at version 8, and the gates a checkpoint held then, load at version 9 with what the request was built from unrecorded, and are asked again as then', () => {
+  const guard: HookDefinition = { ...hookAt('guard', 'BeforeToolCall'), kind: 'Command' };
+  const params = parameters({ hooks: [hookAt('screen', 'UserPromptSubmit'), guard] });
+  const driver = new Driver(params);
+  driver.user('go');
+  driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } }, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
+  driver.reply([use('c1', write('/workspace/b', 'x'))]);
+  const command = driver.last('RunHookCommand');
+  // A message during the call: its hook waits beside the main line, so the state holds two gates.
+  driver.user('more');
+  assert.equal(driver.state.asides.length, 1);
+  const unrecorded = { kind: 'Unrecorded' } as const;
+
+  const calls = driver.log.filter((event) => event.kind === 'hook_call');
+  assert.equal(calls.length, 3);
+  for (const call of calls) {
+    const current = wire.agentEvent.encode(call);
+    const old = withoutAsks(current);
+    assert.ok(!parseJson(wire.agentEvent, old).ok, 'the version 8 text does not parse as version 9');
+    assert.deepEqual(parseJson(wire.agentEvent, wire.upgradedEventText(old, 8)), { ok: true, value: { ...call, asked: unrecorded } });
+    // Text at version 9, and text with no version read as the oldest, keep what they recorded.
+    assert.equal(wire.upgradedEventText(current, 8), current);
+    assert.deepEqual(parseJson(wire.agentEvent, wire.upgradedEventText(current, wire.OLDEST_WIRE_VERSION)), { ok: true, value: call });
+  }
+
+  const checkpoint = session().log.find((event) => event.kind === 'checkpoint');
+  assert.ok(checkpoint?.kind === 'checkpoint');
+  const held: AgentEvent = { ...checkpoint, state: driver.state };
+  const current = wire.agentEvent.encode(held);
+  const old = withoutAsks(current);
+  assert.ok(!parseJson(wire.agentEvent, old).ok, 'the version 8 checkpoint does not parse as version 9');
+  const upgraded = parseJson(wire.agentEvent, wire.upgradedEventText(old, 8));
+  assert.ok(upgraded.ok && upgraded.value.kind === 'checkpoint');
+  assert.equal(upgraded.value.state.asides[0]?.gate.asked.kind, 'Unrecorded');
+  const slot = upgraded.value.state.phase.kind === 'AwaitingTools' ? upgraded.value.state.phase.slots[0] : undefined;
+  assert.ok(slot?.stage.kind === 'BeforeHooks' && slot.stage.gate.asked.kind === 'Unrecorded');
+  assert.equal(JSON.stringify(JSON.parse(wire.agentEvent.encode(upgraded.value)), (key, value: unknown) => (key === 'asked' ? unrecorded : value)), JSON.stringify(JSON.parse(current), (key, value: unknown) => (key === 'asked' ? unrecorded : value)));
+  assert.equal(wire.upgradedEventText(current, 8), current);
+
+  // A log of version 8, upgraded, is asked again as version 8 asked it: from the state at the restart.
+  const revived = new Driver(params);
+  const log = driver.log.map((event) => {
+    const parsed = parseJson(wire.agentEvent, wire.upgradedEventText(withoutAsks(wire.agentEvent.encode(event)), 8));
+    assert.ok(parsed.ok);
+    return parsed.value;
+  });
+  for (const event of log) revived.state = revived.actor.apply(revived.state, event);
+  const again = revived.send({ kind: 'Resumed', at: driver.at(), unanswered: [command.id] });
+  assert.deepEqual(again.effects, [command]);
+});

@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { emptyTrees, MIB, run, text } from './support/harness.ts';
+import { emptyTrees, MIB, run, text, workspacePath } from './support/harness.ts';
 
 /**
  * A time limit the interpreter can start within on this machine: the limit runs
@@ -137,4 +137,62 @@ test('output cap: stdout and stderr share the cap, and output exactly at the cap
   assert.deepEqual(over.end, { kind: 'LimitExceeded', limit: 'Output' });
   assert.equal(text(over.stdout), 'a'.repeat(600));
   assert.equal(text(over.stderr), 'b'.repeat(400));
+});
+
+// A kill (7.1): the caller's `stopRequested` is read from the same interrupt check as the deadline. The
+// program tells the host, through its host call, when it is in its loop; the host asks for the stop then.
+
+test('7.1 kill: a busy loop is stopped once the caller asks, promptly, and reported as Stopped', { timeout: 60_000 }, async (t) => {
+  let askedAt = 0;
+  const result = await run({
+    ...emptyTrees(t),
+    code: 'print("started", flush=True)\n__fwa_host__("looping")\nwhile True: pass',
+    hostCall: () => {
+      askedAt = performance.now();
+      return '';
+    },
+    stopRequested: () => askedAt > 0,
+  });
+  const took = performance.now() - askedAt;
+  assert.deepEqual(result.end, { kind: 'Stopped' });
+  assert.equal(text(result.stdout), 'started\n');
+  assert.match(text(result.stderr), /KeyboardInterrupt/);
+  assert.ok(took < 1_000, `stopped ${took} ms after it was asked to`);
+});
+
+test('7.1 kill: a program that catches the interrupt is interrupted again', { timeout: 60_000 }, async (t) => {
+  let asked = false;
+  const result = await run({
+    ...emptyTrees(t),
+    code: ['__fwa_host__("looping")', 'while True:', '    try:', '        while True: pass', '    except KeyboardInterrupt:', '        pass'].join('\n'),
+    hostCall: () => {
+      asked = true;
+      return '';
+    },
+    stopRequested: () => asked,
+  });
+  assert.deepEqual(result.end, { kind: 'Stopped' });
+});
+
+test('7.1 kill: a stop asked for while the interpreter starts ends the run before the program runs', { timeout: 60_000 }, async (t) => {
+  const trees = emptyTrees(t);
+  const result = await run({ ...trees, code: 'open("ran", "w").write("yes")\nprint("ran")', stopRequested: () => true });
+  assert.deepEqual(result.end, { kind: 'Stopped' });
+  assert.equal(text(result.stdout), '');
+  assert.equal(trees.workspace.stat(workspacePath('/ran')).ok, false, 'the program did not run');
+});
+
+test('7.1 kill: output past the cap after a kill is still reported as the output limit', { timeout: 60_000 }, async (t) => {
+  let asked = false;
+  const result = await run({
+    ...emptyTrees(t),
+    code: ['import sys', '__fwa_host__("looping")', 'try:', '    while True: pass', 'finally:', '    sys.stdout.write("x" * 2000)'].join('\n'),
+    hostCall: () => {
+      asked = true;
+      return '';
+    },
+    stopRequested: () => asked,
+    outputBytes: 1000,
+  });
+  assert.deepEqual(result.end, { kind: 'LimitExceeded', limit: 'Output' });
 });

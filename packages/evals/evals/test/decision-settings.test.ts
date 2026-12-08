@@ -188,3 +188,25 @@ test('27.7: a question the user writes is asked of the agents, a child spawned a
     await opened.workspace.terminate();
   }
 });
+
+test('H1, L5: self_state and self_events show a hook the user wrote by name, with neither its question nor its probes\' questions', async () => {
+  const scripted = scriptedProvider('anthropic', [reply(call('c1', 'self_state', {}), call('c2', 'self_events', { kind: 'decision_settings' })), reply(say('Done.'))]);
+  const opened = await open(tempDirectory('settings-hidden'), config([]), scripted.provider, alwaysYes().fetch, ENVIRONMENT);
+  try {
+    const written = client.decisionHookFromDraft(noWrites(), none);
+    assert.ok(written.ok);
+    const probe = { name: 'other-tool', question: { instructions: 'Decide whether another tool would do.', yes: 'Another tool would do.', no: 'Only this one will do.' }, thresholds: written.value.thresholds };
+    changed(opened, { kind: 'Add', hook: { ...written.value, probes: [probe] } });
+    opened.session.send('Look at yourself.', 'Next');
+    assert.deepEqual((await settled(opened)).phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    const [state, events] = toolResults(scripted.requests[1]!.items);
+    assert.match(events!, /"kind":"decision_settings"/);
+    for (const shown of [state!, events!]) {
+      assert.match(shown, /"name":"no-writes"/);
+      assert.match(shown, /"name":"other-tool"/);
+      for (const text of [noWrites().instructions, noWrites().yes, noWrites().no, probe.question.instructions, probe.question.yes, probe.question.no]) assert.ok(!shown.includes(text), `shown: ${text}`);
+    }
+  } finally {
+    await opened.workspace.terminate();
+  }
+});

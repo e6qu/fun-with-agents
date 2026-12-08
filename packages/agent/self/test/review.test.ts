@@ -57,7 +57,7 @@ test('a report has no place for a fact that names no result: it is a title and c
 });
 
 test('a test path is one under a test directory or named as a test file', () => {
-  for (const path of ['packages/agent/tools/test/a.ts', 'packages/agent/tools/test-node/a.ts', 'packages/agent/tools/src/a.test.ts', 'src/__tests__/a.ts']) assert.equal(isTestPath(path), true, path);
+  for (const path of ['packages/agent/tools/test/a.ts', 'packages/agent/tools/test-node/a.ts', 'packages/agent/tools/src/a.test.ts', 'src/__tests__/a.ts', 'packages/agent/tools/Test/a.ts', 'packages/agent/tools/src/a.Test.TS', 'src/__TESTS__/a.ts']) assert.equal(isTestPath(path), true, path);
   for (const path of ['packages/agent/tools/src/a.ts', 'packages/agent/tools/src/testing.ts', 'packages/contest/src/a.ts']) assert.equal(isTestPath(path), false, path);
 });
 

@@ -133,6 +133,8 @@ function open(text: string): void {
       ended = 'the realm ended itself after a fault';
       receive = undefined;
     },
+    // Requests come in as calls of the component, one at a time: a running program hears no kill.
+    readWaiting: none,
   });
   send(0, { kind: 'Ready', root, database });
 }

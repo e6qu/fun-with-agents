@@ -4,7 +4,8 @@
 // period has passed, as at the hard limit. The realm that comes after holds
 // the agent to the same paths and protections as before: ending a realm early
 // opens nothing. The agent's kills (`Ask`) leave such a program to its hard
-// limit, as before.
+// limit, as before. Python is not of those on Node: the realm reads its input
+// from the interpreter's interrupt check, so a kill stops a running program.
 
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
@@ -12,7 +13,7 @@ import { Count, EffectId, Millis, WorkspacePath, textPayload, utf8Decode } from 
 import type { ExecRequest, LayerId } from '@fwa/core';
 import { generatePrelude } from '@fwa/codemode';
 import { NodeWorkspace } from '../src/index.ts';
-import { tempDirectory, workspaceOptions } from './support.ts';
+import { host, tempDirectory, workspaceOptions } from './support.ts';
 
 function must<T>(result: { ok: true; value: T } | { ok: false }): T {
   if (!result.ok) throw new Error('invalid test value');
@@ -29,6 +30,12 @@ const text = (bytes: Uint8Array): string => {
 const UNSTOPPABLE = "printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n' | grep -E '^(a+)+b$'";
 
 const GRACE_MS = 300;
+/**
+ * Only the Node realm reads its input while a program runs synchronously, and so hears a kill then. Deno's
+ * standard input cannot be read without waiting: there a kill is read once the program ends (7.1).
+ */
+const HEARS_WHILE_RUNNING = host.name === 'node';
+const DENO_HEARS_NOTHING = HEARS_WHILE_RUNNING ? false : 'the Deno realm reads no kill while a program runs';
 const EVERYTHING: ExecRequest['access'] = { readable: [path('/')], writable: [path('/workspace'), path('/.agent')], protected: [] };
 let executions = 0;
 
@@ -139,7 +146,7 @@ test('7.1: a kill that comes after its program ended is not kept: the same execu
   assert.equal(text(again.stdout), 'again\n');
 });
 
-test('7.1: a kill of a Python program, which is read only once the program has ended, is not kept for a later run of the same execution', async () => {
+test('7.1: a kill of a Python program as its interpreter starts ends it, and is not kept for a later run of the same execution', async () => {
   const python = (code: string): ExecRequest => ({ ...exec(root, '', 20_000), program: { kind: 'Python', code } });
   // A Python program is shown the site-packages directory, which must exist.
   for (const directory of ['/.agent', '/.agent/site-packages']) {
@@ -147,12 +154,99 @@ test('7.1: a kill of a Python program, which is read only once the program has e
   }
   const request = python('print("first")');
   const running = workspace.exec(request, () => undefined);
-  // The interpreter takes far longer than this to start, and gives the realm no turn to read the kill until the program ends.
+  // The interpreter takes far longer than this to start: the kill is read once it has, and the program does not run
+  // (on Node; on Deno it is read once the program has ended).
   await new Promise((resolve) => setTimeout(resolve, 300));
   workspace.kill(request.execution, 'Ask');
   const first = await running;
-  assert.deepEqual(first.end, { kind: 'Exited', code: 0 }, text(first.stderr));
+  if (HEARS_WHILE_RUNNING) {
+    assert.deepEqual(first.end, { kind: 'Killed', detail: 'the run was stopped' }, text(first.stderr));
+    assert.equal(text(first.stdout), '');
+  } else {
+    assert.deepEqual(first.end, { kind: 'Exited', code: 0 }, text(first.stderr));
+  }
   const again = await workspace.exec({ ...request, program: { kind: 'Python', code: 'print("again")' } }, () => undefined);
   assert.deepEqual(again.end, { kind: 'Exited', code: 0 }, JSON.stringify(again.end));
   assert.equal(text(again.stdout), 'again\n');
+});
+
+// Python runs synchronously on the realm's thread, so the realm reads the requests sent meanwhile from
+// inside the interpreter's interrupt check, and acts on a kill among them (7.1). These run in a realm of
+// their own with a hard kill far off, so that a run which ends promptly was stopped by the realm itself.
+const pythonOpened = await NodeWorkspace.open(workspaceOptions(tempDirectory('realm-kill-python'), generatePrelude([]), { hardKillGraceMs: 120_000 }));
+const pythonRealm = pythonOpened.workspace;
+after(() => pythonRealm.terminate());
+for (const directory of ['/workspace', '/.agent', '/.agent/site-packages']) {
+  assert.equal((await pythonRealm.fs({ kind: 'MakeDirectory', layer: pythonOpened.root, path: path(directory) })).kind, 'DirectoryMade');
+}
+const pythonIn = (code: string, wallMs: number): ExecRequest => ({ ...exec(pythonOpened.root, '', wallMs), program: { kind: 'Python', code } });
+const BUSY_LOOP = 'print("started", flush=True)\nwhile True: pass';
+
+/** How long the interpreter takes to start and end an empty program here, so that a later program is surely running. */
+async function pythonStartMs(): Promise<number> {
+  const started = Date.now();
+  const idle = await pythonRealm.exec(pythonIn('pass', 60_000), () => undefined);
+  assert.deepEqual(idle.end, { kind: 'Exited', code: 0 }, text(idle.stderr));
+  return Date.now() - started;
+}
+
+test('7.1: an agent\'s kill stops a running Python busy loop promptly, reported as killed; the same realm runs the next program', { timeout: 90_000, skip: DENO_HEARS_NOTHING }, async () => {
+  const startMs = await pythonStartMs();
+  const request = pythonIn(BUSY_LOOP, 120_000);
+  const running = pythonRealm.exec(request, () => undefined);
+  await new Promise((resolve) => setTimeout(resolve, 2 * startMs + 1_000));
+  const killedAt = Date.now();
+  pythonRealm.kill(request.execution, 'Ask');
+  const result = await running;
+  const took = Date.now() - killedAt;
+  assert.deepEqual(result.end, { kind: 'Killed', detail: 'the run was stopped' }, text(result.stderr));
+  assert.equal(text(result.stdout), 'started\n', 'the program was running when the kill came');
+  assert.ok(took < 5_000, `the kill took ${took} ms`);
+  const next = await pythonRealm.exec(pythonIn('print("again")', 60_000), () => undefined);
+  assert.deepEqual(next.end, { kind: 'Exited', code: 0 }, text(next.stderr));
+  assert.equal(text(next.stdout), 'again\n');
+});
+
+test('7.1: what is sent while a Python program runs is handled after it, in order: a program asked for and then killed meanwhile does not run', { timeout: 90_000, skip: DENO_HEARS_NOTHING }, async () => {
+  const startMs = await pythonStartMs();
+  const busy = pythonIn(BUSY_LOOP, 120_000);
+  const running = pythonRealm.exec(busy, () => undefined);
+  await new Promise((resolve) => setTimeout(resolve, 2 * startMs + 1_000));
+  // Sent while the loop runs: a program, a file written, the kill of that program, then the kill of the loop.
+  const queued = pythonIn('open("/workspace/queued", "w").write("ran")', 60_000);
+  const next = pythonRealm.exec(queued, () => undefined);
+  const written = pythonRealm.fs({ kind: 'Write', layer: pythonOpened.root, path: path('/workspace/meanwhile'), content: textPayload('written'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } });
+  // The client sends a request once it has found its realm, a few turns later than a kill: these come after.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  pythonRealm.kill(queued.execution, 'Ask');
+  pythonRealm.kill(busy.execution, 'Ask');
+  assert.deepEqual((await running).end, { kind: 'Killed', detail: 'the run was stopped' });
+  assert.equal((await written).kind, 'Written');
+  const after = await next;
+  assert.deepEqual(after.end, { kind: 'Killed', detail: 'the run was stopped' }, text(after.stderr));
+  const stat = await pythonRealm.fs({ kind: 'Stat', layer: pythonOpened.root, path: path('/workspace/queued') });
+  assert.notEqual(stat.kind, 'Statted', 'the program killed before its turn did not run');
+});
+
+test('7.1: a Python busy loop ends at its own time limit, in the realm, long before the hard kill; the same realm runs the next program', { timeout: 90_000 }, async () => {
+  const wallMs = 3 * (await pythonStartMs()) + 3_000;
+  const started = Date.now();
+  const result = await pythonRealm.exec(pythonIn(BUSY_LOOP, wallMs), () => undefined);
+  const took = Date.now() - started;
+  assert.deepEqual(result.end, { kind: 'LimitExceeded', limit: 'Time' }, text(result.stderr));
+  assert.equal(text(result.stdout), 'started\n');
+  assert.ok(took < wallMs + 5_000, `the program ended ${took - wallMs} ms after its limit`);
+  const next = await pythonRealm.exec(pythonIn('print("again")', 60_000), () => undefined);
+  assert.deepEqual(next.end, { kind: 'Exited', code: 0 }, text(next.stderr));
+});
+
+test('7.1: an agent\'s kill stops a running JavaScript busy loop promptly, reported as killed', { timeout: 60_000, skip: DENO_HEARS_NOTHING }, async () => {
+  const request: ExecRequest = { ...exec(pythonOpened.root, '', 120_000), program: { kind: 'JavaScript', code: 'for (;;) {}' } };
+  const running = pythonRealm.exec(request, () => undefined);
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  const killedAt = Date.now();
+  pythonRealm.kill(request.execution, 'Ask');
+  const result = await running;
+  assert.deepEqual(result.end, { kind: 'Killed', detail: 'the run was stopped' }, text(result.stderr));
+  assert.ok(Date.now() - killedAt < 5_000, `the kill took ${Date.now() - killedAt} ms`);
 });

@@ -5,6 +5,7 @@
 
 import { describeJudgeFit, fitJudgeThresholds, none, some, sumAgreement, usageTotal } from '@fwa/core';
 import type { JudgeFit, Option } from '@fwa/core';
+import { runSpend } from './acceptance.ts';
 import { count } from './grade.ts';
 import type { ArmSet, FailureSummary, ResultRecord } from './types.ts';
 
@@ -59,7 +60,7 @@ export function armTotals(arm: string, records: readonly ResultRecord[]): ArmTot
   const solved = records.filter((record) => record.outcome.kind === 'Solved').length;
   const sum = (of: (record: ResultRecord) => number): number => records.reduce((total, record) => total + of(record), 0);
   const decisionSpend = sum((record) => (record.decisions.kind === 'Some' ? record.decisions.value.spend : 0));
-  const spend = sum((record) => record.spend) + decisionSpend;
+  const spend = sum(runSpend);
   const tokens = sum((record) => usageTotal(record.usage));
   const toolCalls = sum((record) => record.toolCalls);
   return {

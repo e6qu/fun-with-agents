@@ -72,6 +72,15 @@ export interface ProcessRunnerOptions {
    * compiled when it is first run.
    */
   readonly wasiTools: ReadonlyMap<string, Uint8Array>;
+  /**
+   * Reads, without waiting, the requests sent to the realm since it last had
+   * a turn, and calls `kill` for each kill among them. Python, the indexers
+   * and JavaScript between host calls run synchronously on this thread, so a
+   * kill would otherwise be read only once the program had ended (7.1); their
+   * interrupt checks call this. Does nothing on a host whose realm cannot read
+   * its channel without giving up the thread.
+   */
+  readonly hearKills: () => void;
 }
 
 /** How one run of a WASI tool ended, as the shell and the runner report it. */
@@ -414,6 +423,14 @@ function guarded(fs: SyncFs, access: ProgramAccess, alwaysReadable: WorkspacePat
 
 const KILLED: ProcessEnd = { kind: 'Killed', detail: 'the run was stopped' };
 
+/** How often, at most, a running program's interrupt check reads the realm's channel for a kill. */
+const HEAR_EVERY_MS = 20;
+
+/** A program that runs synchronously and asks for no host calls: all a kill does to it is mark it. */
+interface Hearing {
+  killed: boolean;
+}
+
 const NO_OUTPUT = new Uint8Array(0);
 
 function settled(run: Promise<unknown>): Promise<void> {
@@ -497,6 +514,8 @@ export class ProcessRunner {
   /** Runs asked for whose turn has not come. Only these can be killed before they start. */
   private readonly waiting = new Set<string>();
   private readonly killedBeforeStart = new Set<string>();
+  /** Python programs and indexers that are running, by execution: an indexer a program asked for runs inside that program's turn. */
+  private readonly hearing = new Map<string, Hearing>();
   /** WASI tools compiled so far, by memory ceiling and name: the ceiling is part of the compiled module. */
   private readonly preparedTools = new Map<string, WasiProgram>();
 
@@ -544,15 +563,48 @@ export class ProcessRunner {
 
   kill(execution: ExecutionId): void {
     const running = this.running;
+    const heard = this.hearing.get(execution);
     if (running !== undefined && running.execution === execution) {
       running.killed = true;
       running.wake({ kind: 'Killed' });
+    } else if (heard !== undefined) {
+      heard.killed = true;
     } else if (this.waiting.has(execution)) {
       this.killedBeforeStart.add(execution);
     }
-    // Otherwise nothing is kept: the run has ended, was never asked for, or is one that cannot hear a kill. Python
-    // and the indexers are of those: an interpreter starts and runs its program without giving this thread a turn,
-    // so a kill is read only once the run has ended, and they are left to their time limit (7.1).
+    // Otherwise nothing is kept: the run has ended, or was never asked for. A program that runs synchronously
+    // hears a kill through `hearKills`, from its interrupt check; where the host has no way to read the channel
+    // then, it is read once the program has ended, and the program is left to its time limit (7.1).
+  }
+
+  /**
+   * Whether `run` has been killed, reading the channel first for a kill sent
+   * since the last look, at most once every `HEAR_EVERY_MS`: an interrupt
+   * check runs far more often than that.
+   */
+  private killedCheck(run: Hearing): () => boolean {
+    let heardAt = Number.NEGATIVE_INFINITY;
+    return () => {
+      if (!run.killed) {
+        const now = this.options.now();
+        if (now - heardAt >= HEAR_EVERY_MS) {
+          heardAt = now;
+          this.options.hearKills();
+        }
+      }
+      return run.killed;
+    };
+  }
+
+  /** Runs `work` as a program a kill can mark while it runs, though it is not `running`: Python and the indexers. */
+  private async heard<T>(execution: ExecutionId, work: (killed: () => boolean) => Promise<T> | T): Promise<T> {
+    const run: Hearing = { killed: false };
+    this.hearing.set(execution, run);
+    try {
+      return await work(this.killedCheck(run));
+    } finally {
+      if (this.hearing.get(execution) === run) this.hearing.delete(execution);
+    }
   }
 
   private async start(request: ExecRequest, prelude: string): Promise<ProcessDone> {
@@ -566,11 +618,11 @@ export class ProcessRunner {
       case 'JavaScript':
         return this.runJavaScript(request, program.code, prelude);
       case 'Python':
-        return this.runPythonProgram(request, program.code);
+        return this.heard(request.execution, (killed) => this.runPythonProgram(request, program.code, killed));
       case 'Shell':
         return this.runShellProgram(request, program.command);
       case 'Index':
-        return program.language === 'TypeScript' ? this.indexTypeScript(request, program.files) : this.indexPython(request, program.files);
+        return this.heard(request.execution, (killed) => (program.language === 'TypeScript' ? this.indexTypeScript(request, program.files, killed) : this.indexPython(request, program.files, killed)));
       case 'Plugin':
         return this.runPluginCall(request, program.module, program.tool, program.input);
       case 'Wasi':
@@ -603,6 +655,8 @@ export class ProcessRunner {
     const fs = this.indexerView(request);
     const running: Running = { execution: request.execution, pending: new Map(), returned: new Map(), nextOrder: 0, wake: () => undefined, killed: false };
     this.running = running;
+    // A kill is heard while the compiler runs, read from the channel by the interrupt check (7.1).
+    const killed = this.killedCheck(running);
     // Module resolution looks in several places for each import: a generous bound on host calls, past the bound on files.
     const maxCalls = maxFiles * 50 + 1_000;
     let calls = 0;
@@ -611,7 +665,7 @@ export class ProcessRunner {
       options.quickjs.value,
       { memoryBytes: limits.memoryBytes, stackBytes: options.stackBytes },
       {
-        shouldInterrupt: () => (running.killed || options.now() > deadline ? 'Interrupt' : 'Continue'),
+        shouldInterrupt: () => (killed() || options.now() > deadline ? 'Interrupt' : 'Continue'),
         callSync: (name, argsJson) => {
           const args = parseJson(list(string), argsJson);
           const asked = args.ok ? args.value[0] : undefined;
@@ -720,12 +774,14 @@ export class ProcessRunner {
     const fs = this.indexerView(request);
     const running: Running = { execution: request.execution, pending: new Map(), returned: new Map(), nextOrder: 0, wake: () => undefined, killed: false };
     this.running = running;
+    // A kill is heard while the tests run, read from the channel by the interrupt check (7.1).
+    const killed = this.killedCheck(running);
     let reads = 0;
     const engine = QuickJs.instantiate(
       quickjs,
       { memoryBytes: limits.memoryBytes, stackBytes: options.stackBytes },
       {
-        shouldInterrupt: () => (running.killed || stdout.exceeded || stderr.exceeded || options.now() > deadline ? 'Interrupt' : 'Continue'),
+        shouldInterrupt: () => (killed() || stdout.exceeded || stderr.exceeded || options.now() > deadline ? 'Interrupt' : 'Continue'),
         callSync: (name, argsJson) => {
           if (name !== 'read') return { kind: 'Threw', message: `the test runner has no host call "${name}"` };
           const args = parseJson(list(string), argsJson);
@@ -1033,7 +1089,7 @@ export class ProcessRunner {
    * then the indexer program, which is called once for each file. The engine
    * has no host calls; the files are read here and handed in as text.
    */
-  private indexTypeScript(request: ExecRequest, files: readonly WorkspacePath[]): ProcessDone {
+  private indexTypeScript(request: ExecRequest, files: readonly WorkspacePath[], killed: () => boolean): ProcessDone {
     const { options } = this;
     const ended = (end: ProcessEnd, value: Option<string>): ProcessDone => ({ end, stdout: NO_OUTPUT, stderr: NO_OUTPUT, value, changes: [] });
     if (options.typescriptCompiler.kind === 'None') return ended({ kind: 'Killed', detail: 'this host has no TypeScript indexer' }, none);
@@ -1044,7 +1100,7 @@ export class ProcessRunner {
       options.quickjs.value,
       { memoryBytes: request.limits.memoryBytes, stackBytes: options.stackBytes },
       {
-        shouldInterrupt: () => (options.now() > deadline ? 'Interrupt' : 'Continue'),
+        shouldInterrupt: () => (killed() || options.now() > deadline ? 'Interrupt' : 'Continue'),
         callSync: () => ({ kind: 'Threw', message: 'the indexer has no host calls' }),
         callAsync: () => undefined,
         log: () => undefined,
@@ -1052,7 +1108,8 @@ export class ProcessRunner {
         random: () => 0,
       },
     );
-    const stopped = (kind: 'Interrupted' | 'OutOfMemory'): ProcessDone => ended({ kind: 'LimitExceeded', limit: kind === 'OutOfMemory' ? 'Memory' : 'Time' }, none);
+    const stopped = (kind: 'Interrupted' | 'OutOfMemory'): ProcessDone =>
+      kind === 'Interrupted' && killed() ? ended(KILLED, none) : ended({ kind: 'LimitExceeded', limit: kind === 'OutOfMemory' ? 'Memory' : 'Time' }, none);
     try {
       const compiler = engine.evalScript(`${options.typescriptCompiler.value()}\n;void 0;`, 'typescript.js');
       if (compiler.kind === 'Interrupted' || compiler.kind === 'OutOfMemory') return stopped(compiler.kind);
@@ -1099,7 +1156,7 @@ export class ProcessRunner {
    * and asks for one file after another through its host call, handing back
    * what it found in the one before. The files are read here.
    */
-  private async indexPython(request: ExecRequest, files: readonly WorkspacePath[]): Promise<ProcessDone> {
+  private async indexPython(request: ExecRequest, files: readonly WorkspacePath[], killed: () => boolean): Promise<ProcessDone> {
     const { options } = this;
     const ended = (end: ProcessEnd, stderr: Uint8Array, value: Option<string>): ProcessDone => ({ end, stdout: NO_OUTPUT, stderr, value, changes: [] });
     if (options.python.kind === 'None') return ended({ kind: 'Killed', detail: 'this host has no Python executor' }, NO_OUTPUT, none);
@@ -1135,8 +1192,10 @@ export class ProcessRunner {
       limits: { wallMs: request.limits.wallMs, memoryBytes: request.limits.memoryBytes, outputBytes: request.limits.outputBytes },
       nowMs: options.now,
       hostCall: some(hostCall),
+      stopRequested: killed,
     });
     if (run.end.kind === 'LimitExceeded') return ended(run.end, run.stderr, none);
+    if (run.end.kind === 'Stopped') return ended(KILLED, run.stderr, none);
     if (run.end.kind === 'Crashed') return ended({ kind: 'Killed', detail: `the interpreter failed: ${run.end.detail}` }, run.stderr, none);
     if (run.end.code !== 0) return ended(run.end, run.stderr, none);
     if (version.kind === 'None' || reports.length !== files.length) {
@@ -1175,6 +1234,7 @@ export class ProcessRunner {
 
     const running: Running = { execution: request.execution, pending: new Map(), returned: new Map(), nextOrder: 0, wake: () => undefined, killed: false };
     this.running = running;
+    const killed = this.killedCheck(running);
     let nextIndex = 0;
     let ticks = 0;
     const random = seededRandom(request.seed.random);
@@ -1183,7 +1243,7 @@ export class ProcessRunner {
       quickjs,
       { memoryBytes: limits.memoryBytes, stackBytes: options.stackBytes },
       {
-        shouldInterrupt: () => (running.killed || stdout.exceeded || stderr.exceeded || options.now() > deadline ? 'Interrupt' : 'Continue'),
+        shouldInterrupt: () => (killed() || stdout.exceeded || stderr.exceeded || options.now() > deadline ? 'Interrupt' : 'Continue'),
         callSync: () => ({ kind: 'Threw', message: 'synchronous host calls are not available' }),
         callAsync: (callId, name, argsJson) => {
           const index = nextIndex++;
@@ -1280,7 +1340,7 @@ export class ProcessRunner {
     }
   }
 
-  private async runPythonProgram(request: ExecRequest, code: string): Promise<ProcessDone> {
+  private async runPythonProgram(request: ExecRequest, code: string, killed: () => boolean): Promise<ProcessDone> {
     const { options } = this;
     const empty = new Uint8Array(0);
     if (options.python.kind === 'None') {
@@ -1306,10 +1366,21 @@ export class ProcessRunner {
       limits: { wallMs: request.limits.wallMs, memoryBytes: request.limits.memoryBytes, outputBytes: request.limits.outputBytes },
       nowMs: options.now,
       hostCall: none,
+      stopRequested: killed,
     });
     options.fs.commit();
-    const end: ProcessEnd =
-      run.end.kind === 'Crashed' ? { kind: 'Killed', detail: `the interpreter failed: ${run.end.detail}` } : run.end.kind === 'Exited' ? { kind: 'Exited', code: run.end.code } : { kind: 'LimitExceeded', limit: run.end.limit };
+    const end = ((): ProcessEnd => {
+      switch (run.end.kind) {
+        case 'Crashed':
+          return { kind: 'Killed', detail: `the interpreter failed: ${run.end.detail}` };
+        case 'Stopped':
+          return KILLED;
+        case 'Exited':
+          return { kind: 'Exited', code: run.end.code };
+        case 'LimitExceeded':
+          return { kind: 'LimitExceeded', limit: run.end.limit };
+      }
+    })();
     return { end, stdout: run.stdout, stderr: guard.withRefusals(run.stderr), value: none, changes: view.changes() };
   }
 }

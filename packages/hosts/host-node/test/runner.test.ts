@@ -282,5 +282,5 @@ test('a store written with another layout is refused', () => {
   const db = new DatabaseSync(old);
   db.exec('CREATE TABLE outbox(actor TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(actor, id)) WITHOUT ROWID; PRAGMA user_version = 1;');
   db.close();
-  assert.throws(() => openSqliteStore(old), /layout version 1; this build reads version 2/);
+  assert.throws(() => openSqliteStore(old), /layout version 1 \(tables outbox\); this build reads version 2/);
 });

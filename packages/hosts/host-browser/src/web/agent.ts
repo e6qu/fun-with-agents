@@ -19,7 +19,7 @@ import { QUICKJS_STACK_BYTES, RUN_TIME_PROFILE, SITE_PACKAGES, assembleSession, 
 import { ClientService, NoticeFanout, RealmClient, consoleTelemetry, observed, observer, sqlStore } from '@fwa/runtime';
 import type { Config, Observer, OpenedRealm, Redact, Session, StartRealm, TraceBook } from '@fwa/runtime';
 import type { ModelProvider, Telemetry, Timers, Workspace } from '@fwa/ports';
-import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
+import { compileQuickJsNow, wasiToolPins } from '@fwa/wasm-tools';
 import { PATHS, bootInfo, fromAgent, fromFrame, selfBundle, toAgent, wasiToolPath } from '../messages/messages.ts';
 import type { FromAgent, REALM_INIT_BINARIES, RealmInit, ToAgent } from '../messages/messages.ts';
 import { serveClient } from './client-serve.ts';
@@ -241,7 +241,7 @@ class EarlyRealmFiles {
 }
 
 /** Starts realms through the sandbox frame, handing each the binaries it cannot fetch itself. */
-function realmStarter(control: Port, config: Config, log: Observer, early: EarlyRealmFiles): StartRealm {
+function realmStarter(control: Port, config: Config, log: Observer, early: EarlyRealmFiles, step: (text: string) => void): StartRealm {
   let generation = 0;
   const ended = new Map<number, (detail: string) => void>();
   control.onmessage = (event: PortMessage) => {
@@ -274,6 +274,7 @@ function realmStarter(control: Port, config: Config, log: Observer, early: Early
     // Taken before the first await, so that a second realm never gets the files handed to the first.
     const files = early.take();
     const start = async (): Promise<void> => {
+      step("reading the workspace realm's files");
       const { sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript, typescriptLibrary, wasiTools } = await files;
       const init: RealmInit = {
         pageCacheBytes: config.filesystem.pageCacheBytes,
@@ -294,6 +295,7 @@ function realmStarter(control: Port, config: Config, log: Observer, early: Early
         typescriptLibrary,
         wasiTools,
       };
+      step('waiting for the workspace realm to say it is ready');
       control.postMessage({ kind: 'Start', generation: mine, init }, [
         channel.port2,
         sqliteWasm,
@@ -353,6 +355,12 @@ async function claimDirectory(directory: string, session: string): Promise<void>
 }
 
 async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAgent) => void> {
+  // Each step of opening is told to the page, which names the last one if opening takes too long (`host-page.ts`).
+  let opening = true;
+  const step = (text: string): void => {
+    if (opening) post({ kind: 'Opening', step: text });
+  };
+  step('reading the configuration');
   const early = new EarlyRealmFiles();
   const boot = await ownJson(options.boot, bootInfo);
   const config = options.configure(parseSessionConfig(boot.config));
@@ -364,11 +372,13 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
 
   // What a person has to give once: the relay's token, or the keys themselves.
   const needed = browser.modelAccess.kind === 'relay' ? [RELAY_TOKEN_NAME] : config.secrets.names.map((name) => name.variable);
+  step('reading the keys this origin keeps');
   await ensureSecrets(needed, inbox);
   const egress = await egressFor(config, browser);
   const telemetry = observed(browserTelemetry(), config.observability, await browserRedactor(config, browser));
   const log = observer(telemetry, 'host', browserTimers.now).with([['fwa.session', boot.session]]);
 
+  step("opening the session's databases in this origin's private files");
   const directory = options.logDirectory ?? 'fwa-agent';
   const pool = await openSqlitePool({ wasm: await ownBytes(PATHS.sqliteWasm), name: directory, files: 6, log: log.as('store') });
   // After the pool: a second tab has been refused the files by then, and says that instead.
@@ -377,6 +387,7 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
   // D31: the fact graph lives on the agent side, in its own database, never in the sandbox.
   const facts = factStore(pool.open('facts.sqlite'));
 
+  step("reading the agent's own build");
   const self_ = await ownJson(PATHS.self, selfBundle);
   const quickjsWasm = new Uint8Array(await ownBytes(PATHS.quickjsWasm));
 
@@ -389,7 +400,11 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
   if ('failed' in control) throw new Error(`the sandbox frame could not be opened: ${control.failed}`);
   const port = control.port;
   if (port === undefined) throw new Error('the page said the sandbox frame is open and sent no port to it');
-  const start = realmStarter(port, config, log.as('realm'), early);
+  const start = realmStarter(port, config, log.as('realm'), early, step);
+  // On this thread: an asynchronous compile here once left the session at this step until the page gave up (WebKit).
+  step('compiling the JavaScript engine of the hooks');
+  const quickjs = compileQuickJsNow(quickjsWasm);
+  step('assembling the session');
 
   const fanout = new NoticeFanout();
   const opened = await assembleSession({
@@ -400,9 +415,13 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
     facts,
     egress,
     profile: RUN_TIME_PROFILE,
-    quickjs: some(await compileQuickJs(quickjsWasm)),
+    quickjs: some(quickjs),
     pyodideLock: async () => (await own(PATHS.pyodideLock)).text(),
-    openWorkspace: (prelude, realmLog): Promise<OpenedRealm> => RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, log: realmLog }),
+    openWorkspace: async (prelude, realmLog): Promise<OpenedRealm> => {
+      const realm = await RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, log: realmLog });
+      step('assembling the session: the workspace realm is ready');
+      return realm;
+    },
     timers: browserTimers,
     providers: options.providers,
     telemetry,
@@ -412,6 +431,7 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
     evaluation: none,
   });
 
+  opening = false;
   const service = new ClientService(opened.session, fanout, { followQueueLimit: boot.followQueue, sandbox: { kind: 'Own' }, signals: { kind: 'Memory', keep: SIGNALS_KEPT, reason: "the browser host has no files to write them to: each signal goes to the agent Worker's console, which the browser's developer tools show" } });
   const call = serveClient(service, (id, reply) => post({ kind: 'Reply', id, reply }), log.as('server'));
   options.opened(opened.session, opened.workspace);

@@ -3,7 +3,9 @@
 // kinds exist. A project's own `project.protectedPaths` entries with effect
 // `ReadOnly` make a zone of the working tree; in `propose` mode, every path of
 // the proposal checkout that is not on the agent-writable list makes another.
-// Policy refuses a tool's change there; the realm refuses a program's.
+// Policy refuses a tool's change there; the realm refuses a program's. The
+// patterns that protect match in any letter case (`protectsSegments`); those
+// of the agent-writable list match exactly.
 //
 // Pure: the same parameters and path always give the same answer.
 
@@ -11,7 +13,7 @@ import { WorkspacePath } from '../base/brand.ts';
 import type { RoleName } from '../base/brand.ts';
 import { none, some } from '../base/result.ts';
 import type { NonEmptyArray, Option } from '../base/result.ts';
-import { agentAccess, agentMayWriteBeneath, patternMatchesBeneath, patternMatchesSegments } from './protection.ts';
+import { agentAccess, agentMayWriteBeneath, patternMatchesBeneath, patternMatchesSegments, protectsBeneath, protectsSegments } from './protection.ts';
 
 /** Which agents an entry of `project.protectedPaths` applies to: every one, or those whose role, or a role above them, is named. */
 export type ProtectedRoles = { readonly kind: 'All' } | { readonly kind: 'Only'; readonly names: NonEmptyArray<RoleName> };
@@ -121,11 +123,11 @@ function listed(pattern: string): ProtectedRule {
 
 function projectRule(readOnly: readonly string[], segments: readonly string[], reach: ChangeReach): Option<ProtectedRule> {
   if (segments.length > 0) {
-    const exact = readOnly.find((pattern) => patternMatchesSegments(pattern, segments));
+    const exact = readOnly.find((pattern) => protectsSegments(pattern, segments));
     if (exact !== undefined) return some(listed(exact));
   }
   if (reach !== 'Subtree') return none;
-  const beneath = readOnly.find((pattern) => patternMatchesBeneath(pattern, segments));
+  const beneath = readOnly.find((pattern) => protectsBeneath(pattern, segments));
   return beneath === undefined ? none : some(listed(beneath));
 }
 
@@ -136,7 +138,7 @@ function checkoutRule(zone: Extract<ProtectedZone, { kind: 'SelfCheckout' }>, se
   if (repository.length > 0) {
     const access = agentAccess(writable, createOnly, denied, repository);
     if (access === 'None') {
-      const by = denied.find((pattern) => patternMatchesSegments(pattern, repository));
+      const by = denied.find((pattern) => protectsSegments(pattern, repository));
       return some(by === undefined ? { kind: 'Unlisted' } : listed(by));
     }
     // A file may be added where none is; one that is there is not changed, renamed, removed or chmodded.
@@ -144,7 +146,7 @@ function checkoutRule(zone: Extract<ProtectedZone, { kind: 'SelfCheckout' }>, se
     if (access === 'CreateOnly' && reach !== 'NewFile' && adding !== undefined) return some({ kind: 'CreateOnly', pattern: adding });
   }
   if (reach !== 'Subtree' || agentMayWriteBeneath(writable, denied, repository)) return none;
-  const by = denied.find((pattern) => patternMatchesBeneath(pattern, repository));
+  const by = denied.find((pattern) => protectsBeneath(pattern, repository));
   if (by !== undefined) return some(listed(by));
   const adding = createOnly.find((pattern) => patternMatchesBeneath(pattern, repository));
   return some(adding === undefined ? { kind: 'Unlisted' } : { kind: 'CreateOnly', pattern: adding });
