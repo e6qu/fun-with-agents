@@ -1087,7 +1087,12 @@ them, and what the core may rely on, is this, and nothing more:
 `runnerConformanceCases` (`runtime/src/conformance/runner.ts`) checks this on each
 host's store: a test actor and a scripted host, killed before and after commits and in
 the middle of a pump, on Node, Deno, the browser (OPFS) and workerd (Durable Object
-storage).
+storage). `runnerConformanceCasesApart` checks it with each actor on a database of its
+own, as one Durable Object per agent would keep them, each database's process ended by
+a crash while the others go on. No transaction spans two databases, so mail is posted
+in the recipient's with a record of its id, settled in the sender's after, and
+delivered at least once; the record turns a second delivery away. It runs on Node,
+Deno and the browser: a Durable Object has one database.
 
 ### 8.5 What the core decides across a turn
 

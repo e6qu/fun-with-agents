@@ -30,6 +30,7 @@ import {
   secretsConformanceCases,
   sqlStoreConformanceCases,
   runnerConformanceCases,
+  runnerConformanceCasesApart,
   storeConformanceCases,
   telemetryConformanceCases,
   timersConformanceCases,
@@ -83,6 +84,14 @@ run(
   'ActorRunner on openSqliteStore',
   runnerConformanceCases(() => {
     const file = database(stores, 'runner');
+    return { store: openSqliteStore(file), reopen: () => openSqliteStore(file) };
+  }),
+);
+
+run(
+  'ActorRunner on openSqliteStore, one database per actor',
+  runnerConformanceCasesApart(() => {
+    const file = database(stores, 'apart');
     return { store: openSqliteStore(file), reopen: () => openSqliteStore(file) };
   }),
 );

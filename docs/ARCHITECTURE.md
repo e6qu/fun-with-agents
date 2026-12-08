@@ -262,6 +262,9 @@ restarted too, the run is replayed as above.
 - `runnerConformanceCases` (`runtime/src/conformance/runner.ts`): the actor contract of DESIGN 8.4,
   with a test actor and a scripted host killed before and after commits and in the middle of a
   pump, over seeded runs, on Node, Deno, the browser (OPFS) and workerd.
+  `runnerConformanceCasesApart`: the same with a database per actor, each a process a crash ends
+  alone, and mail between them delivered at least once and turned away the second time (not on
+  workerd, where an object has one database).
 - `evals/test/crash.test.ts` and `workflow-kill.test.ts`: sessions killed in the middle of a tool
   call, a program and a workflow, recovery that keeps failing (K7), and outboxes left by older
   versions, with the scripted model (`evals/src/scripted`).

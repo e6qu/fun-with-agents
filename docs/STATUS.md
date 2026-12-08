@@ -639,7 +639,9 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
 | Workspace realm | a confined Node or Deno process | the realm's Worker behind the frame |
 
 - The actor runner's suite (8.4) runs over each host's Store: Node, Deno, OPFS, and a Durable
-  Object's SQL storage in local workerd, where the Store suite runs too.
+  Object's SQL storage in local workerd, where the Store suite runs too. Its cases with a database
+  per actor run on Node, Deno and OPFS: an object has one database and reaches another only by an
+  asynchronous call.
 - One implementation on every host, run on each: Hooks, Decisions, ModelProvider (both adapters
   replaying recorded streams). On Deno the implementations are the Node host's.
 - **No suite of their own**: the Egress port (tested on Node; relay and `local-key` by the browser
@@ -857,6 +859,15 @@ deliberate breaks of the runner (redelivery after the pump, an entry missing fro
 halted actor that redelivers nothing, `accepts` ignored, a K6 halt's effects unrecorded, settling
 before delivery, dequeuing after the commit) each fail it.
 
+With each actor on a database of its own, as one Durable Object per agent would keep them, the
+contract still holds, and the suite shows what it takes: no transaction posts mail and settles it,
+so the post commits in the recipient's database with a record of the mail's id, the sender settles
+in its own after, and a process that ends between the two delivers the mail again, which the record
+turns away. Each database's process ends at a crash while the others go on. A host that skips the
+record, or settles before the post, fails it. The price per mail is a second transaction, a call
+between objects and a record the recipient keeps; a sequence number per sender would bound the
+records to one per sender, since mail from one sender arrives in order.
+
 ## Not started
 
 - A deployment of the Cloudflare host (out of scope until the owner provides an account).
@@ -864,10 +875,8 @@ before delivery, dequeuing after the commit) each fail it.
 - An evaluation on a real model at the configured run count.
 - A measurement of prompt caching on a real model (M3).
 - A ceiling on mailbox depth: nothing measured shows a need; `fwa.mailbox.depth` would show one.
-- The actor runner's suite over two stores with a deduplicating inbox, to price one Durable Object
-  per agent.
 - One Durable Object per agent, which waits for evidence that a session with many children exceeds
-  the agent object's 64 MB heap target ([3.8](#budgets), not measured). Mail would then cross storage
-  (at least once, deduplicated, per-sender order), the shell's reads of other actors' state would
-  become messages, and the workspace, one database per session, would be reached over RPC; the
+  the agent object's 64 MB heap target ([3.8](#budgets), not measured). Mail across storage is
+  priced ([the actor contract](#the-actor-contract)); the shell's reads of other actors' state would
+  also become messages, and the workspace, one database per session, would be reached over RPC. The
   workspace is the hard part and is to be priced first.
