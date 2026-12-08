@@ -241,7 +241,8 @@ already describes is not repeated.
   variables no option overrides are removed before any client is made (C1.3).
 - **Grants beyond the configuration's**: `serve` gets `--allow-net` for its address; every process
   using a named sandbox gets `--allow-sys=uid` for the ownership check (C1); the Deno test job may
-  use loopback.
+  use loopback, and read its user's id for the ownership checks of `serve --sessions`, whose
+  tests it runs though the command runs on Node only.
 - **`rpc`, `acp`, `sessions`, `mcp serve` and `egress serve` run on Node only**: the launcher works
   out no permissions for them, and each exits 2 saying so. The Deno CLI cannot start the `Local`
   evaluator either.
