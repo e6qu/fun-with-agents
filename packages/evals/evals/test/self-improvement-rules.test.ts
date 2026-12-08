@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { EffectId, jsonPayload } from '@fwa/core';
 import type { EgressOutcome, HostName, HttpMethod, RoleName } from '@fwa/core';
-import { createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
+import { createCredentialMint, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import { parseConfig } from '@fwa/runtime';
 import type { Config } from '@fwa/runtime';
 import { nodeToolRegistry } from '@fwa/host-node';
@@ -60,6 +60,7 @@ function proxied(config: Config): Wire {
     parameters: config.egress,
     secrets: environmentSecrets(config.secrets.names, TEST_SECRETS),
     transport: fetchTransport(network),
+    mint: createCredentialMint({ transport: fetchTransport(network), now: Date.now }),
     initialUsage: { session: { requests: 0, bytes: 0, spend: 0 }, perRole: [] },
   });
   const effect = EffectId.parse('main#1');

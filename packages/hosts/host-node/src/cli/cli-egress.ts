@@ -16,7 +16,7 @@ import process from 'node:process';
 import { parseArgs } from 'node:util';
 import { EffectId, none, RoleName, some } from '@fwa/core';
 import type { HookDefinition, ModelPricing, Option } from '@fwa/core';
-import { createEgressProxy, edgeHandler, environmentSecrets, fetchTransport, signalRedactor } from '@fwa/egress';
+import { createCredentialMint, createEgressProxy, edgeHandler, environmentSecrets, fetchTransport, signalRedactor } from '@fwa/egress';
 import type { EdgeProvider } from '@fwa/egress';
 import { createHookRunner } from '@fwa/ext';
 import type { Hooks, Telemetry } from '@fwa/ports';
@@ -112,7 +112,8 @@ export async function startEgressServe(options: EgressServeStart): Promise<Runni
   const observe = edgeObserver(log);
   let stopped: Option<string> = none;
   const { hooks, definitions } = await egressHooks(config);
-  const proxy = createEgressProxy({ parameters: config.egress, secrets, transport: fetchTransport(options.fetch), initialUsage: opened.usage });
+  const transport = fetchTransport(options.fetch);
+  const proxy = createEgressProxy({ parameters: config.egress, secrets, transport, mint: createCredentialMint({ transport, now: options.now }), initialUsage: opened.usage });
   // Unique in the ledger across restarts: the start time, then the order of the call.
   const started = options.now();
   let made = 0;

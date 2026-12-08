@@ -55,9 +55,11 @@ export interface CallContext {
   /**
    * The egress proxy's buffered form for this call (E1). Like `fetch`, it asks
    * the deployment's egress hooks about each request first (26.3); the caller
-   * passes what it sends to `recordEgress`.
+   * passes what it sends to `recordEgress`. `handOut` gives a minted
+   * credential's token to an agent of a role the configuration hands it out
+   * to (24.3); no hook is asked, as no request of the agent's is made.
    */
-  readonly egress: Pick<EgressProxy, 'request'>;
+  readonly egress: Pick<EgressProxy, 'request' | 'handOut'>;
 }
 
 /** A tool the core interprets: its parsed input becomes a typed invocation. */

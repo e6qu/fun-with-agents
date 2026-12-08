@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EffectId, JUDGE_QUESTION, none, some, stateText } from '@fwa/core';
 import type { DecisionFailure, DecisionReply, DecisionRequest, Result } from '@fwa/core';
-import { ZERO_USAGE, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
+import { ZERO_USAGE, createCredentialMint, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import { parseSessionConfig } from '@fwa/host-node/assemble';
 import { decisionEndpoint, decisionsFor, structuredInstructions, structuredSchema, structuredState, zeroShotLabels } from '@fwa/runtime';
 import type { DecisionService } from '@fwa/runtime';
@@ -54,7 +54,7 @@ function subject(name: string, answer: Answer): { readonly service: DecisionServ
     const given = answer(one);
     return new Response(typeof given.body === 'string' ? given.body : JSON.stringify(given.body), { status: given.status ?? 200, headers: { 'content-type': 'application/json' } });
   };
-  const egress = createEgressProxy({ parameters: config.egress, secrets: environmentSecrets(config.secrets.names, KEYS), transport: fetchTransport(network), initialUsage: { session: ZERO_USAGE, perRole: [] } });
+  const egress = createEgressProxy({ parameters: config.egress, secrets: environmentSecrets(config.secrets.names, KEYS), transport: fetchTransport(network), mint: createCredentialMint({ transport: fetchTransport(network), now: Date.now }), initialUsage: { session: ZERO_USAGE, perRole: [] } });
   const decisions = decisionsFor(egress, service);
   const effect = EffectId.parse('main#1:decision');
   if (!effect.ok) throw new Error('not an effect id');
@@ -357,7 +357,7 @@ test('27.2: OpenAI\'s Responses format is spoken too: the schema in text.format,
   // The role's one rule is for /v1/decisions, so the request is let through only once a rule for /v1/responses is in its place.
   const egressConfig = { ...config.egress, rules: config.egress.rules.map((rule) => (rule.roles.includes(luna.role) ? { ...rule, path: { kind: 'Exact' as const, path: '/v1/responses' } } : rule)) };
   const ask = async (body: unknown): Promise<Result<DecisionReply, DecisionFailure>> => {
-    const egress = createEgressProxy({ parameters: egressConfig, secrets: environmentSecrets(config.secrets.names, KEYS), transport: fetchTransport(answerWith(body)), initialUsage: { session: ZERO_USAGE, perRole: [] } });
+    const egress = createEgressProxy({ parameters: egressConfig, secrets: environmentSecrets(config.secrets.names, KEYS), transport: fetchTransport(answerWith(body)), mint: createCredentialMint({ transport: fetchTransport(answerWith(body)), now: Date.now }), initialUsage: { session: ZERO_USAGE, perRole: [] } });
     const effect = EffectId.parse('main#2:decision');
     assert.ok(effect.ok);
     return decisionsFor(egress, responses).ask(YES_NO, { effect: effect.value, signal: new AbortController().signal, record: () => undefined });

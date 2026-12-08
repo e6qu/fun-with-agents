@@ -11,7 +11,7 @@
 // gives (`secrets.names`). The agent's Worker has none of them.
 
 import { parseSessionConfig } from '@fwa/host-node/assemble';
-import { environmentSecrets, fetchTransport, relayHandler, signalRedactor } from '@fwa/egress';
+import { createCredentialMint, environmentSecrets, fetchTransport, relayHandler, signalRedactor } from '@fwa/egress';
 import { consoleTelemetry, observed, observer, relayObserver } from '@fwa/runtime';
 import { EGRESS_CALLER_ORIGIN } from './egress-names.ts';
 import { CLOUDFLARE_NO_TYPECHECK } from '../agent/no-typecheck.ts';
@@ -54,11 +54,14 @@ async function makeHandler(env: EgressEnv): Promise<(request: Request) => Promis
     secrets,
   );
   const telemetry = observed(consoleTelemetry(console, SIGNALS_KEPT), config.observability, redact);
+  // The platform's own network: only this Worker has it.
+  const transport = fetchTransport((input, init) => fetch(input, init));
   return relayHandler({
     parameters: config.egress,
     secrets,
-    // The platform's own network: only this Worker has it.
-    transport: fetchTransport((input, init) => fetch(input, init)),
+    transport,
+    // One mint for the isolate: the calls it serves share the tokens it holds (24.3).
+    mint: createCredentialMint({ transport, now: Date.now }),
     appOrigin: EGRESS_CALLER_ORIGIN,
     token: env.EGRESS_TOKEN,
     maxRequestBytes: count(env.MAX_REQUEST_BYTES, 'MAX_REQUEST_BYTES'),

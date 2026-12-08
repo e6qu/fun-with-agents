@@ -15,7 +15,7 @@ import type {
   SecretBinding,
 } from '@fwa/core';
 import { parseHttpsUrl } from '../src/index.ts';
-import type { EgressUsageSnapshot, Secrets, Transport, TransportRequest, TransportResponse } from '../src/index.ts';
+import type { CredentialMint, EgressUsageSnapshot, Secrets, Transport, TransportRequest, TransportResponse } from '../src/index.ts';
 
 function must<T, E>(result: Result<T, E>, what: string): T {
   if (result.ok) return result.value;
@@ -66,6 +66,7 @@ const WIDE = budget(1000, 10_000_000, 1_000_000);
 export const githubBinding: SecretBinding = {
   secret: GITHUB,
   hosts: [host('api.github.com')],
+  requests: { kind: 'Every' },
   attach: { kind: 'Header', header: 'Authorization', prefix: 'Bearer ' },
   roles: [CODER],
 };
@@ -73,6 +74,7 @@ export const githubBinding: SecretBinding = {
 export const modelBinding: SecretBinding = {
   secret: MODEL,
   hosts: [host('api.model.example')],
+  requests: { kind: 'Every' },
   attach: { kind: 'Header', header: 'x-api-key', prefix: '' },
   roles: [CODER],
 };
@@ -86,6 +88,7 @@ export function parameters(overrides: Partial<EgressParameters> = {}): EgressPar
       rule('uploads', 'uploads.example.com', ['GET', 'POST', 'PUT'], '/'),
     ],
     bindings: [githubBinding, modelBinding],
+    credentials: [],
     budgets: {
       perSession: WIDE,
       perRole: [
@@ -181,3 +184,13 @@ export function serialise(value: unknown): string {
 
 export const header = (headers: readonly HttpHeader[], name: string): string | undefined =>
   headers.find((candidate) => candidate.name.toLowerCase() === name.toLowerCase())?.value;
+
+/** A mint for a proxy whose parameters name no credential: it is never asked for a token. */
+export const noMint: CredentialMint = {
+  token: () => Promise.reject(new Error('this test names no credential, and the proxy asked for a token')),
+  invalidate: () => {
+    throw new Error('this test names no credential, and the proxy invalidated a token');
+  },
+  held: () => [],
+  now: () => Date.now(),
+};

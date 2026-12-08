@@ -1,10 +1,11 @@
 // Tools the imperative shell runs on the agent side: recall over stored
-// history (C2, 9.2) and the `self` tools (X3, X4, section 16). They are
-// ordinary effects answered with data.
+// history (C2, 9.2), the `self` tools (X3, X4, section 16) and the hand-out
+// of a minted credential's token (24.3). They are ordinary effects answered
+// with data.
 
 import { jsonPayload, textPayload } from '@fwa/core';
-import type { ActorId, Option, ToolRunOutcome } from '@fwa/core';
-import { fields, integer, optional, string } from '@fwa/codec';
+import type { ActorId, Option, SecretId, ToolRunOutcome } from '@fwa/core';
+import { fields, integer, optional, string, wire } from '@fwa/codec';
 import { agentTool, describe } from '../registry/definition.ts';
 import type { AgentTool } from '../registry/definition.ts';
 
@@ -120,4 +121,30 @@ const selfTraces = agentTool<TracesInput, ToolHost>(
   },
 );
 
-export const agentTools: readonly AgentTool<ToolHost>[] = [recall, selfDescribe, selfConfig, selfState, selfEvents, selfMetrics, selfTraces];
+interface CredentialTokenInput {
+  readonly credential: SecretId;
+}
+
+/**
+ * The current token of a minted credential, for an agent of a role the
+ * configuration hands it out to (24.3). The proxy refuses any other: a stored
+ * secret is never handed out, and a token only with at most an hour to live.
+ * The proxy's request for a new token, when it makes one, is recorded with
+ * the result (E8).
+ */
+const credentialToken = agentTool<CredentialTokenInput, ToolHost>(
+  describe(
+    'credential_token',
+    'ReadOnly',
+    'Get the current token of a credential the configuration hands out to your role, for a program that must hold it itself. It expires within the hour; ask again for a fresh one. The egress proxy already attaches it to the requests its bindings cover, so web_fetch needs none.',
+  ),
+  fields<CredentialTokenInput>({ credential: wire.secretId }, { credential: 'The id of the credential, as self_config lists it under egress.credentials.' }),
+  async (input, _host, call) => {
+    const outcome = await call.egress.handOut({ caller: { kind: 'Tool', effect: call.effect }, role: call.role, credential: input.credential }, call.signal);
+    for (const record of outcome.records) call.recordEgress(record);
+    if (outcome.kind === 'Withheld') return { kind: 'Failed', message: outcome.detail };
+    return succeeded(JSON.stringify({ credential: input.credential, token: outcome.token, expiresAt: new Date(outcome.expiresAt).toISOString() }));
+  },
+);
+
+export const agentTools: readonly AgentTool<ToolHost>[] = [recall, selfDescribe, selfConfig, selfState, selfEvents, selfMetrics, selfTraces, credentialToken];

@@ -19,12 +19,14 @@
 // Nothing a caller sends can add to them. The one thing taken from the caller
 // is what its session has used so far, to hold the budgets against: the relay
 // keeps no session between calls, so a relay that is restarted loses nothing.
+// What it does keep is the host's mint, whose tokens every call shares (24.3).
 
 import { parseJson } from '@fwa/codec';
 import { none, some } from '@fwa/core';
 import type { EgressParameters, EgressRecord, Option } from '@fwa/core';
 import { createEgressProxy } from '../proxy/proxy.ts';
 import type { StreamingEgressProxy } from '../proxy/proxy.ts';
+import type { CredentialMint } from '../proxy/mint.ts';
 import { RELAY_PATH, RELAY_PROTOCOL_VERSION, relayCall, relayFrame } from './relay-protocol.ts';
 import type { RelayFrame } from './relay-protocol.ts';
 import type { Secrets } from '../proxy/secrets.ts';
@@ -38,6 +40,8 @@ export interface RelayOptions {
   readonly parameters: EgressParameters;
   readonly secrets: Secrets;
   readonly transport: Transport;
+  /** The host's mint, shared by every call: a token is asked for once and used until it is due for renewal. */
+  readonly mint: CredentialMint;
   /** The one origin whose pages may call. */
   readonly appOrigin: string;
   readonly token: string;
@@ -102,7 +106,7 @@ export async function relayHandler(options: RelayOptions): Promise<(request: Req
   if (!Number.isInteger(options.maxConcurrent) || options.maxConcurrent < 1) throw new Error('the relay needs room for at least one call at a time');
   const expected = await digest(options.token);
   const proxyFrom = (usage: Parameters<typeof createEgressProxy>[0]['initialUsage']): StreamingEgressProxy =>
-    createEgressProxy({ parameters: options.parameters, secrets: options.secrets, transport: options.transport, initialUsage: usage });
+    createEgressProxy({ parameters: options.parameters, secrets: options.secrets, transport: options.transport, mint: options.mint, initialUsage: usage });
   // Rules that cannot be used stop the relay from starting, not its first call.
   proxyFrom({ session: { requests: 0, bytes: 0, spend: 0 }, perRole: [] });
 
@@ -175,19 +179,50 @@ export async function relayHandler(options: RelayOptions): Promise<(request: Req
         if (controller === undefined || !live || pending.length === 0) return;
         controller.enqueue(encoder.encode(pending.splice(0).map((frame) => `${relayFrame.encode(frame)}\n`).join('')));
       };
-      const opening = proxy.open(
-        call.value.request,
-        request.signal,
-        (record) => {
-          options.observe.record(record, traceparent, hopStart);
-          hopStart = options.observe.now();
-          send([{ kind: 'Record', record }]);
-        },
-        (record) => {
-          hopStart = options.observe.now();
-          send([{ kind: 'Sending', record }]);
-        },
-      );
+      const onRecord = (record: EgressRecord): void => {
+        options.observe.record(record, traceparent, hopStart);
+        hopStart = options.observe.now();
+        send([{ kind: 'Record', record }]);
+      };
+      const onSending = (record: EgressRecord): void => {
+        hopStart = options.observe.now();
+        send([{ kind: 'Sending', record }]);
+      };
+      const answer = (body: ReadableStream<Uint8Array>): Response =>
+        new Response(body, { status: 200, headers: { ...cors, 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-accel-buffering': 'no' } });
+
+      const ask = call.value.ask;
+      if (ask.kind === 'HandOut') {
+        // A token handed out goes to the agent: that is what the configuration that hands it out is for (24.3).
+        const answering = proxy.openHandOut(ask.request, request.signal, onRecord, onSending);
+        return answer(
+          new ReadableStream<Uint8Array>({
+            start(started) {
+              controller = started;
+              send([]);
+            },
+            async pull(started) {
+              try {
+                const handed = await answering;
+                send([handed.kind === 'HandedOut' ? { kind: 'Token', token: handed.token, expiresAt: handed.expiresAt } : { kind: 'Withheld', detail: handed.detail }]);
+                live = false;
+                release();
+                started.close();
+              } catch (cause) {
+                live = false;
+                release();
+                started.error(cause);
+              }
+            },
+            cancel() {
+              live = false;
+              release();
+            },
+          }),
+        );
+      }
+
+      const opening = proxy.open(ask.request, request.signal, onRecord, onSending);
       let stream: Awaited<typeof opening> | undefined = undefined;
       let headSent = false;
       const body = new ReadableStream<Uint8Array>({
@@ -241,7 +276,7 @@ export async function relayHandler(options: RelayOptions): Promise<(request: Req
           if (current !== undefined && current.kind === 'Open') await current.cancel().catch(() => undefined);
         },
       });
-      return new Response(body, { status: 200, headers: { ...cors, 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-accel-buffering': 'no' } });
+      return answer(body);
     } catch (cause) {
       release();
       throw cause;

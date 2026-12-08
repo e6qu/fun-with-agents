@@ -998,6 +998,17 @@
         "hosts": [
           "api.anthropic.com"
         ],
+        "requests": {
+          "kind": "Only",
+          "methods": [
+            "POST"
+          ],
+          "paths": [
+            {
+              "pathPrefix": "/v1/messages"
+            }
+          ]
+        },
         "attach": {
           "kind": "Header",
           "header": "authorization",
@@ -1017,6 +1028,17 @@
         "hosts": [
           "api.typesafe.ai"
         ],
+        "requests": {
+          "kind": "Only",
+          "methods": [
+            "POST"
+          ],
+          "paths": [
+            {
+              "pathExact": "/v1/systemone"
+            }
+          ]
+        },
         "attach": {
           "kind": "Header",
           "header": "authorization",
@@ -1031,6 +1053,17 @@
         "hosts": [
           "api.openai.com"
         ],
+        "requests": {
+          "kind": "Only",
+          "methods": [
+            "POST"
+          ],
+          "paths": [
+            {
+              "pathExact": "/v1/decisions"
+            }
+          ]
+        },
         "attach": {
           "kind": "Header",
           "header": "authorization",
@@ -1045,6 +1078,17 @@
         "hosts": [
           "api.anthropic.com"
         ],
+        "requests": {
+          "kind": "Only",
+          "methods": [
+            "POST"
+          ],
+          "paths": [
+            {
+              "pathExact": "/v1/messages"
+            }
+          ]
+        },
         "attach": {
           "kind": "Header",
           "header": "x-api-key",
@@ -1059,6 +1103,17 @@
         "hosts": [
           "router.huggingface.co"
         ],
+        "requests": {
+          "kind": "Only",
+          "methods": [
+            "POST"
+          ],
+          "paths": [
+            {
+              "pathExact": "/hf-inference/models/facebook/bart-large-mnli"
+            }
+          ]
+        },
         "attach": {
           "kind": "Header",
           "header": "authorization",
@@ -1073,6 +1128,17 @@
         "hosts": [
           "router.huggingface.co"
         ],
+        "requests": {
+          "kind": "Only",
+          "methods": [
+            "POST"
+          ],
+          "paths": [
+            {
+              "pathExact": "/v1/chat/completions"
+            }
+          ]
+        },
         "attach": {
           "kind": "Header",
           "header": "authorization",
@@ -1083,6 +1149,7 @@
         ]
       }
     ],
+    "credentials": [],
     "budgets": {
       "perSession": {
         "requests": 2000,

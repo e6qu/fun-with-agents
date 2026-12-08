@@ -1322,7 +1322,7 @@ export class Session {
             signal: this.signalFor(effect.id),
             recordEgress: (record) => records.push(record),
             fetch: egress.fetchFor(parameters.role.name, { kind: 'Tool', effect: effect.id }, (record) => records.push(record)),
-            egress: { request: egress.request },
+            egress: { request: egress.request, handOut: (asked, signal) => this.deps.egress.handOut(asked, signal) },
           };
           try {
             return await tool.run(body.args, this.toolHost, call);

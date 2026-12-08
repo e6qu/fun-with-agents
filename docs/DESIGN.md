@@ -250,10 +250,10 @@ from the milestone that delivers the component it measures.
 | E1 | The egress proxy is the only component that opens connections to the outside. The workspace realm has no network, and the agent's own code has no other client. In the browser's `relay` mode the proxy runs on the relay server, and the browser's single permitted connection is to it. |
 | E2 | Default deny. A request is sent only if a rule allows its role, scheme, exact host, method and path prefix. HTTPS only. |
 | E3 | Every redirect is checked against the rules as a new request. |
-| E4 | Only the egress proxy's code reads secret values. The model, the core, the event log and the sandbox never hold one. Where the host allows, the store is also isolated from the rest of the agent (24.4). |
-| E5 | A secret is bound in configuration to the hosts it may be sent to, how it is attached, and the roles that may use it. The proxy attaches it when a request matches; callers never name or see it. |
-| E6 | A request to a host a secret is not bound to is refused if any secret value appears in its URL, headers or body. |
-| E7 | Secret values found in a response are redacted before the response is returned. |
+| E4 | Only the egress proxy's code reads secret values. The model, the core, the event log and the sandbox never hold one. One exception is configured, never assumed: a token the proxy mints, which lives at most an hour, may be handed out to the roles the configuration names (24.3). A stored secret is never handed out. Where the host allows, the store is also isolated from the rest of the agent (24.4). |
+| E5 | A secret, stored or minted, is bound in configuration to the hosts it may be sent to, the requests there it goes with (by method and path), how it is attached, and the roles that may use it. The proxy attaches it when a request matches; callers never name or see it. |
+| E6 | A request is refused if a secret value the proxy holds appears in its URL, headers or body, as it is or in a common encoding, whatever its host: a caller is never given a secret, so it never sends one. The one exception is a handed-out token, which the roles it is handed to may send to the model and where its bindings go. |
+| E7 | Secret values found in a response are redacted before the response is returned. A request that carries a secret asks for the whole response, and a partial one is refused. |
 | E8 | Every request is an event: caller, role, rule matched, method, host, path, status, sizes, and the id of any secret attached. Never the value. |
 | E9 | Requests, bytes and spend have configured budgets per session and per role. Exceeding one denies further requests. |
 | E10 | Model calls go through the proxy like everything else. The vendor SDKs are given the proxy's `fetch` and a placeholder key. |
@@ -2642,8 +2642,8 @@ flowchart TB
   accTitle: One request through the egress proxy
   accDescr {
     A request comes from a tool on the agent side, from a model call through the fetch given to the vendor SDK, or from a program's fetch over the untrusted channel.
-    The BeforeEgress hooks run first, on the agent side. Then the proxy checks, in a fixed order: the URL is HTTPS in normal form and a rule matches its role, exact host, method and path; the budgets have room; no secret value goes to a host it is not bound to.
-    Any refusal is a typed denial and the request is not sent. Otherwise the bound secret is attached and the request is sent.
+    The BeforeEgress hooks run first, on the agent side. Then the proxy checks, in a fixed order: the URL is HTTPS in normal form and a rule matches its role, exact host, method and path; the budgets have room; the request holds no secret value its caller may not send.
+    Any refusal is a typed denial and the request is not sent. Otherwise the secret of the binding that covers the request is attached, minted first if it is a credential's token, and the request is sent.
     The response has secret values redacted. A redirect is a new request and enters the rules again, within the redirect limit. The AfterEgress hooks run before the response reaches the caller.
     Every hop, sent or not, is recorded as an egress_request event.
   }
@@ -2653,9 +2653,9 @@ flowchart TB
   rule -- "no" --> refused
   rule -- "yes" --> budget{"Within the budgets?"}
   budget -- "no" --> refused
-  budget -- "yes" --> scan{"A secret value going to a host it is not bound to?"}
+  budget -- "yes" --> scan{"A secret value the caller may not send?"}
   scan -- "yes" --> refused
-  scan -- "no" --> send["Attach the bound secret, replacing any the caller set, and send"]
+  scan -- "no" --> send["Attach the secret of the binding that covers it (a minted token is had first), replacing any the caller set, and send"]
   send --> response["Response: secret values redacted"]
   response -- "redirect, within the limit" --> rule
   response --> after["AfterEgress hooks, then back to the caller"]
@@ -2679,19 +2679,104 @@ nothing that matches a merge (X7).
 
 ### 24.3 Secrets (E4 to E7)
 
-- A binding names a secret by id, the hosts it may go to, how it is attached (a
-  header and format, or basic authentication), and the roles that may use it. A
-  header attachment may also carry fixed headers that are not secret and always go
-  with the secret, such as `anthropic-workspace-id` for an Anthropic key not scoped
-  to a workspace (`HeaderAndFixed`); like the secret's header, the caller cannot set
-  them.
+**Bindings.** A binding names a secret by id, the hosts it may go to, which of the
+requests there it goes with (`requests`), how it is attached (a header and format, or
+basic authentication), and the roles that may use it.
+
+- `requests` is `Every` request the rules allow to those hosts, or `Only` those with
+  one of its methods and a path one of its paths covers, written as a rule writes its
+  path. A key for a model's API goes with `POST /v1/messages` and not with a `GET` of
+  some other path on the same host that the rules also allow; a request no binding
+  covers is sent with no secret. Two bindings of one host and role may not both cover
+  a request.
+- A header attachment may also carry fixed headers that are not secret and always go
+  with the secret, such as `anthropic-workspace-id` for an Anthropic key not scoped to
+  a workspace (`HeaderAndFixed`); like the secret's header, the caller cannot set them.
 - The proxy attaches the secret after the rules pass, immediately before sending. Any
-  credential the caller put in the same place is replaced.
+  credential the caller put in the same place is replaced, and a `Range` or `If-Range`
+  the caller set is dropped: the whole response comes back to be redacted.
 - Callers that insist on a credential, such as SDKs, are given a placeholder.
-- Outbound requests to unbound hosts are scanned for secret values and refused if one
-  is present. Responses are scanned and redacted.
-- v1 supports static keys and tokens. Credentials that need a refresh exchange are
-  out of scope for v1.
+
+**Scanning (E6, E7).** Every request is scanned for every secret value the proxy holds,
+stored and minted, as it is, percent-encoded, in base64 or base64url at any alignment,
+and in hexadecimal in either case. One that holds a value its caller may not send is
+refused, whatever its host. A caller is never given a stored secret, so a request that
+holds one is sending back what a response or a file showed it, to the host the secret
+is bound to as much as to any other. Responses are scanned and redacted, and a `206`
+answer to a request that carried a secret is refused (`PartialResponse`): a reflected
+secret cut into ranges is one the redactor cannot recognise. The proxy drops a
+caller's `Range` and `If-Range` headers from a request it attaches a secret to.
+The methods a rule may name are GET, HEAD, POST, PUT, PATCH and DELETE: TRACE and
+TRACK, whose answers echo the request's headers, cannot be allowed at all.
+
+**Minted credentials.** `egress.credentials` lists credentials whose tokens the proxy
+obtains itself, from secrets of the store only it reads, and renews. A binding names a
+credential's id as it names a stored secret's, and the token is attached, scanned for
+and redacted as a secret is.
+
+- `GitHubAppInstallation`: the proxy signs a JSON Web Token (RS256, nine minutes) with
+  the App's private key, a secret of the store in PEM (PKCS #1 as GitHub gives it, or
+  PKCS #8), and asks the API host for an installation token for the listed
+  repositories and permissions only. GitHub makes it live one hour.
+- `OAuthClientCredentials`: the proxy asks a token endpoint by the client credentials
+  grant (RFC 6749 4.4), with the client secret in HTTP Basic (form-encoded first, as
+  2.3.1 says) or in the form, and the listed scopes. The token lives as `expires_in`
+  says, or `unstatedLifetimeMs` when the endpoint does not say.
+- A token is had only for a request that would be sent with it, and the request is
+  decided again once it is, with the token among the values scanned for and the
+  budgets as they are then. Requests made at once share one request for a token. A
+  token is renewed five minutes before it expires, or at half its life if it lives
+  less than ten minutes; one an upstream answers `401` is not used again. Every token
+  minted is looked for and redacted until it expires, renewed or not.
+- The proxy's request for a token is recorded as an `egress_request` with the rule
+  `Exchange`, naming the credential and, as the secret attached, the one it is minted
+  from. It is charged to the role of the request that needed the token (E9).
+- When no token can be had, the request is refused with `CredentialUnavailable`. The
+  reason gives the endpoint's status and, for OAuth, its error code, never its words:
+  a token endpoint's answer may hold the token, or echo what was sent to it.
+- A host makes one mint for its process (for Cloudflare, its isolate), shared by every
+  proxy it makes and every relay call: a token is asked for once, not per request.
+
+Configuration is refused when a credential could be misused or could not work: a
+binding that names the secret a credential is minted from (the agent's requests would
+carry what mints tokens); a rule that lets any role reach a credential's token endpoint
+(the agent could mint one itself); a credential no binding names; a malformed one (an
+installation that is not a number, a repository name with its owner, a token URL not in
+normal form). A credential's id must not be a stored secret's, and what it is minted
+from must be listed in the store.
+
+**Handing out a token.** Some programs hold their credential themselves: a client that
+signs its own requests, a git remote configured in a sandbox. For these a credential
+may say `handOut: { "kind": "ToRoles", "roles": [...] }`, and an agent of such a role
+gets the current token with the `credential_token` tool. Only a minted token is ever
+handed out, and only with at most an hour to live (five minutes more are allowed for a
+clock here that is behind the issuer's); a stored secret never is.
+
+- The token is then in the agent's conversation and its log, so E6 makes room for it:
+  the roles it is handed to may send it to the model and the decision service, which
+  carry the conversation, and in the requests its bindings cover. Anywhere else it is
+  refused like any secret. A role it is handed to must have a binding of it.
+- A token handed out is still attached by the proxy where its bindings cover a
+  request: `web_fetch` needs none.
+- L4 holds as for bindings: a role that may start another with tools must be handed
+  out every token that one is. The repository host's credential is never handed out
+  (X7).
+- The egress hooks are not asked: the hand-out sends nothing of the agent's.
+
+**What remains.** These are what the design does not prevent, and the reasons.
+
+- A token handed out works for its hour wherever it is used: an agent that writes it
+  where the proxy cannot see, or encodes it in a way the scan does not know, has a
+  credential for that hour. Hand out only what an hour of misuse would cost little to
+  have handed out.
+- A secret a service echoes in a form the scan does not know (encrypted, compressed,
+  split by the service across fields) is not redacted. The forms in the list above
+  are the ones a service echoes in practice.
+- A short secret is found in text that merely holds it. Minted tokens shorter than 16
+  characters are refused; a stored secret's length is the owner's choice.
+- The upstream decides what a token reaches. Scopes and permissions narrow it; a
+  binding's `requests` narrows where the proxy sends it, not what the service lets it
+  do.
 
 ### 24.4 Where secrets live
 
@@ -2717,10 +2802,14 @@ environment and runs no session.
     a relay setting of at least 32 characters, read from an environment variable and
     compared by digest.
 - **What is bounded.** The size of a call and the calls open at once are relay
-  settings. The rules, bindings, budgets, redirect limit and response limit are the
-  relay's own configuration. A call carries one request and the session's usage so far,
-  nothing else: a field the protocol does not name is refused.
-- **Budgets.** The relay keeps nothing between calls. Each call states what the session
+  settings. The rules, bindings, credentials, budgets, redirect limit and response
+  limit are the relay's own configuration. A call carries one request, or one request
+  for a token to hand out (24.3), and the session's usage so far, nothing else: a field
+  the protocol does not name is refused.
+- **Tokens.** The relay keeps one thing between calls: the tokens it has minted, which
+  every call shares until they are due for renewal. A token handed out goes to the
+  browser in the call's answer, which is what handing it out means there.
+- **Budgets.** The relay keeps no session between calls. Each call states what the session
   has used, from the agent's event log, and the relay holds its budgets against that
   (E9). So the budgets bound a session of the agent as shipped. A token holder that
   misstates its usage is bounded by the rules, the per-request limits and the
@@ -2756,7 +2845,9 @@ name these. Three limits follow from running in a page:
 ### 24.5 Record and budgets (E8, E9)
 
 Each request is an `egress_request` event. Bodies are not recorded. Budgets are checked
-before sending; a request over budget is denied and logged as `policy_denied`. A
+before sending; a request over budget is denied and logged as `policy_denied`. The
+proxy's own request for a minted credential's token is recorded too, with the rule
+`Exchange`, and charged to the role whose request or hand-out needed it (24.3). A
 request an egress hook refused before it reached the proxy (26.3) is recorded too, as
 not sent, with the denial `HookDenied` naming the hook and no rule.
 

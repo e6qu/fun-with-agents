@@ -13,7 +13,7 @@ import { Millis, none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
-import { createEgressProxy, fetchTransport, relayEgressProxy, signalRedactor } from '@fwa/egress';
+import { createCredentialMint, createEgressProxy, fetchTransport, relayEgressProxy, signalRedactor } from '@fwa/egress';
 import type { EgressProxy, EgressUsageSnapshot, Transport } from '@fwa/egress';
 import { QUICKJS_STACK_BYTES, RUN_TIME_PROFILE, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
 import { ClientService, NoticeFanout, RealmClient, consoleTelemetry, observed, observer, sqlStore } from '@fwa/runtime';
@@ -180,7 +180,10 @@ async function egressFor(config: Config, browser: BrowserConfig): Promise<(initi
         traceparent: (request) => traces.traceparentOf(request.caller),
       });
   }
-  return (initialUsage) => createEgressProxy({ parameters: config.egress, secrets: appOriginSecrets(config.secrets.names, secret), transport: browserTransport(), initialUsage });
+  // One mint for the page: every session it opens uses the tokens it holds (24.3).
+  const transport = browserTransport();
+  const mint = createCredentialMint({ transport, now: Date.now });
+  return (initialUsage) => createEgressProxy({ parameters: config.egress, secrets: appOriginSecrets(config.secrets.names, secret), transport, mint, initialUsage });
 }
 
 /**

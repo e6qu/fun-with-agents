@@ -48,7 +48,7 @@ const needed: readonly EgressRule[] = repositoryRequests(repository, LOCAL).map(
   rule(`r${String(index)}`, ['repository'], [request.method], request.match === 'Exact' ? { kind: 'Exact', path: request.path } : { kind: 'Prefix', prefix: request.path }),
 );
 
-const binding: SecretBinding = { secret: secret('repository-token'), hosts: [host('git.example.com')], attach: { kind: 'Header', header: 'authorization', prefix: 'Bearer ' }, roles: [role('repository')] };
+const binding: SecretBinding = { secret: secret('repository-token'), hosts: [host('git.example.com')], requests: { kind: 'Every' }, attach: { kind: 'Header', header: 'authorization', prefix: 'Bearer ' }, roles: [role('repository')] };
 
 test('the requests of the proposal flow name no merge, no approval and no update of a branch (X7)', () => {
   const requests = repositoryRequests(repository, LOCAL);

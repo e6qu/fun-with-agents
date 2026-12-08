@@ -4,6 +4,7 @@
 
 import type { Count, EffectId, ExecutionId, HookName, HostName, MicroUsd, RoleName, SecretId } from '../base/brand.ts';
 import type { Payload } from '../base/payload.ts';
+import { absurd } from '../base/result.ts';
 import type { NonEmptyArray } from '../base/result.ts';
 
 export type HttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -52,11 +53,117 @@ export type SecretAttachment =
   | { readonly kind: 'HeaderAndFixed'; readonly header: string; readonly prefix: string; readonly fixed: NonEmptyArray<{ readonly name: string; readonly value: string }> }
   | { readonly kind: 'Basic'; readonly username: string };
 
+/**
+ * Which of the requests to a binding's hosts carry its secret (24.3). The
+ * rules decide whether a request is sent at all; this decides whether it is
+ * sent with the secret. A request to the host that no binding covers goes
+ * without one.
+ */
+export type BindingScope =
+  /** Every request the rules allow to the binding's hosts. */
+  | { readonly kind: 'Every' }
+  /** Only those with one of these methods and a path one of these covers, as a rule's path does. */
+  | { readonly kind: 'Only'; readonly methods: NonEmptyArray<HttpMethod>; readonly paths: NonEmptyArray<RulePath> };
+
 export interface SecretBinding {
+  /** A secret of the store, or a credential the proxy mints (`EgressParameters.credentials`). */
   readonly secret: SecretId;
   readonly hosts: NonEmptyArray<HostName>;
+  readonly requests: BindingScope;
   readonly attach: SecretAttachment;
   readonly roles: NonEmptyArray<RoleName>;
+}
+
+/**
+ * Whether the token a credential mints may be handed to the agent (24.3).
+ * Only a minted token can be: it lives at most `HANDED_OUT_MAX_LIFETIME_MS`,
+ * and a stored secret lives until someone revokes it.
+ */
+export type CredentialHandOut =
+  /** The token stays in the proxy, as every stored secret does (E4). */
+  | { readonly kind: 'Never' }
+  /** Agents of these roles may ask for the current token with `credential_token`. */
+  | { readonly kind: 'ToRoles'; readonly roles: NonEmptyArray<RoleName> };
+
+/** The longest a token may still have to live when it is handed out: one hour. */
+export const HANDED_OUT_MAX_LIFETIME_MS = 3_600_000;
+
+/** A permission a GitHub App installation token is asked for, by GitHub's name for it. */
+export interface GitHubPermission {
+  readonly name: string;
+  readonly access: 'read' | 'write';
+}
+
+/**
+ * A credential whose token the proxy obtains itself, from secrets only it
+ * reads, and renews before it expires (24.3). Its `id` is what bindings name,
+ * as they name a stored secret; the token is attached, scanned for and
+ * redacted as a secret is.
+ */
+export type MintedCredential =
+  /**
+   * An installation token of a GitHub App, for these repositories of the
+   * installation and these permissions only. The proxy signs a JSON Web Token
+   * with the App's private key and asks `apiHost` for the token; GitHub
+   * makes it live one hour.
+   */
+  | {
+      readonly kind: 'GitHubAppInstallation';
+      readonly id: SecretId;
+      /** `api.github.com`, or a GitHub Enterprise Server's API host. */
+      readonly apiHost: HostName;
+      /** The App's ID or its client ID: what GitHub takes as the token's issuer. */
+      readonly appId: string;
+      readonly installationId: string;
+      /** The App's private key in PEM, a secret of the store. */
+      readonly privateKey: SecretId;
+      /** Repository names without the owner: the token reaches these and no other. */
+      readonly repositories: NonEmptyArray<string>;
+      readonly permissions: NonEmptyArray<GitHubPermission>;
+      readonly handOut: CredentialHandOut;
+    }
+  /**
+   * An access token from an OAuth 2.0 token endpoint by the client
+   * credentials grant (RFC 6749 4.4). The client authenticates with HTTP Basic
+   * (`client_secret_basic`) or with its secret in the form (`client_secret_post`).
+   */
+  | {
+      readonly kind: 'OAuthClientCredentials';
+      readonly id: SecretId;
+      readonly tokenUrl: HttpsUrl;
+      readonly clientId: string;
+      /** A secret of the store. */
+      readonly clientSecret: SecretId;
+      readonly clientAuthentication: 'Basic' | 'Body';
+      /** Sent space-separated as `scope`; none is sent when empty. */
+      readonly scopes: readonly string[];
+      /** How long a token is used when the endpoint does not say how long it lives (`expires_in`). */
+      readonly unstatedLifetimeMs: Count;
+      readonly handOut: CredentialHandOut;
+    };
+
+/** The secrets of the store a credential is minted from. They are the proxy's alone: no binding may name one. */
+export function credentialInputs(credential: MintedCredential): readonly SecretId[] {
+  switch (credential.kind) {
+    case 'GitHubAppInstallation':
+      return [credential.privateKey];
+    case 'OAuthClientCredentials':
+      return [credential.clientSecret];
+    default:
+      return absurd(credential);
+  }
+}
+
+/** Where a credential's token is asked for: the one request the proxy makes for it, and that no rule may let an agent make. */
+export function credentialTokenEndpoint(credential: MintedCredential): { readonly method: HttpMethod; readonly url: HttpsUrl } {
+  switch (credential.kind) {
+    case 'GitHubAppInstallation':
+      return { method: 'POST', url: { host: credential.apiHost, path: `/app/installations/${credential.installationId}/access_tokens`, query: '' } };
+    case 'OAuthClientCredentials':
+      return { method: 'POST', url: credential.tokenUrl };
+    default:
+      return absurd(credential);
+  }
 }
 
 export interface EgressBudget {
@@ -79,6 +186,8 @@ export interface EgressUsage {
 export interface EgressParameters {
   readonly rules: readonly EgressRule[];
   readonly bindings: readonly SecretBinding[];
+  /** Credentials the proxy mints tokens from (24.3); bindings name them by id. */
+  readonly credentials: readonly MintedCredential[];
   readonly budgets: EgressBudgets;
   readonly maxRedirects: Count;
   readonly maxResponseBytes: Count;
@@ -121,6 +230,14 @@ export type EgressDenial =
   | { readonly kind: 'SecretInRequest'; readonly secret: SecretId; readonly host: string }
   /** A secret bound in configuration could not be read from the store, or its value cannot be attached as it is. Nothing is sent without it. */
   | { readonly kind: 'SecretUnavailable'; readonly secret: SecretId }
+  /** The proxy could not mint the token of this credential; `detail` says why, and never holds a secret. Nothing is sent without it. */
+  | { readonly kind: 'CredentialUnavailable'; readonly secret: SecretId; readonly detail: string }
+  /**
+   * The upstream answered a request that carried a secret with part of a
+   * resource (206). The proxy asks for whole responses only, since a reflected
+   * secret cut into pieces is one it cannot find to redact (E7).
+   */
+  | { readonly kind: 'PartialResponse' }
   | { readonly kind: 'BudgetExceeded'; readonly scope: 'Session' | 'Role'; readonly budget: 'Requests' | 'Bytes' | 'Spend' }
   | { readonly kind: 'TooManyRedirects'; readonly limit: number }
   | { readonly kind: 'ResponseTooLarge'; readonly limit: number }
@@ -136,7 +253,8 @@ export type EgressDisposition =
 export interface EgressRecord {
   readonly caller: EgressCaller;
   readonly role: RoleName;
-  readonly rule: { readonly kind: 'Matched'; readonly id: string } | { readonly kind: 'NoRule' };
+  /** `Exchange`: the proxy's own request for a credential's token (24.3), made for the caller's request and charged to its role. */
+  readonly rule: { readonly kind: 'Matched'; readonly id: string } | { readonly kind: 'NoRule' } | { readonly kind: 'Exchange'; readonly credential: SecretId };
   readonly method: HttpMethod;
   readonly host: string;
   readonly path: string;

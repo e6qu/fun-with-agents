@@ -13,7 +13,7 @@
 // reaches it, through the frame on the sandbox origin.
 
 import { WorkspacePath, none } from '@fwa/core';
-import { ZERO_USAGE, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
+import { ZERO_USAGE, createCredentialMint, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import { DEFAULT_EXAMPLE, HOSTED_DECISION_SERVICE, exampleConfig, exampleDecisionHooks } from '@fwa/evals';
 import { createHookRunner } from '@fwa/ext';
 import { parseSessionConfig } from '@fwa/host-node/assemble';
@@ -142,6 +142,7 @@ register(
       parameters: decisionsConfig.egress,
       secrets: environmentSecrets(decisionsConfig.secrets.names, decisionKeys),
       transport: fetchTransport(service),
+      mint: createCredentialMint({ transport: fetchTransport(service), now: Date.now }),
       initialUsage: { session: ZERO_USAGE, perRole: [] },
     });
     const [configured] = decisionsConfig.decisions.services;

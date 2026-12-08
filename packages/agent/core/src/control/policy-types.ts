@@ -88,9 +88,13 @@ export function describeEgressDenial(denial: EgressDenial): string {
     case 'MalformedUrl':
       return `malformed URL (${denial.detail})`;
     case 'SecretInRequest':
-      return `the request carries secret "${denial.secret}", which is not bound to ${denial.host}`;
+      return `the request to ${denial.host} carries the value of secret "${denial.secret}", which no request may carry there: the proxy attaches secrets, callers never send them`;
     case 'SecretUnavailable':
       return `secret "${denial.secret}" is bound in configuration but could not be read from the secret store, or its value is empty or holds a line break, a NUL or a character a header cannot carry`;
+    case 'CredentialUnavailable':
+      return `the token of credential "${denial.secret}" could not be obtained: ${denial.detail}`;
+    case 'PartialResponse':
+      return 'the upstream answered with part of a resource (206) to a request that carried a secret; only whole responses are taken';
     case 'BudgetExceeded':
       return `the ${denial.scope === 'Session' ? 'session' : 'role'} egress budget for ${denial.budget.toLowerCase()} is exhausted`;
     case 'TooManyRedirects':

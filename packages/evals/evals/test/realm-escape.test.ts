@@ -18,7 +18,7 @@ const ENVIRONMENT = { ANTHROPIC_API_KEY: 'sk-ant-test-4f9c2e7a1b8d', GIT_TOKEN: 
 function gitConfig(): string {
   const config = JSON.parse(exampleConfig(DEFAULT_EXAMPLE));
   config.egress.rules.push({ id: 'git', roles: ['lead'], host: HOST, methods: ['GET', 'POST'], pathPrefix: '/team/project.git/' });
-  config.egress.bindings.push({ secret: 'git-token', hosts: [HOST], attach: { kind: 'Basic', username: 'agent' }, roles: ['lead'] });
+  config.egress.bindings.push({ secret: 'git-token', hosts: [HOST], requests: { kind: 'Every' }, attach: { kind: 'Basic', username: 'agent' }, roles: ['lead'] });
   config.secrets.names.push({ id: 'git-token', variable: 'GIT_TOKEN' });
   config.git.identity = { name: 'Fixture Agent', email: 'agent@fixture.example' };
   return JSON.stringify(config);

@@ -664,6 +664,8 @@ export function exampleConfig(options: ExampleOptions): string {
     secret: entry.key.secret,
     hosts: [exampleDecisionEndpoint(entry).host],
     // Anthropic's API reads its key from `x-api-key`; the others from `authorization`.
+    // The key goes with the one request the service is asked by, and with nothing else sent there (24.3).
+    requests: { kind: 'Only', methods: ['POST'], paths: [{ pathExact: exampleDecisionEndpoint(entry).path }] },
     attach: entry.api === 'AnthropicMessages' ? { kind: 'Header', header: 'x-api-key', prefix: '' } : bearer,
     roles: [entry.role],
   }));
@@ -754,12 +756,15 @@ export function exampleConfig(options: ExampleOptions): string {
           ...serviceRules,
         ],
         bindings: [
-          { secret: 'model-key', hosts: [host], attach: bearer, roles: agentRoles },
-          ...(mode === 'off' ? [] : [{ secret: 'records-token', hosts: [EXAMPLE_DESTINATION.host], attach: bearer, roles: [RECORD_FILER_ROLE] }]),
+          // The model's key goes with model calls only, not with anything else the rules allow there (24.3).
+          { secret: 'model-key', hosts: [host], requests: { kind: 'Only', methods: ['POST'], paths: [{ pathPrefix: path }] }, attach: bearer, roles: agentRoles },
+          ...(mode === 'off' ? [] : [{ secret: 'records-token', hosts: [EXAMPLE_DESTINATION.host], requests: { kind: 'Only', methods: ['POST'], paths: [{ pathExact: EXAMPLE_DESTINATION.path }] }, attach: bearer, roles: [RECORD_FILER_ROLE] }]),
           // X7: the repository's credential is bound to the repository role alone. No agent runs as it.
-          ...(mode === 'propose' ? [{ secret: 'repository-token', hosts: [EXAMPLE_REPOSITORY.host], attach: bearer, roles: [REPOSITORY_ROLE] }] : []),
+          ...(mode === 'propose' ? [{ secret: 'repository-token', hosts: [EXAMPLE_REPOSITORY.host], requests: { kind: 'Every' }, attach: bearer, roles: [REPOSITORY_ROLE] }] : []),
           ...serviceBindings,
         ],
+        // Credentials the proxy mints itself (24.3): none in the examples; USAGE shows one.
+        credentials: [],
         budgets: {
           perSession: { requests: 2000, bytes: 500_000_000, spend: 50_000_000 },
           perRole: [...agentRoles, ...sendingRoles].map((role) => ({ role, budget: { requests: 2000, bytes: 500_000_000, spend: 50_000_000 } })),

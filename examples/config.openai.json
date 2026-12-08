@@ -481,6 +481,17 @@
         "hosts": [
           "api.openai.com"
         ],
+        "requests": {
+          "kind": "Only",
+          "methods": [
+            "POST"
+          ],
+          "paths": [
+            {
+              "pathPrefix": "/v1/responses"
+            }
+          ]
+        },
         "attach": {
           "kind": "Header",
           "header": "authorization",
@@ -496,6 +507,7 @@
         ]
       }
     ],
+    "credentials": [],
     "budgets": {
       "perSession": {
         "requests": 2000,

@@ -31,7 +31,7 @@ function definition(name: RoleName, provider: ProviderName, model: string, maxOu
 /** The coder may reach both vendors with a key; the reviewer has neither rule nor key. */
 const EGRESS = parameters({
   rules: [rule('anthropic', 'api.anthropic.com', ['POST'], '/v1/messages'), rule('openai', 'api.openai.com', ['POST'], '/v1/responses')],
-  bindings: [{ secret: MODEL, hosts: [host('api.anthropic.com'), host('api.openai.com')], attach: { kind: 'Header', header: 'x-api-key', prefix: '' }, roles: [CODER] }],
+  bindings: [{ secret: MODEL, hosts: [host('api.anthropic.com'), host('api.openai.com')], requests: { kind: 'Every' }, attach: { kind: 'Header', header: 'x-api-key', prefix: '' }, roles: [CODER] }],
 });
 
 const ROLES = [definition(CODER, 'anthropic', 'claude-test', 16000), definition(REVIEWER, 'openai', 'gpt-test', 8000)];

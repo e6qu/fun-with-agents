@@ -12,7 +12,7 @@ import { Count, EffectId, HookName, none, some } from '@fwa/core';
 import type { EffectId as EffectIdType, EgressRecord, ModelPricing } from '@fwa/core';
 import { createEgressProxy, edgeHandler, edgeSpendBound, UsageMeter } from '../src/index.ts';
 import type { EdgeLedger, EdgeObserver, EdgeOptions, EdgeSpendSource, EgressGate, EgressUsageSnapshot, MissingOutputLimit, RoleOutputLimits, TransportRequest } from '../src/index.ts';
-import { budget, CODER, REVIEWER, fakeTransport, githubBinding, GITHUB_TOKEN, host, microUsd, MODEL, MODEL_KEY, NO_USAGE, parameters, rule, secrets, serialise } from './support.ts';
+import { budget, CODER, REVIEWER, fakeTransport, githubBinding, GITHUB_TOKEN, host, microUsd, MODEL, MODEL_KEY, NO_USAGE, noMint, parameters, rule, secrets, serialise } from './support.ts';
 import type { Reply } from './support.ts';
 
 const TOKEN = 'edge-token-0123456789-abcdefghijklmnop';
@@ -26,8 +26,8 @@ function vendorParameters(spend = 1_000_000): ReturnType<typeof parameters> {
     rules: [rule('anthropic', 'api.anthropic.com', ['POST'], '/v1/messages'), rule('openai', 'api.openai.com', ['POST'], '/v1/responses')],
     bindings: [
       githubBinding,
-      { secret: MODEL, hosts: [host('api.anthropic.com')], attach: { kind: 'Header', header: 'x-api-key', prefix: '' }, roles: [CODER] },
-      { secret: MODEL, hosts: [host('api.openai.com')], attach: { kind: 'Header', header: 'authorization', prefix: 'Bearer ' }, roles: [CODER] },
+      { secret: MODEL, hosts: [host('api.anthropic.com')], requests: { kind: 'Every' }, attach: { kind: 'Header', header: 'x-api-key', prefix: '' }, roles: [CODER] },
+      { secret: MODEL, hosts: [host('api.openai.com')], requests: { kind: 'Every' }, attach: { kind: 'Header', header: 'authorization', prefix: 'Bearer ' }, roles: [CODER] },
     ],
     budgets: { perSession: budget(1000, 10_000_000, 1_000_000), perRole: [{ role: CODER, budget: budget(1000, 10_000_000, spend) }, { role: REVIEWER, budget: budget(1000, 10_000_000, spend) }] },
   });
@@ -58,7 +58,7 @@ async function edge(
   options: { readonly spend?: number; readonly gate?: EgressGate; readonly initial?: EgressUsageSnapshot; readonly outputLimits?: RoleOutputLimits } = {},
 ): Promise<Edge> {
   const fake = fakeTransport(respond);
-  const proxy = createEgressProxy({ parameters: vendorParameters(options.spend), secrets, transport: fake.transport, initialUsage: options.initial ?? NO_USAGE });
+  const proxy = createEgressProxy({ parameters: vendorParameters(options.spend), secrets, transport: fake.transport, mint: noMint, initialUsage: options.initial ?? NO_USAGE });
   const entries: Edge['entries'] = [];
   const ledger: EdgeLedger = {
     call: (call, model, bound, limit) => {
@@ -248,7 +248,7 @@ test('29.4, E5: a call that holds another secret in its body is refused by the p
   assert.match(said, /github-token/);
   assert.equal(e.sent.length, 0);
 
-  const strict = createEgressProxy({ parameters: { ...vendorParameters(), rules: [rule('anthropic', 'api.anthropic.com', ['POST'], '/v1/messages', ['reviewer'])] }, secrets, transport: fakeTransport(() => ({ status: 200 })).transport, initialUsage: NO_USAGE });
+  const strict = createEgressProxy({ parameters: { ...vendorParameters(), rules: [rule('anthropic', 'api.anthropic.com', ['POST'], '/v1/messages', ['reviewer'])] }, secrets, transport: fakeTransport(() => ({ status: 200 })).transport, mint: noMint, initialUsage: NO_USAGE });
   const ruled = await edgeHandler({ ...(await baseOptions()), proxy: strict });
   const refused = await ruled(call('/anthropic/v1/messages', { model: 'claude-test', max_tokens: 10 }));
   assert.equal(refused.status, 403);
@@ -258,7 +258,7 @@ test('29.4, E5: a call that holds another secret in its body is refused by the p
 async function baseOptions(): Promise<EdgeOptions> {
   const ids = ['edge-x-1', 'edge-x-2'];
   return {
-    proxy: createEgressProxy({ parameters: vendorParameters(), secrets, transport: fakeTransport(() => ({ status: 200 })).transport, initialUsage: NO_USAGE }),
+    proxy: createEgressProxy({ parameters: vendorParameters(), secrets, transport: fakeTransport(() => ({ status: 200 })).transport, mint: noMint, initialUsage: NO_USAGE }),
     role: CODER,
     outputLimits: REFUSE_BOTH,
     gate: async () => ({ kind: 'Passed', after: async () => undefined }),

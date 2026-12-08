@@ -3,7 +3,7 @@
 
 import { ActorId, CallId, Count, EffectId, EventSeq, HostName, LayerId, MicroUsd, Millis, RoleName, SecretId, ToolName, ToolSource, WorkspacePath, octetPayload, utf8Decode, utf8Encode } from '@fwa/core';
 import type { AgentParameters, EgressParameters, EgressRecord, EntryInfo, ExecRequest, HttpsUrl, Option, Result } from '@fwa/core';
-import { createEgressProxy, fetchTransport, parseHttpsUrl } from '@fwa/egress';
+import { createCredentialMint, createEgressProxy, fetchTransport, parseHttpsUrl } from '@fwa/egress';
 import type { EgressProxy, EgressUsageSnapshot } from '@fwa/egress';
 import type { McpServerConfig } from '@fwa/runtime';
 import type { ProcessResult, Workspace } from '@fwa/ports';
@@ -32,7 +32,8 @@ const WIDE = { requests: count(1000), bytes: count(10_000_000), spend: must(Micr
 export function egressParameters(overrides: Partial<EgressParameters> = {}): EgressParameters {
   return {
     rules: [{ id: 'tracker', roles: [LEAD, CODER], host: must(HostName.parse('mcp.example.com')), methods: ['POST'], path: { kind: 'Prefix', prefix: '/mcp' } }],
-    bindings: [{ secret: TRACKER, hosts: [must(HostName.parse('mcp.example.com'))], attach: { kind: 'Header', header: 'Authorization', prefix: 'Bearer ' }, roles: [LEAD, CODER] }],
+    bindings: [{ secret: TRACKER, hosts: [must(HostName.parse('mcp.example.com'))], requests: { kind: 'Every' }, attach: { kind: 'Header', header: 'Authorization', prefix: 'Bearer ' }, roles: [LEAD, CODER] }],
+    credentials: [],
     budgets: {
       perSession: WIDE,
       perRole: [
@@ -53,6 +54,7 @@ export function proxyOver(fetchFn: typeof fetch, parameters: EgressParameters = 
     parameters,
     secrets: { read: (id) => Promise.resolve(id === TRACKER ? { ok: true, value: TRACKER_TOKEN } : { ok: false, error: { kind: 'SecretMissing', id } }) },
     transport: fetchTransport(fetchFn),
+    mint: createCredentialMint({ transport: fetchTransport(fetchFn), now: Date.now }),
     initialUsage: NO_USAGE,
   });
 }
@@ -90,14 +92,17 @@ export interface TestCall {
 }
 
 /** A call's way out for a test whose tool sends nothing. */
-const NO_EGRESS: Pick<EgressProxy, 'request'> = {
+const NO_EGRESS: Pick<EgressProxy, 'request' | 'handOut'> = {
   request: () => {
     throw new Error('this test reaches the network through the egress proxy it was given');
+  },
+  handOut: () => {
+    throw new Error('this test hands out no token');
   },
 };
 
 /** The context of one tool call whose requests go through `egress`, as a session's do. */
-export function callThrough(roleName: RoleName, effect: string, parameters: AgentParameters, egress: Pick<EgressProxy, 'request'>): TestCall {
+export function callThrough(roleName: RoleName, effect: string, parameters: AgentParameters, egress: Pick<EgressProxy, 'request' | 'handOut'>): TestCall {
   const made = callAs(roleName, effect, parameters);
   return { ...made, call: { ...made.call, egress } };
 }
