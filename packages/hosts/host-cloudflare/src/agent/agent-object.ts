@@ -142,7 +142,8 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
     /**
      * The session this object is. It is recorded when the session is first
      * opened, after the event log has made its tables (the log's layout check
-     * counts every table), and an object is that one session for good.
+     * counts every table but the platform's), and an object is that one
+     * session for good.
      */
     private sessionName(asked: string | undefined): string {
       const found = this.sessionRecorded();
@@ -181,7 +182,8 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
       if (!self.ok) throw new Error(`what the build is made of does not parse at ${self.error.path}`);
       const telemetry = observed(consoleTelemetry(console, SIGNALS_KEPT), config.observability, NO_SECRETS_HERE);
       const log = observer(telemetry, 'host', Date.now).with([['fwa.session', name]]);
-      // The event log first: its layout check counts the database's tables, and the project memory adds its own.
+      // The event log first: its layout check counts the database's tables, and the project memory adds its own. The
+      // platform's own tables are not counted: the alarm, set for a socket's deadline before any session, makes one.
       const store = sqlStore(objectStoreConnection(this.ctx.storage), `the agent object of ${name}`);
       this.recordSessionName(name);
       const facts = projectMemoryStore(this.ctx.storage);
