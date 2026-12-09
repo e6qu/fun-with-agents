@@ -385,6 +385,12 @@ test('32.3: a message from a delegated agent\'s chat reaches it while it runs, S
     await page.click(agentRow('main.1'));
     await page.locator('#chat-heading', { hasText: /^main\.1$/ }).waitFor({ timeout: WAIT_MS });
     await sent('Also write more.txt.');
+    // A template is a command for main: typed here, it is refused and kept, and nothing is sent.
+    await page.fill('#input', '/fix child.txt');
+    await page.keyboard.press('Enter');
+    await page.locator('#attach-problem', { hasText: 'Commands go to main only' }).waitFor({ timeout: WAIT_MS });
+    assert.equal(await page.inputValue('#input'), '/fix child.txt');
+    await page.fill('#input', '');
     held.steps[0]?.release();
     const next = await held.steps[1]?.reached;
     assert.ok(JSON.stringify(next?.items).includes('Also write more.txt.'), 'the message is in the child\'s next request');
@@ -426,6 +432,52 @@ test('32.3: a message from a delegated agent\'s chat reaches it while it runs, S
     await page.close();
   } finally {
     held.steps.forEach((step) => step.release());
+    await browser.close();
+    await served.close();
+  }
+});
+
+test('30.2, 21.4: a template typed in the composer sends what it expands to, an unknown one is refused with the list and kept to correct, and a `//` line is sent with one `/` removed', async () => {
+  const scripted = scriptedProvider('anthropic', [
+    // The template is written in the session: templates are read from main's current layer.
+    reply(call('w1', 'write_file', { path: 'fix.md', content: ['---', 'description: Fix a failing test.', 'argument-hint: <test> [why]', '---', 'Make $1 pass. The reason it fails: $2.', ''].join('\n') })),
+    reply(say('Written.')),
+    reply(say('Fixed.')),
+    reply(say('Read.')),
+  ]);
+  const served = await serve('web-templates', scripted.provider, undefined, exampleConfig({ ...DEFAULT_EXAMPLE, promptTemplates: { kind: 'Directory', path: '/workspace' } }));
+  const browser = await engine.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const problems: string[] = [];
+    page.on('pageerror', (error) => problems.push(`page error: ${error.message}`));
+    await page.goto(`${served.base}/#token=${TOKEN}`);
+    await page.waitForSelector('#app:not([hidden])', { timeout: WAIT_MS });
+    const type = async (text: string): Promise<void> => {
+      await page.fill('#input', text);
+      await page.keyboard.press('Enter');
+    };
+    await type('Write the template.');
+    await page.locator('#items .msg-agent', { hasText: 'Written.' }).waitFor({ timeout: WAIT_MS });
+    await settled(served.opened, 120_000);
+
+    await type('/deploy now');
+    await page.locator('#status-text', { hasText: 'Not sent: there is no command /deploy. The commands, from /workspace:' }).waitFor({ timeout: WAIT_MS });
+    assert.match((await page.textContent('#status-text')) ?? '', /\/fix <test> \[why\] {2}Fix a failing test\./);
+    assert.equal(await page.inputValue('#input'), '/deploy now', 'the line is kept to correct');
+    assert.equal(scripted.requests.length, 2, 'nothing refused was sent');
+
+    await type('/fix a.test.ts "the clock is mocked"');
+    await page.locator('#items .msg-user', { hasText: 'Make a.test.ts pass. The reason it fails: the clock is mocked.' }).waitFor({ timeout: WAIT_MS });
+    await page.locator('#items .msg-agent', { hasText: 'Fixed.' }).waitFor({ timeout: WAIT_MS });
+    await settled(served.opened, 120_000);
+    await type('//etc/hosts is read-only');
+    await page.locator('#items .msg-agent', { hasText: 'Read.' }).waitFor({ timeout: WAIT_MS });
+    const users = scripted.requests.map((request) => request.items.flatMap((item) => (item.kind === 'User' ? [item.text] : [])).at(-1));
+    assert.deepEqual(users.slice(2), ['Make a.test.ts pass. The reason it fails: the clock is mocked.', '/etc/hosts is read-only']);
+    assert.deepEqual(problems, []);
+    await page.close();
+  } finally {
     await browser.close();
     await served.close();
   }

@@ -768,8 +768,7 @@ Decided where the owner did not answer; each is easy to change.
   with `OtherUser` or a live provider; `evaluate.yml` live; an evaluation at the configured run
   count.
 - **The command line**: a second Ctrl-C while a turn stops; Ctrl-C read by readline at a terminal;
-  steering by a person (tested through `script`); typing a template command at the `chat` prompt or
-  in the web composer.
+  steering and templates typed by a person (both tested through `script`).
 - **The interfaces of 29.5**: no real pi or ACP client (Zed or another); memory of many ACP
   sessions or long `rpc` sessions.
 - **`mcp serve` and `egress serve`**: a real vendor behind `egress serve`; Claude Code's

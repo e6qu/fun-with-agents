@@ -9,7 +9,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -286,4 +286,29 @@ test('9.2, 30.6, F2: at a terminal, a line typed while a turn runs steers it, an
   const steered = log.findIndex((event) => event.kind === 'user_message' && event.text === 'Also this.');
   const queued = log.findIndex((event) => event.kind === 'user_message' && event.text === 'Then this.');
   assert.ok(steered < (stops[0] ?? -1) && (stops[0] ?? -1) < queued, log.map((event) => event.kind).join(', '));
+});
+
+test('30.2: at a terminal, a template typed at the `chat` prompt sends what it expands to, an unknown one is refused with the list, and a `//` line is sent with one `/` removed', async (t) => {
+  const directory = tempDirectory('cli-template');
+  const project = join(directory, 'project');
+  mkdirSync(join(project, 'prompts'), { recursive: true });
+  writeFileSync(join(project, 'prompts/fix.md'), ['---', 'description: Fix a failing test.', 'argument-hint: <test> [why]', '---', 'Make $1 pass. The reason it fails: $2.', ''].join('\n'));
+  const session = join(directory, 'session');
+  const script: FakeModel = { kind: 'script', directory, replies: [{ text: 'Fixed.' }, { text: 'Read.' }] };
+  const imported = fwa(script, ['import', project, '--config', CONFIG, '--dir', session]);
+  assert.equal(imported.status, 0, imported.stderr);
+  const terminal = atTerminal(t, script, ['chat', '--config', CONFIG, '--dir', session]);
+  await terminal.until('> ');
+  terminal.type('/deploy now\r');
+  await terminal.until('! there is no command /deploy. The commands, from /workspace/prompts:');
+  await terminal.until('/fix <test> [why]  Fix a failing test.');
+  terminal.type('/fix a.test.ts "the clock is mocked"\r');
+  await terminal.until(ASKED);
+  await terminal.until('# turn: ');
+  terminal.type('//etc/hosts is read-only\r');
+  await terminal.until(ASKED, 2);
+  await terminal.until('# turn: ', 2);
+  terminal.type('\u0004');
+  assert.equal(await terminal.ended, 0, terminal.output());
+  assert.deepEqual(said(events(session)), ['Make a.test.ts pass. The reason it fails: the clock is mocked.', '/etc/hosts is read-only']);
 });

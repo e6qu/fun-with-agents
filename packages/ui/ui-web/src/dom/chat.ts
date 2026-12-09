@@ -575,10 +575,16 @@ export class Chat {
       this.attachSays('Images go to main only');
       return;
     }
+    // A template expands to a message for main (30.2): there is no command for another agent.
+    if (!toMain && line.kind === 'Command') {
+      this.attachSays('Commands go to main only');
+      return;
+    }
     this.sending = true;
     this.renderControls();
     try {
-      if (!toMain) await this.context.api.sendTo(conversation, text, this.priority);
+      // A `//` line is text with one `/` removed, to any agent.
+      if (!toMain) await this.context.api.sendTo(conversation, line.kind === 'Text' ? line.text : text, this.priority);
       else if (line.kind === 'Command') await this.context.api.command(text, this.priority);
       else await this.context.api.send(line.text, this.attached.map((entry) => entry.image.bytes), this.priority);
       this.input.value = '';
