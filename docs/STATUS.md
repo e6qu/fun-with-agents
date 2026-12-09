@@ -785,8 +785,8 @@ Decided where the owner did not answer; each is easy to change.
   `display_title`, the artifact host, the thirty-minute `runListedWithinMs` are guesses); `Local`
   with `OtherUser` or a live provider; `evaluate.yml` live; an evaluation at the configured run
   count.
-- **The command line**: Ctrl-C read by readline at a terminal;
-  steering and templates typed by a person (both tested through `script`).
+- **The command line**: Ctrl-C, steering and templates typed by a person: all three are tested at a
+  pseudo-terminal (`script`), where readline reads Ctrl-C as a key, not on a person's terminal.
 - **The interfaces of 29.5**: no real pi or ACP client (Zed or another); memory of many ACP
   sessions or long `rpc` sessions.
 - **`mcp serve` and `egress serve`**: a real vendor behind `egress serve`; Claude Code's
