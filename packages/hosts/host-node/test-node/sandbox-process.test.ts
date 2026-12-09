@@ -16,7 +16,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { parseJson } from '@fwa/codec';
 import { realmMessage, realmRequest } from '@fwa/ports';
 import type { RealmRequestBody } from '@fwa/ports';
-import { none } from '@fwa/core';
+import { none, SecretId } from '@fwa/core';
 import { nodeHost } from '../src/index.ts';
 import { TEST_OBSERVABILITY } from '../src/testing/testing.ts';
 import { REALM_LINE, SANDBOX_LINE, SANDBOX_PROTOCOL, fromSandbox, makeSandbox, sandboxPaths, sandboxStatus, startSandbox, toSandbox } from '../src/sandbox/sandbox.ts';
@@ -178,6 +178,51 @@ test('28 and 28.7: two connections of one session that join while the realm star
       const admitted = joinedOrRefused(a) === 'Joined' ? a : b;
       const notice = await until('the join notice', 10_000, () => admitted.frames().find((frame) => frame.kind === 'Notice'));
       assert.ok(notice.kind === 'Notice' && notice.text.includes('This session works in sandbox "twice"'), JSON.stringify(notice));
+    } finally {
+      for (const client of clients) client.socket.destroy();
+      child.kill('SIGKILL');
+    }
+  });
+});
+
+test('28, E4.2: a token handed out to one session\'s agents is passed to every other session in the sandbox, now and when it joins later, and outlives the process until it expires', async () => {
+  await withSandbox('tokens', IDLE_STOP_MS, async (_root, sandbox) => {
+    let child = await startSandbox(nodeHost(), sandbox, 'Attached');
+    const clients: RawClient[] = [];
+    const parsed = SecretId.parse('github-app');
+    if (!parsed.ok) throw new Error('not a secret id');
+    const credential = parsed.value;
+    const live = { credential, value: 'ghs_live_abcdefghijklmnopqrstuvwxyz', expiresAt: Date.now() + 3_600_000, seal: 'c2VhbA==' };
+    const expired = { credential, value: 'ghs_expired_abcdefghijklmnopqrstuvwxyz', expiresAt: Date.now() - 1, seal: 'c2VhbA==' };
+    const handedOut = (client: RawClient): readonly string[] => client.frames().flatMap((frame) => (frame.kind === 'HandedOut' ? frame.tokens.map((token) => token.value) : []));
+    try {
+      const paths = sandboxPaths(sandbox.sandboxes, sandbox.name);
+      const one = await RawClient.open(paths.socket);
+      const two = await RawClient.open(paths.socket);
+      clients.push(one, two);
+      one.join('one');
+      two.join('two');
+      await until('both to join', 30_000, () => (joinedOrRefused(one) !== undefined && joinedOrRefused(two) !== undefined ? true : undefined));
+      one.frame({ kind: 'HandedOut', tokens: [live, expired] });
+      assert.deepEqual(await until('the other session to be told', 10_000, () => (handedOut(two).length > 0 ? handedOut(two) : undefined)), [live.value], 'the live one, to the other session');
+      // Told again, as at each join, it is passed on no more.
+      one.frame({ kind: 'HandedOut', tokens: [live] });
+      const later = await RawClient.open(paths.socket);
+      clients.push(later);
+      later.join('later');
+      assert.deepEqual(await until('a session that joins later to be told', 30_000, () => (handedOut(later).length > 0 ? handedOut(later) : undefined)), [live.value]);
+      assert.deepEqual(handedOut(two), [live.value], 'passed on once');
+      assert.deepEqual(handedOut(one), [], 'not sent back to the session it came from');
+
+      // A new process for the sandbox still has it, from its records.
+      for (const client of clients.splice(0)) client.socket.destroy();
+      child.kill('SIGKILL');
+      await until('the process to end', 10_000, () => (child.exitCode !== null || child.signalCode !== null ? true : undefined));
+      child = await startSandbox(nodeHost(), sandbox, 'Attached');
+      const again = await RawClient.open(paths.socket);
+      clients.push(again);
+      again.join('again');
+      assert.deepEqual(await until('a session after the restart to be told', 30_000, () => (handedOut(again).length > 0 ? handedOut(again) : undefined)), [live.value]);
     } finally {
       for (const client of clients) client.socket.destroy();
       child.kill('SIGKILL');

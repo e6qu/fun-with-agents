@@ -17,6 +17,7 @@ import type { EgressDisposition, EgressParameters, EgressRecord, EgressRequest, 
 import { addUsage, compileSecretPatterns, matchRule, recordHop, usageOfRecord, ZERO_USAGE } from '../pure/index.ts';
 import { egressOver } from '../proxy/proxy.ts';
 import type { EgressBodyEvent, EgressProxy, EgressStream, EgressUsageSnapshot, HandOutOutcome, OpenEgress } from '../proxy/proxy.ts';
+import type { HandedOutToken } from '../proxy/mint.ts';
 import { RELAY_PATH, RELAY_PROTOCOL_VERSION, relayCall, relayFrame } from './relay-protocol.ts';
 import type { RelayAsk, RelayFrame } from './relay-protocol.ts';
 
@@ -36,6 +37,14 @@ export interface RelayClientOptions {
   readonly parameters: EgressParameters;
   /** The counters to continue from: zero for a new session, the logged totals after a recovery. */
   readonly initialUsage: EgressUsageSnapshot;
+  /**
+   * The tokens handed out to the session's agents, as its log records them.
+   * Each call carries those that have not expired, with those handed out
+   * since, so that a relay started again looks for them (E4.2).
+   */
+  readonly handedOut: readonly HandedOutToken[];
+  /** The clock tokens are timed by, in milliseconds since the epoch. */
+  readonly now: () => number;
   /**
    * The W3C `traceparent` of the span a request is made in, if it is in one:
    * sent with the call, so the relay's signals join the agent's trace (OB2).
@@ -97,6 +106,19 @@ export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
     perRole.set(role, addUsage(perRole.get(role) ?? ZERO_USAGE, delta));
   };
   const usage = (): EgressUsageSnapshot => ({ session, perRole: [...perRole].map(([role, used]) => ({ role, usage: used })) });
+  /** The tokens handed out that each call carries. The relay checks their seals: nothing here is trusted by it. */
+  let handedOut: readonly HandedOutToken[] = [];
+  const remember = (tokens: readonly HandedOutToken[]): void => {
+    const now = options.now();
+    handedOut = [...handedOut, ...tokens.filter((token) => !handedOut.some((held) => held.value === token.value))].filter((token) => token.expiresAt > now);
+  };
+  remember(options.handedOut);
+
+  const live = (): readonly HandedOutToken[] => {
+    const now = options.now();
+    handedOut = handedOut.filter((token) => token.expiresAt > now);
+    return handedOut;
+  };
 
   /** Makes one call; a relay that could not be reached or refused the call is the error. */
   const call = async (ask: RelayAsk, traceparent: Option<string>, signal: AbortSignal): Promise<{ readonly ok: true; readonly body: ReadableStream<Uint8Array> } | { readonly ok: false; readonly detail: string }> => {
@@ -105,7 +127,7 @@ export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
       response = await options.fetch(endpoint, {
         method: 'POST',
         headers: { authorization: `Bearer ${options.token()}`, 'content-type': 'application/json', ...traceHeader(traceparent) },
-        body: relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: usage(), ask }),
+        body: relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: usage(), handedOut: live(), ask }),
         signal,
         // The relay is another origin; nothing of this origin's is sent to it but the token above.
         credentials: 'omit',
@@ -261,7 +283,8 @@ export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
           break;
         case 'Token':
           await frames.cancel();
-          return { kind: 'HandedOut', token: frame.token, expiresAt: frame.expiresAt, records };
+          remember([{ credential: asked.credential, value: frame.token, expiresAt: frame.expiresAt, seal: frame.seal }]);
+          return { kind: 'HandedOut', token: frame.token, expiresAt: frame.expiresAt, seal: frame.seal, records };
         case 'Withheld':
           await frames.cancel();
           return withheld(frame.detail);
@@ -282,6 +305,7 @@ export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
     request,
     fetchFor,
     handOut,
+    remember,
     usage,
     recordSpend: (role, amount) => {
       charge(role, { requests: 0, bytes: 0, spend: amount });

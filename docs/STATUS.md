@@ -177,11 +177,9 @@ review](SECURITY-REVIEW.md), have regression tests. Open:
   ticket (an HMAC of its name keyed with the client token, 21.4); no client in the repository makes
   one yet.
 - Security findings still open: H1's remainder (accepted under D15), L2, the rest of W4 (a Local
-  candidate under `SameUser` can read the session's secrets), W7, W10 and the rest of E4.2 (a relay,
-  or another session in the same named sandbox, does not know the tokens an earlier process handed
-  out). The fifth pass (2026-12-08) covered the reports a halted workflow sends (K6, K7) and the
-  demo's sessions in one document (32.6); what it did not try is listed in [its
-  section](SECURITY-REVIEW.md#not-tried-3).
+  candidate under `SameUser` can read the session's secrets), W7 and W10. The fifth pass
+  (2026-12-08) covered the reports a halted workflow sends (K6, K7) and the demo's sessions in one
+  document (32.6); what it did not try is listed in [its section](SECURITY-REVIEW.md#not-tried-3).
 
 ## Assumptions (design section 15)
 

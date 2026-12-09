@@ -27,13 +27,18 @@
 //
 // A call carries no rule, binding, budget or secret: those are the relay's own
 // configuration. It carries what the session has used so far, which only the
-// agent's event log knows (E9). The relay keeps nothing between calls but the
-// tokens it has minted (24.3), which it renews as it needs to.
+// agent's event log knows (E9), and the tokens handed out to the session's
+// agents that have not expired, each with the seal of the proxy that handed it
+// out (E4.2): a relay started since then looks for them once their seals hold,
+// and the seal keeps the agent from naming other text as one. The relay keeps
+// nothing between calls but the tokens its mint holds (24.3), which it renews
+// as it needs to.
 
 import { bytes, fields, integer, list, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { EgressDenial, EgressRecord, EgressRequest, EgressUsage, HttpHeader } from '@fwa/core';
 import type { EgressUsageSnapshot, HandOutRequest } from '../proxy/proxy.ts';
+import type { HandedOutToken } from '../proxy/mint.ts';
 
 /** What a call asks the relay for. */
 export type RelayAsk =
@@ -47,14 +52,17 @@ export type RelayAsk =
  *   3  a call may carry a `traceparent` header, which the relay allows
  *   4  a call asks for a request or for a token (`HandOut`); records of the
  *      proxy's own requests for tokens (`Exchange`); `Token` and `Withheld`
+ *   5  `Token` carries its seal, and a call the tokens handed out (`handedOut`)
  */
-export const RELAY_PROTOCOL_VERSION = 4;
+export const RELAY_PROTOCOL_VERSION = 5;
 export const RELAY_PATH = '/relay/v1/egress';
 
 export interface RelayCall {
   readonly version: number;
   /** What the session has sent and spent before this request, from its event log. */
   readonly usage: EgressUsageSnapshot;
+  /** The tokens handed out to the session's agents that have not expired, from its event log and its calls since. */
+  readonly handedOut: readonly HandedOutToken[];
   readonly ask: RelayAsk;
 }
 
@@ -67,9 +75,12 @@ export const relayUsage: Codec<EgressUsageSnapshot> = fields<EgressUsageSnapshot
 
 const handOutRequest: Codec<HandOutRequest> = fields<HandOutRequest>({ caller: wire.egressCaller, role: wire.roleName, credential: wire.secretId });
 
+export const handedOutToken: Codec<HandedOutToken> = fields<HandedOutToken>({ credential: wire.secretId, value: string, expiresAt: integer, seal: string });
+
 export const relayCall: Codec<RelayCall> = fields<RelayCall>({
   version: integer,
   usage: relayUsage,
+  handedOut: list(handedOutToken),
   ask: tagged<RelayAsk, 'kind'>('kind', { Egress: { request: wire.egressRequest }, HandOut: { request: handOutRequest } }),
 });
 
@@ -84,8 +95,8 @@ export type RelayFrame =
   | { readonly kind: 'End' }
   | { readonly kind: 'Refused'; readonly denial: EgressDenial }
   | { readonly kind: 'Failed'; readonly detail: string }
-  /** The token asked for; `expiresAt` is when it stops working, in milliseconds since the epoch. */
-  | { readonly kind: 'Token'; readonly token: string; readonly expiresAt: number }
+  /** The token asked for; `expiresAt` is when it stops working, in milliseconds since the epoch; `seal` is the relay's (`seal.ts`). */
+  | { readonly kind: 'Token'; readonly token: string; readonly expiresAt: number; readonly seal: string }
   | { readonly kind: 'Withheld'; readonly detail: string };
 
 export const relayFrame: Codec<RelayFrame> = tagged<RelayFrame, 'kind'>('kind', {
@@ -96,6 +107,6 @@ export const relayFrame: Codec<RelayFrame> = tagged<RelayFrame, 'kind'>('kind', 
   End: {},
   Refused: { denial: wire.egressDenial },
   Failed: { detail: string },
-  Token: { token: string, expiresAt: integer },
+  Token: { token: string, expiresAt: integer, seal: string },
   Withheld: { detail: string },
 });

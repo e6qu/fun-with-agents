@@ -45,7 +45,7 @@ configurations.
 | [D4.4](#d44-mail-from-a-child-reopened-a-completed-root-with-every-per-user-turn-bound-reset-low-fixed) | Mail from a child reopened a completed root with every per-user-turn bound reset | low, fixed |
 | [D4.5](#d45-plan-tasks-and-workflow-nodes-were-not-counted-against-spawnsperagent-low-fixed) | Plan tasks and workflow nodes were not counted against `spawnsPerAgent` | low, fixed |
 | [E4.1](#e41-a-second-credential-minted-from-the-repository-credentials-key-passed-x7-medium-fixed-needs-an-operators-mistake) | A second credential minted from the repository credential's key passed X7 | medium, fixed; needs an operator's mistake |
-| [E4.2](#e42-a-process-started-again-does-not-know-the-tokens-an-earlier-one-handed-out-low-partly-fixed) | A process started again does not know the tokens an earlier one handed out | low, partly fixed |
+| [E4.2](#e42-a-process-started-again-does-not-know-the-tokens-an-earlier-one-handed-out-low-fixed) | A process started again does not know the tokens an earlier one handed out | low, fixed |
 | [E4.3](#e43-a-decision-about-an-agent-holding-a-handed-out-token-was-refused-and-a-gate-passed-low-fixed) | A decision about an agent holding a handed-out token was refused, and a gate passed | low, fixed |
 | [E4.4](#e44-a-401-to-a-fresh-token-minted-a-new-token-for-every-request-low-fixed) | A 401 to a fresh token minted a new token for every request | low, fixed |
 | [H5.1](#h51-a-workflow-halted-by-a-fault-in-its-core-ran-again-after-a-restart-low-fixed) | A workflow halted by a fault in its core ran again after a restart | low, fixed |
@@ -640,7 +640,7 @@ were never compared. The lead could push to any branch of the agent's own reposi
 to every check that a credential is one role's alone (X7, DM3), since either can be given what the
 other has (`core/src/domain/egress.ts` `sameSecretSource`). Test: `self/test/rules.test.ts`.
 
-#### E4.2. A process started again does not know the tokens an earlier one handed out (low, partly fixed)
+#### E4.2. A process started again does not know the tokens an earlier one handed out (low, fixed)
 
 A handed-out token is known to the proxy that minted it, for as long as it runs. A session opened
 again, a relay started again, or another session in the same named sandbox does not look for it or
@@ -656,10 +656,22 @@ to a request (`runtime/src/session/usage.ts` `recordedEgress`, `egress/src/proxy
 token to a host its credential does not cover; it went out before the fix) and
 `egress/test/credentials.test.ts`.
 
-**Open.** A relay (`fwa relay`, the browser's relay, the Cloudflare egress Worker, whose isolate
-can be started again at any time) reads no log, and must not take a list of tokens from the host it
-serves, which could name a stored secret's value as one. Another session in the same named sandbox
-does not know a token the first was handed, which a program of the first can leave in a file.
+**Done, for a relay and for another session in a named sandbox.** A relay (`fwa relay`, the
+browser's relay, the Cloudflare egress Worker, whose isolate can be started again at any time)
+reads no log, and must not take a list of tokens from the host it serves on trust, which could
+name a stored secret's value as one and so let it be carried. Each token is now sealed when it is
+handed out: an HMAC-SHA256 keyed with what its credential is minted from, over the credential, the
+token and its expiry (`egress/src/proxy/seal.ts`). The answer to `credential_token` and the log
+carry the seal; the session sends its live tokens with every relay call (relay protocol 5); a named
+sandbox passes each to its other sessions and keeps it in `sandbox.sqlite` until it expires
+(sandbox protocol 4). A proxy holds a token only if its seal checks out against a credential it
+has (`egress/src/proxy/proxy.ts` `remember`). Tests: `egress/test/credentials.test.ts` (a forged
+seal, one made with another key, one moved to another token or expiry are refused, and a stored
+secret's value is still refused; a relay started again redacts a token handed out through the one
+before), `host-node/test-node/sandbox-process.test.ts` and `evals/test-node/handed-out-sandbox.test.ts`
+(a token handed out in one session of a named sandbox is kept from a host by another session; it went out
+before the fix). A token in a log written before seals, or one whose credential is no longer
+configured, is not held: its seal cannot be checked.
 
 #### E4.3. A decision about an agent holding a handed-out token was refused, and a gate passed (low, fixed)
 

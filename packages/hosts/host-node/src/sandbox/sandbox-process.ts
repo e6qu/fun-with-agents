@@ -21,6 +21,7 @@ import type { ExecRequest, FsRequest, LayerId, Option, Signal } from '@fwa/core'
 import { parseJson } from '@fwa/codec';
 import { realmMessage, realmRequest } from '@fwa/ports';
 import type { RealmMessageBody, RealmRequestBody, Telemetry } from '@fwa/ports';
+import type { HandedOutToken } from '@fwa/egress';
 import { correlation, discardTelemetry } from '@fwa/runtime';
 import type { OpenSpan } from '@fwa/runtime';
 import { buildVersion, openProcessSignals, sampleMemoryEvery } from '../observability/process-signals.ts';
@@ -542,6 +543,18 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
     send(connection, { kind: 'Joined', sandbox: records.id, name: records.name, member: member.id, tree: tree(), database: realm.database });
     if (fresh) records.addNotice(member.id, joinedNotice(records.name, records.members().filter((other) => other.id !== member.id)));
     for (const notice of records.pending(member.id)) send(connection, { kind: 'Notice', seq: notice.seq, text: notice.text });
+    // The tokens other sessions' agents were handed, which a program of theirs may have left in the tree (E4.2).
+    const tokens = records.handedOut(Date.now());
+    if (tokens.length > 0) send(connection, { kind: 'HandedOut', tokens });
+  };
+
+  /** Tokens a session's agents were handed: kept until they expire, and passed to every other session joined now. */
+  const passOn = (from: Member, tokens: readonly HandedOutToken[]): void => {
+    const added = records.addHandedOut(tokens, Date.now());
+    if (added.length === 0) return;
+    for (const connection of joined()) {
+      if (connection.member.kind === 'Some' && connection.member.value.id !== from.id) send(connection, { kind: 'HandedOut', tokens: added });
+    }
   };
 
   const onConnection = (socket: Socket): void => {
@@ -581,6 +594,9 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
             return;
           case 'KillRealm':
             if (member.kind === 'Some') killRealm(`${member.value.id} asked, a program of its having passed its time limit`);
+            return;
+          case 'HandedOut':
+            if (member.kind === 'Some') passOn(member.value, value.tokens);
             return;
           case 'Status':
             send(connection, { kind: 'Status', status: status() });

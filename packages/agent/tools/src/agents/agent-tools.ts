@@ -129,25 +129,33 @@ interface CredentialTokenInput {
 /** The tool that hands out a minted credential's token (24.3). */
 export const CREDENTIAL_TOKEN_TOOL = toolName('credential_token');
 
-/** What `credential_token` answers with, as JSON: the agent reads it, and a session opened again reads it from the log (E4.2). */
+/**
+ * What `credential_token` answers with, as JSON: the agent reads it, and a
+ * session opened again reads it from the log (E4.2). The seal is the proxy's,
+ * for a proxy that did not hand the token out, or no longer remembers doing
+ * so, to check before it looks for the token as one of its own.
+ */
 interface HandedOutAnswer {
   readonly credential: SecretId;
   readonly token: string;
   /** ISO 8601. */
   readonly expiresAt: string;
+  readonly seal: string;
 }
 
-const handedOutAnswer = fields<HandedOutAnswer>({ credential: wire.secretId, token: string, expiresAt: string });
+const handedOutAnswer = fields<HandedOutAnswer>({ credential: wire.secretId, token: string, expiresAt: string, seal: string });
 
 /**
  * The token a `credential_token` call's output hands out, or `undefined` for
- * an output that is not one (a log written by a build whose answer differs).
+ * an output that is not one: a log written by a build whose answer differs,
+ * such as one from before answers carried a seal, whose token no proxy can
+ * check and so holds.
  */
 export function handedOutOf(output: string): HandedOutToken | undefined {
   const parsed = parseJson(handedOutAnswer, output);
   if (!parsed.ok) return undefined;
   const expiresAt = Date.parse(parsed.value.expiresAt);
-  return Number.isNaN(expiresAt) ? undefined : { credential: parsed.value.credential, value: parsed.value.token, expiresAt };
+  return Number.isNaN(expiresAt) ? undefined : { credential: parsed.value.credential, value: parsed.value.token, expiresAt, seal: parsed.value.seal };
 }
 
 /**
@@ -168,7 +176,7 @@ const credentialToken = agentTool<CredentialTokenInput, ToolHost>(
     const outcome = await call.egress.handOut({ caller: { kind: 'Tool', effect: call.effect }, role: call.role, credential: input.credential }, call.signal);
     for (const record of outcome.records) call.recordEgress(record);
     if (outcome.kind === 'Withheld') return { kind: 'Failed', message: outcome.detail };
-    const answer: HandedOutAnswer = { credential: input.credential, token: outcome.token, expiresAt: new Date(outcome.expiresAt).toISOString() };
+    const answer: HandedOutAnswer = { credential: input.credential, token: outcome.token, expiresAt: new Date(outcome.expiresAt).toISOString(), seal: outcome.seal };
     return succeeded(JSON.stringify(answer));
   },
 );

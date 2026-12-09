@@ -2841,14 +2841,26 @@ clock here that is behind the issuer's); a stored secret never is.
   that a credential is one role's alone (X7, DM3), since either can be given what the
   other has.
 - The egress hooks are not asked: the hand-out sends nothing of the agent's.
+- Every process that serves the session looks for a token handed out and redacts it
+  until it expires, not only the one that minted it. Each token is sealed: an
+  HMAC-SHA256 keyed with what its credential is minted from (the App's private key, the
+  client secret), over the credential, the token and when it expires. The answer to
+  `credential_token` carries the seal, and so does the log. A session opened again
+  reads the tokens from its agents' logs; a relay is sent the session's live tokens
+  with every call (relay protocol 5), since it reads no log and may have been started
+  again; a named sandbox passes each token to the sandbox's other sessions and keeps it
+  in `sandbox.sqlite` until it expires (sandbox protocol 4). A proxy holds a token only
+  if its seal checks out against a credential it has: a list of tokens from elsewhere
+  could otherwise name a stored secret's value as one, and the proxy would let that
+  value be carried. A token is never attached to a request by a proxy that did not mint
+  it.
 
 **What remains.** These are what the design does not prevent, and the reasons.
 
-- The tokens minted are known to the proxy that minted them, for as long as it runs. A
-  session opened again learns those handed out to its agents from their logs, and its
-  proxy looks for each until it expires. A relay started again, which reads no log, and
-  another session in the same named sandbox do not look for a token handed out before,
-  and do not redact it, for the rest of its hour.
+- A token handed out is looked for only by a proxy that has its credential's secret:
+  one whose seal cannot be checked (the credential is gone from the configuration, or
+  minted from another secret now) is not held. Nor is one in a log written before
+  tokens were sealed.
 - A token the upstream refuses with 401 is not used again once it has been held a
   minute: one refused as soon as it was minted is refused for a reason a new one
   would share, and minting one for every request would leave each live for its hour.
@@ -3695,7 +3707,9 @@ setting (section 12), so no configuration gains a key. A sandbox
 the directory `<sandboxes>/<name>`, mode 0700, with:
 
 - `sandbox.sqlite`: the process's own records: the sandbox's id, name and settings, the
-  layer of its working tree, its members, and the notices each member has yet to take.
+  layer of its working tree, its members, the notices each member has yet to take, and
+  the sealed tokens handed out in any of its sessions that have not expired (24.3; at
+  most 1,000, those that expire first dropped first).
 - `workspace/workspace.sqlite`: the realm's database. `workspace/` is the only
   directory the realm may write, and the only one of the sandbox's it may read: the
   records and the socket are out of its reach.
@@ -4571,9 +4585,9 @@ bound secret never appears in a signal.
   - A realm request may carry the traceparent of the span it is made in; the realm
     writes no signals and passes it on, and a named sandbox's process writes its run
     as a `Server` span in that trace (since sandbox protocol 2; the process refuses
-    any version but its own, now 3).
+    any version but its own, now 4).
   - A relay call may carry a `traceparent` header, which the relay allows across
-    origins (since relay protocol 3; now 4), and the relay's own spans continue it.
+    origins (since relay protocol 3; now 5), and the relay's own spans continue it.
 - **The entry points of section 29** (for `fwa rpc`, its pi dialect and `fwa acp`, see
   29.5).
   - `fwa mcp serve` writes each MCP request as a `Server` span of the `server`

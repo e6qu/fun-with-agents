@@ -13,7 +13,7 @@ import process from 'node:process';
 import { test } from 'node:test';
 import { nodeHost } from '../src/index.ts';
 import { TEST_OBSERVABILITY } from '../src/testing/testing.ts';
-import { SandboxNotices, makeSandbox, sandboxPaths, sandboxRealmStarter, sandboxStatus, startSandbox } from '../src/sandbox/sandbox.ts';
+import { SandboxNotices, SandboxTokens, makeSandbox, sandboxPaths, sandboxRealmStarter, sandboxStatus, startSandbox } from '../src/sandbox/sandbox.ts';
 import { none } from '@fwa/core';
 
 const CLI = join(import.meta.dirname, '../src/cli/cli.ts');
@@ -72,7 +72,7 @@ test('only the user who made a sandbox can connect to it: its directories are 07
 
 /** How a session's link to the sandbox ends when it is started: the detail it gives, and whether it had connected. */
 function joinAttempt(sandboxes: string, name: string): Promise<string> {
-  const start = sandboxRealmStarter({ sandbox: { sandboxes, name }, directory: '/nowhere', session: 'main', settings: SETTINGS, bind: () => none, notices: new SandboxNotices() });
+  const start = sandboxRealmStarter({ sandbox: { sandboxes, name }, directory: '/nowhere', session: 'main', settings: SETTINGS, bind: () => none, notices: new SandboxNotices(), tokens: new SandboxTokens(Date.now) });
   return new Promise((resolve) => {
     start({ line: () => undefined, ended: resolve });
   });

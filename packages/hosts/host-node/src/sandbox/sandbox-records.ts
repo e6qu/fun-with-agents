@@ -1,16 +1,18 @@
 // A named sandbox's own records (section 28), in a SQLite file of its own
 // beside the realm's database and outside the one directory the realm may
 // write: the sandbox's id, name and settings, the layer of the working tree its
-// sessions share, its members, and the notices each member has still to take.
+// sessions share, its members, the notices each member has still to take, and
+// the tokens handed out to their agents that have not expired (E4.2).
 // The command line writes the first three when it makes the sandbox; the
 // sandbox process keeps the rest.
 
 import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { LayerId, none, some } from '@fwa/core';
+import { LayerId, none, SecretId, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { observabilityConfig } from '@fwa/runtime';
+import type { HandedOutToken } from '@fwa/egress';
 import type { ObservabilityConfig } from '@fwa/runtime';
 import type { SandboxSettings } from './pure/sandbox-rules.ts';
 import { sandboxSettings } from './sandbox-protocol.ts';
@@ -19,7 +21,11 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID',
   'CREATE TABLE IF NOT EXISTS members (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, directory TEXT NOT NULL, session TEXT NOT NULL, UNIQUE (directory, session))',
   'CREATE TABLE IF NOT EXISTS notices (seq INTEGER PRIMARY KEY AUTOINCREMENT, member TEXT NOT NULL, text TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS handed_out (value TEXT PRIMARY KEY, credential TEXT NOT NULL, expires_at INTEGER NOT NULL, seal TEXT NOT NULL) WITHOUT ROWID',
 ];
+
+/** How many tokens are kept that have not expired; those that expire first go first. */
+const KEPT_TOKENS = 1_000;
 
 /** How many notices are kept for a member that has not taken them; the oldest go first. */
 const KEPT_NOTICES = 100;
@@ -53,6 +59,10 @@ export interface SandboxRecords {
   readonly addNotice: (member: string, text: string) => number;
   readonly pending: (member: string) => readonly PendingNotice[];
   readonly ack: (member: string, seq: number) => void;
+  /** Keeps tokens handed out until they expire, by the clock of `now`; returns those not kept already. */
+  readonly addHandedOut: (tokens: readonly HandedOutToken[], now: number) => readonly HandedOutToken[];
+  /** The tokens handed out that have not expired by `now`. */
+  readonly handedOut: (now: number) => readonly HandedOutToken[];
   readonly close: () => void;
 }
 
@@ -179,6 +189,32 @@ export function openSandboxRecords(file: string): SandboxRecords {
     ack: (member, seq) => {
       db.prepare('DELETE FROM notices WHERE member = ? AND seq = ?').run(member, seq);
     },
+    addHandedOut: (tokens, now) => {
+      const added: HandedOutToken[] = [];
+      db.exec('BEGIN');
+      try {
+        const insert = db.prepare('INSERT INTO handed_out (value, credential, expires_at, seal) VALUES (?, ?, ?, ?) ON CONFLICT (value) DO NOTHING');
+        for (const token of tokens) {
+          if (token.expiresAt > now && insert.run(token.value, token.credential, token.expiresAt, token.seal).changes > 0) added.push(token);
+        }
+        db.prepare('DELETE FROM handed_out WHERE expires_at <= ?').run(now);
+        db.prepare('DELETE FROM handed_out WHERE value NOT IN (SELECT value FROM handed_out ORDER BY expires_at DESC LIMIT ?)').run(KEPT_TOKENS);
+        db.exec('COMMIT');
+        return added;
+      } catch (cause) {
+        db.exec('ROLLBACK');
+        throw cause;
+      }
+    },
+    handedOut: (now) =>
+      db
+        .prepare('SELECT value, credential, expires_at, seal FROM handed_out WHERE expires_at > ? ORDER BY expires_at')
+        .all(now)
+        .map((row) => {
+          const credential = text(row['credential'], 'a credential');
+          if (!SecretId.is(credential)) throw new Error(`the sandbox's records are corrupt: "${credential}" is not a credential id`);
+          return { credential, value: text(row['value'], 'a token'), expiresAt: whole(row['expires_at'], 'an expiry'), seal: text(row['seal'], 'a seal') };
+        }),
     close: () => db.close(),
   };
 }
