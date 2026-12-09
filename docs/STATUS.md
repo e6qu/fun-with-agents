@@ -23,7 +23,7 @@ there.
 | Extensions (A5, D21): MCP over Streamable HTTP through the proxy, skills, Wasm tool plugins, `tool_search` | A skill or plugin needing more than the loading agent's policy is denied, also when written during the session |
 | Project files (30.2, PJ2): `AGENTS.md`, skills that are only a `SKILL.md`, prompt templates as `/name args` | `evals/test/project.test.ts` |
 | The hooks of 26.4 (D51, D52), matchers, program and command hooks, the hooks file | `evals/test/hook-points.test.ts`, `hook-config.test.ts`, `core/test/hook-points.test.ts`; `examples/config.decisions.json` has one hook of each kind |
-| Decision models (27) and `fwa decisions` | Against a stand-in service behind the real proxy, both `whenUnavailable` settings, DM1, DM3, two services with their own keys: `evals/test/decisions.test.ts`, `core/test/decisions.test.ts` |
+| Decision models (27) and `fwa decisions` | Against a stand-in service behind the real proxy, both `whenUnavailable` settings, DM1, DM3, two services with their own keys, a process killed with a question at the service and after its answer is recorded (27.3): `evals/test/decisions.test.ts`, `core/test/decisions.test.ts` |
 | Decision services of every kind (27.2): System One, OpenAI's Decisions API, a Hugging Face zero-shot classifier, a language model answering in a JSON schema over Messages, Responses or Chat Completions | Each format's request, key, answer, refusal and bad answers through the real proxy: `evals/test/decision-apis.test.ts`. Every kind in `examples/config.decision-models.json` |
 | Decision hooks of several questions, with filters and a budget per user turn (27.4); one request per hook point; the state as named parts; `retry-after`, cache keys, aliases refused (27.2, 27.3) | `evals/test/decision-probes.test.ts`, `decision-asking.test.ts`, `core/test/decisions.test.ts`; `retry-after` in the Decisions conformance cases |
 | A session's decisions changed by the user (27.7): `/decisions` in `chat`, the Decisions view, `/v3/decisions`, the channel | `evals/test/decision-settings.test.ts`, `agents-api.test.ts`, `host-node/test/decisions-command.test.ts`; in Chromium `evals/test-browser/web-client-decisions.test.ts`, axe in `test-a11y/web-client-decisions.test.ts` |
@@ -762,8 +762,7 @@ Decided where the owner did not answer; each is easy to change.
   2026-12-06). Not measured: whether several questions in one request, named-part states or facts
   combined in code answer better or cheaper; how often OpenAI's cache key saves anything; any
   calibration; any saving (published figures are modest: 14% in arXiv 2610.21412). No threshold
-  fitted on real runs. Not tested: a real kill between a decision and its answer (safe by
-  construction, 27.3).
+  fitted on real runs.
 - **Self-improvement and evaluation**: a real repository host (`base_tree`, a repeated reference,
   listing pull requests by head); the protected-path workflow outside a local stand-in; a kill
   inside the reply that starts the four reviewers; GitHub Actions itself (listing delay,
