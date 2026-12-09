@@ -15,7 +15,7 @@ import { parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { createCredentialMint, createEgressProxy, fetchTransport, relayEgressProxy, signalRedactor } from '@fwa/egress';
 import type { EgressProxy, RecoveredEgress, Transport } from '@fwa/egress';
-import { QUICKJS_STACK_BYTES, RUN_TIME_PROFILE, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
+import { QUICKJS_STACK_BYTES, RUN_TIME_PROFILE, SITE_PACKAGES, assembleSession, hooksOnThisThread, parseSessionConfig } from '@fwa/host-node/assemble';
 import { ClientService, NoticeFanout, RealmClient, consoleTelemetry, observed, observer, sqlStore } from '@fwa/runtime';
 import type { Config, Observer, OpenedRealm, Redact, Session, StartRealm, TraceBook } from '@fwa/runtime';
 import type { ModelProvider, Telemetry, Timers, Workspace } from '@fwa/ports';
@@ -422,7 +422,8 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
     facts,
     egress,
     profile: RUN_TIME_PROFILE,
-    quickjs: some(quickjs),
+    // On this Worker: while a hook runs, what the page sends it waits (H3).
+    programHooks: some(hooksOnThisThread(quickjs)),
     pyodideLock: async () => (await own(PATHS.pyodideLock)).text(),
     openWorkspace: async (prelude, realmLog): Promise<OpenedRealm> => {
       const realm = await RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, log: realmLog });

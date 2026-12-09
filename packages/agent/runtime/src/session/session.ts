@@ -1400,6 +1400,11 @@ export class Session {
           return;
         }
         const output = await this.inSpan(span, effect.id, [], () => this.deps.hooks.run(body.hook, body.event, effect.deadlineMs));
+        if (output.kind === 'TimedOut' && this.expired.has(effect.id)) {
+          // K4 has answered it already, as timed out: the runner, which keeps the same deadline, says only that again.
+          this.endSpan(span, effect.id, [], hookStatus(output), [['fwa.outcome', output.kind]]);
+          return;
+        }
         // D51: new arguments are parsed here with the tool's own parser, so the log holds both calls and the core checks the parsed one.
         const event = body.event;
         const answer: HookAnswer =

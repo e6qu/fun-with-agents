@@ -342,7 +342,8 @@ test('K1, M5: at a terminal, Ctrl-C is a key readline reads: typed while a turn 
 
 test('K1, M5: at a terminal, a second Ctrl-C while the turn stops ends the process with 130; the session opens again as it was left', async (t) => {
   const directory = tempDirectory('cli-terminal-interrupt-twice');
-  // A hook told that the turn has ended, which never answers: the turn stays stopping until its deadline.
+  // A hook told that the turn has ended, which never answers: the turn stays stopping until its deadline. It runs on
+  // the process's hook thread (H3), so readline reads the second Ctrl-C meanwhile.
   const HOOK_DEADLINE_MS = 4_000;
   const config = JSON.parse(readFileSync(CONFIG, 'utf8'));
   config.hooks.push({ kind: 'Program', name: 'slow-notice', points: ['Notification'], filter: { tools: { kind: 'Any' }, roles: { kind: 'Any' }, hosts: { kind: 'Any' } }, source: 'for (;;) {}' });
@@ -362,9 +363,16 @@ test('K1, M5: at a terminal, a second Ctrl-C while the turn stops ends the proce
   terminal.type('\u0003');
   assert.equal(await terminal.ended, 130, terminal.output());
   const took = Date.now() - pressed;
-  assert.ok(took < HOOK_DEADLINE_MS + 3_000, `the second Ctrl-C took ${took} ms`);
+  assert.ok(took < HOOK_DEADLINE_MS, `the second Ctrl-C took ${took} ms: it waited for the hook`);
 
+  // The hook told of the stop was left unanswered: asked again as the session opens, it fails, and the new turn is not stopped by it (H4).
   const next = fwa({ kind: 'say' }, ['run', '--config', configFile, '--dir', session, 'Say done.']);
   assert.equal(next.status, 0, next.stderr);
   assert.equal(next.stderr.includes('resuming'), false);
+  const log = events(session);
+  const stops = log.flatMap((event) => (event.kind === 'stopped' ? [event.reason.kind] : []));
+  assert.deepEqual(stops, ['UserStopped', 'Completed'], log.map((event) => event.kind).join(', '));
+  // A hook past its deadline is answered once, as timed out: not again, late, by the runner that keeps the same deadline.
+  const late = log.filter((event) => event.kind === 'error' && event.error.kind === 'LateAnswer' && event.error.message === 'HookVerdict');
+  assert.deepEqual(late, []);
 });

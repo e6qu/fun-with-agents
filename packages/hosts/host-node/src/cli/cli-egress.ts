@@ -11,26 +11,24 @@
 
 import { readFileSync } from 'node:fs';
 import { isIPv4 } from 'node:net';
-import { join } from 'node:path';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
 import { EffectId, none, RoleName, some } from '@fwa/core';
 import type { HookDefinition, ModelPricing, Option } from '@fwa/core';
 import { createCredentialMint, createEgressProxy, edgeHandler, environmentSecrets, fetchTransport, signalRedactor } from '@fwa/egress';
 import type { EdgeProvider } from '@fwa/egress';
-import { createHookRunner } from '@fwa/ext';
+import { unknownHook } from '@fwa/ext';
 import type { Hooks, Telemetry } from '@fwa/ports';
 import { edgeObserver, hookDefinitions } from '@fwa/runtime';
 import type { Config } from '@fwa/runtime';
-import { compileQuickJs } from '@fwa/wasm-tools';
 import { edgeHookGate } from '../egress/edge-hooks.ts';
 import { openLedger } from '../egress/edge-ledger.ts';
 import { nodeHost } from '../hosts/node-host.ts';
 import { buildVersion, openProcessSignals, sampleMemoryEvery, stderrTelemetry } from '../observability/process-signals.ts';
 import { startHttpServer } from '../server/server.ts';
 import type { RunningServer } from '../server/server.ts';
-import { parseSessionConfig, QUICKJS_STACK_BYTES } from '../session/assemble-session.ts';
-import { repoRoot } from '../session/self-sources.ts';
+import { parseSessionConfig } from '../session/assemble-session.ts';
+import { processHookThread } from '../session/hook-thread.ts';
 import { INTEROP_USAGE, parsedArguments } from './usage.ts';
 
 /** Every option is required; nothing has a default (principle 3). */
@@ -74,13 +72,13 @@ function priceList(config: Config, role: RoleName): (provider: EdgeProvider, mod
 }
 
 /** The hook runner for the egress hooks, or none when no hook attaches to an egress point. */
-async function egressHooks(config: Config): Promise<{ readonly hooks: Hooks; readonly definitions: readonly HookDefinition[] }> {
+function egressHooks(config: Config): { readonly hooks: Hooks; readonly definitions: readonly HookDefinition[] } {
   const definitions = hookDefinitions(config).filter((hook) => hook.points.includes('BeforeEgress') || hook.points.includes('AfterEgress'));
-  if (definitions.length === 0) return { hooks: { run: async (hook) => ({ kind: 'Threw', message: `there is no hook named "${hook}"` }) }, definitions };
+  if (definitions.length === 0) return { hooks: { run: async (hook) => unknownHook(hook) }, definitions };
   // Only a program hook attaches to an egress point (a decision hook cannot, 27.4); the runner is QuickJS, as in a session.
   const programs = config.hooks.flatMap((hook) => (hook.kind === 'Program' && definitions.some((definition) => definition.name === hook.name) ? [{ name: hook.name, source: hook.source }] : []));
-  const quickjs = await compileQuickJs(readFileSync(join(repoRoot, 'packages/sandbox/wasm-tools/dist/quickjs.wasm')));
-  return { hooks: createHookRunner({ quickjs, hooks: programs, memoryBytes: 16 * 1024 * 1024, stackBytes: QUICKJS_STACK_BYTES, now: () => Date.now() }), definitions };
+  // On the process's hook thread: a hook that runs to its deadline holds no other request the proxy serves.
+  return { hooks: processHookThread().runner(programs, config.processKillGraceMs), definitions };
 }
 
 /** Starts the proxy. A configuration it cannot serve the role from is refused before anything listens. */
@@ -111,7 +109,7 @@ export async function startEgressServe(options: EgressServeStart): Promise<Runni
   const log = signals.observer('egress');
   const observe = edgeObserver(log);
   let stopped: Option<string> = none;
-  const { hooks, definitions } = await egressHooks(config);
+  const { hooks, definitions } = egressHooks(config);
   const transport = fetchTransport(options.fetch);
   // An edge hands no token out: only an agent asks for one (24.3).
   const proxy = createEgressProxy({ parameters: config.egress, secrets, transport, mint: createCredentialMint({ transport, now: options.now }), initialUsage: opened.usage, handedOut: [] });

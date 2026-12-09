@@ -241,9 +241,6 @@ already describes is not repeated.
   socket open does not hold it up.
 - **The end-of-turn notice** is `chat`'s only. A command that cannot start or fails is a warning in
   the `cli` log; its exit is not awaited.
-- **A Ctrl-C is read once a running program hook ends**: program hooks run on the agent's thread
-  (H3), so one at the end of a turn holds a second Ctrl-C for at most `deadlines.runHook`, after
-  which the process ends with 130. `test-node/cli-session.test.ts`.
 
 ### Deno
 
@@ -415,6 +412,19 @@ already describes is not repeated.
 
 ### Hooks
 
+- **Program hooks on Node and Deno run on one thread of the process** (H3), in the order they are
+  asked for, so one that runs to its deadline holds no Ctrl-C and no other session's turn; a hook
+  still waits for the hook before it, so on `serve` one session's slow hook can delay another's by up
+  to `deadlines.runHook`. A thread with no answer `processKillGraceMs` past a hook's deadline is
+  ended and replaced. `test/hook-thread.test.ts` (Node and Deno), `test-node/cli-session.test.ts`,
+  `test-node/cli-interop.test.ts`.
+- **In the browser and on Cloudflare, a program hook runs on the agent's thread**: while one runs,
+  what the page sends the agent's Worker, or a request to the Durable Object, waits for it, up to
+  `deadlines.runHook`. The browser could give hooks a Worker of their own; a Durable Object has no
+  thread to give them.
+- **A hook told of a stop never stops a later turn** (H4): a `Notification` or `SessionEnd` hook that
+  fails after the next message opened a turn, or one asked again as the session opens after a crash,
+  is an error in the log. `core/test/agent.test.ts`.
 - **Only the Node host reads a hooks file**; the other hosts refuse a `hooksFile` that is a file.
 - **Decision hooks cannot rewrite a call** (`onYes` is `Deny` or `AddContext`).
 

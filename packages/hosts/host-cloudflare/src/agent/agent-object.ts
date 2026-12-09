@@ -17,7 +17,7 @@ import { none, some } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { relayEgressProxy } from '@fwa/egress';
 import { selfBundle } from '@fwa/host-browser/messages';
-import { QUICKJS_STACK_BYTES, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
+import { QUICKJS_STACK_BYTES, SITE_PACKAGES, assembleSession, hooksOnThisThread, parseSessionConfig } from '@fwa/host-node/assemble';
 import type { HostProfile } from '@fwa/host-node/assemble';
 import { CLOUDFLARE_NO_TYPECHECK } from './no-typecheck.ts';
 import { ClientService, MIN_TOKEN_LENGTH, NoticeFanout, RealmClient, consoleTelemetry, observed, observer, sqlStore, tokenDigest, tokenMatches } from '@fwa/runtime';
@@ -230,7 +230,8 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
             traceparent: (request) => traces.traceparentOf(request.caller),
           }),
         profile: CLOUDFLARE_PROFILE,
-        quickjs: some(wasmModuleFrom(deployment.quickjs)),
+        // A Durable Object has one thread: a hook runs on it, and the object's other requests wait for it (H3).
+        programHooks: some(hooksOnThisThread(wasmModuleFrom(deployment.quickjs))),
         pyodideLock: async () => new TextDecoder('utf-8', { fatal: true }).decode(bytes(deployment.pyodideLock, 'the lock file')),
         openWorkspace: (prelude, realmLog): Promise<OpenedRealm> => RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, log: realmLog }),
         timers,

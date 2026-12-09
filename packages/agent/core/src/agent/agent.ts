@@ -1825,24 +1825,33 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     return beforeChain(state, invocation).filter((ref) => ref.point !== rewriter.point || order.indexOf(ref.hook) > at);
   }
 
+  /** Whether hooks at `point` are asked because the agent stopped (26.4). */
+  function raisedByStopping(point: HookPoint): boolean {
+    return point === 'Notification' || point === 'SessionEnd';
+  }
+
   /**
    * A hook beside the main line has answered (26.4). One that fails where it
    * could deny denies, as before an action; one that fails elsewhere stops the
-   * agent, unless it has stopped already (H4).
+   * agent, unless it has stopped already (H4). A hook the agent's stopping
+   * raised (`Notification`, `SessionEnd`) is one it had stopped already for,
+   * whenever it answers: a turn opened since is not stopped by it.
    */
   function onAsideAnswer(tx: Tx, aside: Aside, answer: HookAnswer, ahead: readonly AheadDecision[]): void {
     const gate = aside.gate;
     emit(tx, { kind: 'hook_verdict', effect: gate.effect, hook: gate.current, answer });
     let judged = judge(gate.current, answer);
     if (judged.kind === 'Rewrite') judged = { kind: 'Broken', detail: `a hook at ${gate.current.point} may not rewrite a call` };
+    // Neither a hook the agent's stopping raised, nor one an agent that is stopped hears from, stops it again.
+    const stopsAgain = tx.state.phase.kind !== 'Stopped' && !raisedByStopping(gate.current.point);
     if (judged.kind === 'Stop') {
-      if (tx.state.phase.kind !== 'Stopped') halt(tx, { kind: 'Failed', detail: `the decision hook "${gate.current.hook}" had no answer: ${judged.detail}` });
+      if (stopsAgain) halt(tx, { kind: 'Failed', detail: `the decision hook "${gate.current.hook}" had no answer: ${judged.detail}` });
       return;
     }
     if (judged.kind === 'Broken') {
       fail(tx, { kind: 'HookFailed', hook: gate.current.hook, detail: judged.detail });
       if (!pointCanDeny(gate.current.point)) {
-        if (tx.state.phase.kind !== 'Stopped') halt(tx, { kind: 'HookFailed', hook: gate.current.hook });
+        if (stopsAgain) halt(tx, { kind: 'HookFailed', hook: gate.current.hook });
         return;
       }
       judged = { kind: 'Deny', reason: judged.detail };
