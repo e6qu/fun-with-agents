@@ -47,11 +47,21 @@ const EGRESS_TOKEN = 'a-token-for-the-egress-worker-of-these-tests-only';
 export const CLIENT_TOKEN = 'a-client-token-for-these-tests-only-0123456789';
 export const KEY = 'sk-test-not-a-real-key';
 
+/** One answer of the stand-in for Anthropic's Messages API, streamed as the vendor streams it. */
+export type VendorReply = { readonly text: string } | { readonly tool: string; readonly input: unknown };
+
 export interface Upstream {
   /** Every request that reached the stand-in for the internet, as method and address. */
   readonly asked: string[];
   /** The credential headers of every request to a model vendor's API. */
   readonly credentials: string[];
+  /**
+   * What the vendor answers its next requests with, one each, in order. A
+   * request with none left, or without the key, is refused as a wrong key is.
+   */
+  readonly vendor: VendorReply[];
+  /** The body of every request to the vendor, as JSON. */
+  readonly vendorRequests: unknown[];
   readonly address: string;
   readonly close: () => Promise<void>;
 }
@@ -64,18 +74,55 @@ export interface Upstream {
 export const SLOW_URL = `${WHEEL_BASE}slow.txt`;
 
 /** A server on this machine in place of the internet. It knows the wheel server and nothing else. */
+/** A reply as the Messages API streams it (server-sent events), naming the model asked for. */
+function vendorStream(model: string, reply: VendorReply, index: number): string {
+  const blocks =
+    'text' in reply
+      ? [
+          { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: reply.text } },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 2 } },
+        ]
+      : [
+          { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: `toolu_standin_${index}`, name: reply.tool, input: {} } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(reply.input) } },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 2 } },
+        ];
+  const events = [
+    { type: 'message_start', message: { id: `msg_standin_${index}`, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } },
+    ...blocks,
+    { type: 'message_stop' },
+  ];
+  return events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('');
+}
+
 async function startUpstream(): Promise<Upstream> {
   const asked: string[] = [];
   const credentials: string[] = [];
+  const vendor: VendorReply[] = [];
+  const vendorRequests: unknown[] = [];
   let slowAsked = 0;
   const server: Server = createServer((request: IncomingMessage, response: ServerResponse) => {
     const url = `https://${request.headers.host ?? ''}${request.url ?? ''}`;
     asked.push(`${request.method ?? ''} ${url}`);
     if (url.startsWith('https://api.anthropic.com/')) {
-      // A vendor's API that refuses the key: enough to see that a model call left through the egress Worker, and with what.
       credentials.push(`authorization: ${String(request.headers['authorization'])}; x-api-key: ${String(request.headers['x-api-key'])}`);
-      response.writeHead(401, { 'content-type': 'application/json' });
-      response.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'the stand-in refuses every key' } }));
+      const chunks: Buffer[] = [];
+      request.on('data', (chunk: Buffer) => chunks.push(chunk));
+      request.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { model?: unknown };
+        vendorRequests.push(body);
+        const reply = vendor.shift();
+        if (url !== 'https://api.anthropic.com/v1/messages' || request.headers['authorization'] !== `Bearer ${KEY}` || reply === undefined) {
+          response.writeHead(401, { 'content-type': 'application/json' });
+          response.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'the stand-in refuses this key' } }));
+          return;
+        }
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        response.end(vendorStream(typeof body.model === 'string' ? body.model : 'unknown', reply, vendorRequests.length));
+      });
       return;
     }
     if (url === SLOW_URL) {
@@ -99,6 +146,8 @@ async function startUpstream(): Promise<Upstream> {
   return {
     asked,
     credentials,
+    vendor,
+    vendorRequests,
     address: `127.0.0.1:${port}`,
     close: () =>
       new Promise((resolve) => {
@@ -124,11 +173,12 @@ export interface Host {
 /** The scripted model (O6), or the shipped entry with the vendors' SDKs. */
 export type AgentEntry = 'scripted' | 'sdk';
 
-export async function startHost(name: string, agent: AgentEntry): Promise<Host> {
+/** Starts the host in local workerd, with `configText` as both Workers' configuration: `cloudflareConfig()` unless a test needs another. */
+export async function startHost(name: string, agent: AgentEntry, configText: string = cloudflareConfig()): Promise<Host> {
   const scratch = scratchDirectory(`cloudflare-${name}`);
   const upstream = await startUpstream();
   try {
-    return await startOn(scratch, upstream, agent);
+    return await startOn(scratch, upstream, agent, configText);
   } catch (cause) {
     await upstream.close();
     scratch.remove();
@@ -136,7 +186,7 @@ export async function startHost(name: string, agent: AgentEntry): Promise<Host> 
   }
 }
 
-async function startOn(scratch: { readonly path: string; readonly remove: () => void }, upstream: Upstream, agent: AgentEntry): Promise<Host> {
+async function startOn(scratch: { readonly path: string; readonly remove: () => void }, upstream: Upstream, agent: AgentEntry, configText: string): Promise<Host> {
   const out = join(scratch.path, 'host');
   const built = await buildHost({
     out,
@@ -152,7 +202,7 @@ async function startOn(scratch: { readonly path: string; readonly remove: () => 
   const config = workerdConfig({
     built,
     agentFlags: AGENT_FLAGS,
-    configText: cloudflareConfig(),
+    configText,
     egressToken: EGRESS_TOKEN,
     clientToken: CLIENT_TOKEN,
     secrets: { ANTHROPIC_API_KEY: KEY, OPENAI_API_KEY: KEY },

@@ -6,7 +6,8 @@
 // is how the page learns that its token was refused. Then the page itself,
 // in Chromium (or the engine FWA_BROWSER names) by Playwright: a wrong token
 // is asked for again, and the right one opens the session, where a message
-// is answered by the scripted model.
+// is answered by the scripted model, and a shell opened with Ctrl+` runs a
+// command in the workspace.
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
@@ -107,7 +108,7 @@ test('21.4 on Cloudflare: asked over HTTP, the connect address answers a wrong t
   assert.deepEqual(await objects(), before);
 });
 
-test('21.4 on Cloudflare: in a browser, the page asks again for a token the Worker refused, and with the right one opens the session and shows the model\'s answer', { timeout: 300_000 }, async () => {
+test('21.4, 32.5 on Cloudflare: in a browser, the page asks again for a token the Worker refused, and with the right one opens the session, shows the model\'s answer, and runs a command in a shell', { timeout: 300_000 }, async () => {
   const engine = ENGINES[engineName];
   if (engine === undefined) throw new Error(`FWA_BROWSER names no engine: "${engineName}"`);
   const browser: Browser = await engine.launch();
@@ -135,6 +136,18 @@ test('21.4 on Cloudflare: in a browser, the page asks again for a token the Work
     // A reload opens the session again with the token the tab holds, and shows what it showed.
     await page.reload();
     await page.locator('#items .msg-agent', { hasText: 'Hello from the Worker.' }).waitFor({ timeout: WAIT_MS });
+
+    // Ctrl+` opens a shell (32.5) in the main agent's working tree, run in the facet; a command's directory is kept for the next.
+    await page.focus('#input');
+    await page.keyboard.press('Control+`');
+    await page.waitForSelector('#shell-panel .fwa-terminal-input:focus', { timeout: WAIT_MS });
+    assert.equal(await page.textContent('#shell-panel .fwa-terminal-prompt'), 'main /workspace $');
+    const input = page.locator('#shell-panel .fwa-terminal-input');
+    await input.fill('mkdir -p notes && cd notes && echo from the shell > said.txt && cat said.txt');
+    await input.press('Enter');
+    await page.locator('#shell-panel .fwa-shell-line--end', { hasText: 'exit 0' }).waitFor({ timeout: WAIT_MS });
+    assert.equal(await page.textContent('#shell-panel .fwa-shell-line--output'), 'from the shell');
+    assert.equal(await page.textContent('#shell-panel .fwa-terminal-prompt'), 'main /workspace/notes $');
     assert.deepEqual(problems, []);
   } finally {
     await browser.close();

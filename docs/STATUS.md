@@ -132,7 +132,11 @@ Parts that cannot yet be used alone:
   shell and file tools run; WASI tools and the TypeScript indexer do not. The web client's page is
   served at `/sessions/<name>/`, its files as static assets; in Chromium a wrong token is asked for
   again and the right one opens the session and shows the scripted model's answer, also after a
-  reload (`test-workerd/web-client.test.ts`). Firefox and WebKit have not run it. `pnpm run
+  reload, and a shell opened with Ctrl+` runs a command (`test-workerd/web-client.test.ts`). The
+  user's terminals run in the facet under the program limits (`terminal.test.ts`); a model call
+  through Anthropic's SDK returns a tool call that runs, then a reply (`sdk.test.ts`); egress hooks
+  judge `web_fetch` at its gate and a package's download at the egress point
+  (`egress-hooks.test.ts`). Firefox and WebKit have not run it. `pnpm run
   test:cloudflare`.
 - **wasmtime (P5, stretch)**: the agent and the realm as two components (ComponentizeJS 0.24,
   SpiderMonkey) under a Python host on wasmtime 51. A scripted session edits a file and a second
@@ -666,7 +670,8 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
   and `304`, `run_worker_first`) has not been tried, since nothing is deployed.
 - **In local workerd the facet runs on its object's thread**: while a program computes, the object
   answers nothing and the hard kill (its timer) cannot fire, so a program that never yields stops
-  only cooperatively. Whether a deployed facet shares the thread is not known.
+  only cooperatively. Whether a deployed facet shares the thread is not known. The same holds for
+  a user's terminal: Ctrl+C reaches the facet only after the command it would stop.
 - **A deployment is written, not made** (`host-cloudflare/src/bundle/deploy-cli.ts`, USAGE): the
   build laid out as two Workers, each with its `wrangler.json`, uploaded as built (`no_bundle`, each
   module typed by name). The test runs the commands it prints with the package's pinned Wrangler
@@ -772,8 +777,8 @@ Decided where the owner did not answer; each is easy to change.
   interactive mode, its MCP revision and its handling of a 404; pi's codemode exposure; any MCP
   client library; how a real vendor answers an inserted output limit; the proxy under load. No real
   2026-07-28 MCP server was called by our client. See [INTEROP.md](INTEROP.md) per client.
-- **Egress hooks**: a kill between two hooks' verdicts at one point; Cloudflare and the browser's
-  `relay` mode with an egress hook.
+- **Egress hooks**: a kill between two hooks' verdicts at one point; the browser's `relay` mode
+  with an egress hook.
 - **Git**: a real hosting service (redirects, wrong credentials, size limits, servers other than
   git 2.43); a whole-process kill mid-push or fetch on Deno; packs over a few megabytes against
   `deadlines.runTool`.
@@ -810,9 +815,11 @@ limits only the platform applies, are later work.
   evicted object.
 - The facet's hard kill (`facets.abort`) ([why](#cloudflare-host)); killing the whole runtime is
   tested.
-- A successful model call through a vendor's SDK; the stand-in refuses every key.
-- The user's terminals: the object answers the `Terminal` call, but no test sends one, and the
-  web client's terminal has not been opened on this host.
+- A vendor's real service: the SDK's calls are answered by a stand-in that streams the Messages
+  API's events (a tool call and a reply) or refuses the key.
+- Ctrl+C in a user's terminal while a command runs: the shell runs a command without yielding, and
+  locally the facet shares its object's thread, so the Stop is read only once the command has
+  ended (by itself or at the program limits, which do end it).
 
 ### The browser host
 
