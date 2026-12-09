@@ -10,6 +10,8 @@
 export type { ConformanceCase } from './expect.ts';
 export { decisionsConformanceCases } from './decisions.ts';
 export type { DecisionsUnderTest } from './decisions.ts';
+export { egressConformanceCases } from './egress.ts';
+export type { EgressWorld } from './egress.ts';
 export { hooksConformanceCases } from './hooks.ts';
 export type { HookProgram } from './hooks.ts';
 export { modelProviderConformanceCases } from './model-provider.ts';

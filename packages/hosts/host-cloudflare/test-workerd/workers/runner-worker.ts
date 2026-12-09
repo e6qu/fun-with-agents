@@ -1,28 +1,65 @@
 // The Worker `runner.test.ts` runs in local workerd: the event store's
 // conformance suite and the actor runner's (the actor contract, DESIGN 8.4),
 // each case in a Durable Object of its own, on the object's SQL storage as the
-// agent's object keeps its log there.
+// agent's object keeps its log there; and the Egress port's, as the agent
+// object has it: a relay client calling the egress Worker's relay handler
+// through `egressWorkerFetch`, here in the same isolate instead of over the
+// service binding, with a stand-in for the network beyond it.
 //
 // `runnerConformanceCasesApart` is not run here: it gives each actor a database
 // of its own, synchronously, in one process, and an object has one database and
 // reaches another only by an asynchronous call.
 
 import { DurableObject } from 'cloudflare:workers';
+import { none } from '@fwa/core';
+import { createCredentialMint, fetchTransport, relayEgressProxy, relayHandler } from '@fwa/egress';
+import type { EgressProxy } from '@fwa/egress';
 import { sqlStore } from '@fwa/runtime';
-import { runnerConformanceCases, storeConformanceCases } from '@fwa/runtime/conformance';
-import type { ConformanceCase, StoreUnderTest } from '@fwa/runtime/conformance';
+import { egressConformanceCases, runnerConformanceCases, storeConformanceCases } from '@fwa/runtime/conformance';
+import type { ConformanceCase, EgressWorld, StoreUnderTest } from '@fwa/runtime/conformance';
+import { EGRESS_CALLER_ORIGIN, EGRESS_ORIGIN, egressWorkerFetch } from '../../src/egress/egress-names.ts';
 import { objectStoreConnection } from '../../src/store/object-sql.ts';
 import type { DurableStorage, ObjectNamespace } from '../../src/platform/platform.ts';
+
+const EGRESS_TOKEN = 'egress-conformance-token-0123456789abcdef';
+
+/** The agent object's egress, over the egress Worker's handler, as `agent-object.ts` and `egress-worker.ts` make them. */
+function cloudflareEgress(world: EgressWorld): EgressProxy {
+  const transport = fetchTransport(world.network);
+  const handler = relayHandler({
+    parameters: world.parameters,
+    secrets: world.secrets,
+    transport,
+    mint: createCredentialMint({ transport, now: Date.now }),
+    appOrigin: EGRESS_CALLER_ORIGIN,
+    token: EGRESS_TOKEN,
+    maxRequestBytes: 1_000_000,
+    maxConcurrent: 4,
+    observe: { now: Date.now, refused: () => undefined, record: () => undefined },
+  });
+  return relayEgressProxy({
+    relay: EGRESS_ORIGIN,
+    token: () => EGRESS_TOKEN,
+    fetch: egressWorkerFetch({ fetch: async (request) => (await handler)(request) }),
+    parameters: world.parameters,
+    initialUsage: world.initialUsage,
+    handedOut: [],
+    now: Date.now,
+    traceparent: () => none,
+  });
+}
 
 const SUITES = {
   store: storeConformanceCases,
   runner: runnerConformanceCases,
+  // The egress suite uses no store.
+  egress: () => egressConformanceCases(cloudflareEgress),
 } as const satisfies { readonly [suite: string]: (open: () => StoreUnderTest) => readonly ConformanceCase[] };
 
 type Suite = keyof typeof SUITES;
 
 function suiteOf(name: string | null): Suite {
-  if (name === 'store' || name === 'runner') return name;
+  if (name === 'store' || name === 'runner' || name === 'egress') return name;
   throw new Error(`no suite ${String(name)}`);
 }
 

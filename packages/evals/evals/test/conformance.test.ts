@@ -15,16 +15,19 @@ import process from 'node:process';
 import { after, test } from 'node:test';
 import { WorkspacePath, none, some } from '@fwa/core';
 import { generatePrelude } from '@fwa/codemode';
-import { ZERO_USAGE, createCredentialMint, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
+import { ZERO_USAGE, createCredentialMint, createEgressProxy, environmentSecrets, fetchTransport, relayEgressProxy, relayHandler } from '@fwa/egress';
+import type { EgressProxy } from '@fwa/egress';
 import { createHookRunner } from '@fwa/ext';
 import { openNodeSqlStore } from '@fwa/facts/node';
 import { NodeWorkspace, nodeTimers, openSqliteStore, signalFiles, silentTelemetry, typescriptCompiler } from '@fwa/host-node';
 import { nodeToolRegistry } from '@fwa/host-node';
 import { parseSessionConfig } from '@fwa/host-node/assemble';
+import { SandboxTokens } from '@fwa/host-node/sandbox';
 import { observer, systemOneDecisions } from '@fwa/runtime';
 import {
   CONFORMANCE_HOST_TOOL,
   decisionsConformanceCases,
+  egressConformanceCases,
   hooksConformanceCases,
   modelProviderConformanceCases,
   secretsConformanceCases,
@@ -36,7 +39,7 @@ import {
   timersConformanceCases,
   workspaceConformanceCases,
 } from '@fwa/runtime/conformance';
-import type { ConformanceCase } from '@fwa/runtime/conformance';
+import type { ConformanceCase, EgressWorld } from '@fwa/runtime/conformance';
 import { PLACEHOLDER_KEY as ANTHROPIC_PLACEHOLDER, anthropicProvider } from '@fwa/provider-anthropic';
 import { PLACEHOLDER_KEY as OPENAI_PLACEHOLDER, openaiProvider } from '@fwa/provider-openai';
 import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
@@ -162,6 +165,54 @@ run(
     });
     const [configured] = decisionsConfig.decisions.services;
     return { decisions: systemOneDecisions(egress, configured), model: configured.model };
+  }),
+);
+
+// The Egress port as each kind of session has it: the proxy in the agent's process (`open-session.ts`), the
+// same inside a named sandbox, which also shares the tokens handed out (`sandbox-client.ts`), and a client of
+// a relay that holds the secrets (`fwa relay`, `cli-relay.ts`), joined here without a socket.
+const directProxy = (world: EgressWorld): ReturnType<typeof createEgressProxy> =>
+  createEgressProxy({
+    parameters: world.parameters,
+    secrets: world.secrets,
+    transport: fetchTransport(world.network),
+    mint: createCredentialMint({ transport: fetchTransport(world.network), now: Date.now }),
+    initialUsage: world.initialUsage,
+    handedOut: [],
+  });
+run('createEgressProxy', egressConformanceCases(directProxy));
+run('SandboxTokens.through', egressConformanceCases((world) => new SandboxTokens(Date.now).through(directProxy(world), [])));
+const RELAY_APP = 'https://app.conformance.example';
+const RELAY_TOKEN = 'relay-conformance-token-0123456789abcdef';
+run(
+  'relayEgressProxy',
+  egressConformanceCases((world): EgressProxy => {
+    const handler = relayHandler({
+      parameters: world.parameters,
+      secrets: world.secrets,
+      transport: fetchTransport(world.network),
+      mint: createCredentialMint({ transport: fetchTransport(world.network), now: Date.now }),
+      appOrigin: RELAY_APP,
+      token: RELAY_TOKEN,
+      maxRequestBytes: 1_000_000,
+      maxConcurrent: 4,
+      observe: { now: Date.now, refused: () => undefined, record: () => undefined },
+    });
+    return relayEgressProxy({
+      relay: 'https://relay.conformance.example',
+      token: () => RELAY_TOKEN,
+      // What a browser does: it states the page's origin itself.
+      fetch: async (input, init) => {
+        const call = new Request(input, init);
+        call.headers.set('origin', RELAY_APP);
+        return (await handler)(call);
+      },
+      parameters: world.parameters,
+      initialUsage: world.initialUsage,
+      handedOut: [],
+      now: Date.now,
+      traceparent: () => none,
+    });
   }),
 );
 

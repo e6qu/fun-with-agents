@@ -35,7 +35,7 @@ import { SESSION_PAGE_PATH, SESSION_SOCKET_PATH } from './session-address.ts';
 import { facetRealm } from './facet-realm.ts';
 import { ticketMatches } from './session-ticket.ts';
 import { imageLimitProblem } from './stored-values.ts';
-import { EGRESS_CALLER_ORIGIN, EGRESS_ORIGIN } from '../egress/egress-names.ts';
+import { EGRESS_ORIGIN, egressWorkerFetch } from '../egress/egress-names.ts';
 import { deployment } from './fwa-deployment.js';
 
 /** The bindings of the agent's Worker. Each is required. */
@@ -209,17 +209,7 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
         },
         log: log.as('realm'),
       });
-      const egressFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-        // The relay client asks that a redirect be an error. This platform has no such mode, so a redirect is
-        // not followed and is refused here; the egress Worker never answers with one.
-        const request = new Request(input, { ...init, redirect: 'manual' });
-        // The egress Worker serves one caller, named by this origin, and asks for its token as well.
-        const headers = new Headers(request.headers);
-        headers.set('origin', EGRESS_CALLER_ORIGIN);
-        const response = await env.EGRESS.fetch(new Request(request, { headers }));
-        if (response.status >= 300 && response.status < 400) throw new TypeError(`the egress Worker answered with a redirect (${response.status})`);
-        return response;
-      };
+      const egressFetch = egressWorkerFetch(env.EGRESS);
       const assembled = await assembleSession({
         session: name,
         config,
