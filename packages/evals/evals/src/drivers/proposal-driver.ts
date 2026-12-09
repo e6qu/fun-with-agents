@@ -10,6 +10,8 @@
 //   evaluation           the evaluation was asked for and the ticket not returned
 //   call:<tool>:<k>      the main agent's k-th call of the tool is committed and not run
 //   result:<tool>:<k>    the result of that call is committed
+//   spawn:<child>        the child is started: its spawn is committed with the result of the call
+// A spawn's call is recorded twice, once for each of its two steps, so `call:spawn:<k>` counts steps.
 // The script file holds lists of replies by agent id.
 
 import { readFileSync } from 'node:fs';
@@ -67,6 +69,8 @@ const opened = await openNodeSession({
       const named = tools.get(callKey(event.ref));
       if (named !== undefined) reached(`result:${named}`);
     }
+    // A child is started: its spawn is committed with the result of the call that started it.
+    if (event.kind === 'spawn') reached(`spawn:${event.child}`);
   },
 });
 opened.session.send(prompt, 'Next');

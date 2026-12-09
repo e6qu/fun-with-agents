@@ -105,7 +105,7 @@ Parts that cannot yet be used alone:
 | The evaluation suite (17.1 to 17.3, 22.9; `evals/protected/README.md`): thirteen tasks (nine development, four held-out) and one regression case | The scripted reference runs solve 19 of 19 in CI; their tokens and costs are the scripts' numbers |
 | Records (18.1): `POST /v3/records`, `fwa record`, `GET /v3/records`, `fwa records` | Works |
 | Modes (18.2) `off`, `report`, `propose` | `examples/config.self-improvement.json` is `propose` |
-| The proposal flow (18.3) | With a stand-in repository host under the real proxy, a kill at any of fourteen points resumes without a second branch or pull request |
+| The proposal flow (18.3) | With a stand-in repository host under the real proxy, a kill at any of eighteen points, four of them inside the reply that starts the reviewers, resumes without a second branch, pull request or reviewer |
 | Self-review (17.4) | Works |
 | Protected paths (18.4) | Enforced in the proposal checkout; `protected-paths.yml` fails a pull request touching a path the agent may not write, and one a person opens unless the owner did. Protected entries, and a project's `ReadOnly` and `Hidden` entries, match in any letter case and Unicode composition |
 
@@ -764,8 +764,8 @@ Decided where the owner did not answer; each is easy to change.
   calibration; any saving (published figures are modest: 14% in arXiv 2610.21412). No threshold
   fitted on real runs.
 - **Self-improvement and evaluation**: a real repository host (`base_tree`, a repeated reference,
-  listing pull requests by head); the protected-path workflow outside a local stand-in; a kill
-  inside the reply that starts the four reviewers; GitHub Actions itself (listing delay,
+  listing pull requests by head); the protected-path workflow outside a local stand-in; GitHub
+  Actions itself (listing delay,
   `display_title`, the artifact host, the thirty-minute `runListedWithinMs` are guesses); `Local`
   with `OtherUser` or a live provider; `evaluate.yml` live; an evaluation at the configured run
   count.
