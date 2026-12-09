@@ -16,6 +16,7 @@ import { LayerId, Millis, none, sha256Hex, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
 import { onLines } from './lines.ts';
+import { holdRealmLock } from './realm-lock.ts';
 import { realmOptions } from './realm-options.ts';
 import { loadPythonAssets } from '@fwa/python';
 import type { PythonAssets } from '@fwa/python';
@@ -73,6 +74,12 @@ async function main(runtime: RealmRuntime): Promise<void> {
   const sitePackages = wire.workspacePath.read(options.sitePackages, 'sitePackages');
   const workspaceMount = wire.workspacePath.read(options.workspaceMount, 'workspaceMount');
   if (!sitePackages.ok || !workspaceMount.ok) refuse('options: the mount paths are not workspace paths');
+
+  // Held until this process ends, however it ends: its starter ends a realm it finds still holding it (K1).
+  const lock = holdRealmLock(options.database);
+  if (!lock.ok) refuse(`another realm still holds the workspace database: ${lock.holder}`);
+  // The reference keeps the connection, and with it the lock, from being collected.
+  process.once('exit', () => lock.lock.close());
 
   // Its size, not its bytes: the database may be larger than memory, or than one read can hold.
   const existed = existsSync(options.database) && statSync(options.database).size > 0;

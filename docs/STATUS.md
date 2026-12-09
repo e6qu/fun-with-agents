@@ -290,6 +290,9 @@ already describes is not repeated.
   commands of at most 16 KiB.
 - **Ctrl+C of a command the shell cannot hear ends the realm** after `processKillGraceMs` (32.5);
   the agent's kills leave such a program to its hard limit. `host-node/test/realm-kill.test.ts`.
+- **A killed agent's realm is ended by the next realm on its database** (23.3): one running a
+  program synchronously does not see its input close and would hold the database's write lock
+  until the program ended. `host-node/test/realm-orphan.test.ts`, Node and Deno.
 - **A kill reaches a running Python program, indexer, type check or test run on Node only** (7.1):
   the interrupt check reads the realm's input without waiting. Deno's input reads block, and the
   browser has no shared memory, so there the kill is read when the program ends.
