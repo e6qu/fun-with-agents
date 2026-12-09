@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { openContext } from './engine.ts';
 import type { Browser, BrowserContext, Frame, Page, Worker } from 'playwright';
 import { DEFAULT_EXAMPLE, exampleConfig, sectionsOf } from '@fwa/evals';
+import type { ExampleDecisions } from '@fwa/evals';
 import { RELAY_SECTIONS, observer } from '@fwa/runtime';
 import { nodeHost, stderrTelemetry } from '@fwa/host-node';
 import type { RunningServer } from '@fwa/host-node';
@@ -21,6 +22,8 @@ import type { TestHooks } from './web/hooks.ts';
 
 /** The model key of these tests. With a relay it is in the relay's environment and nowhere else. */
 export const KEY = 'sk-ant-test-4f9c2e7a1b8d';
+/** The decision services' key: in the relay's environment, as `FWA_DECISIONS_KEY`, and nowhere else. */
+export const DECISIONS_KEY = 'sk-decisions-test-8e21c4b7';
 /** What the browser presents to the relay. It opens the relay and no upstream service. */
 export const RELAY_TOKEN = 'relay-test-token-0123456789abcdef0123456789';
 
@@ -37,6 +40,8 @@ export interface EditableConfig {
 
 export interface HostOptions {
   readonly access: 'relay' | 'local-key';
+  /** The session's decision services and hooks (27). The relay holds the services' key, `DECISIONS_KEY`. */
+  readonly decisions: ExampleDecisions;
   /**
    * `scripted`: the model is a script, which is the text of the first user message. `sdk`: the vendors' SDKs, as shipped.
    * `conformance`: the agent's and the realm's Workers each carry the conformance suites of the ports that run there.
@@ -79,12 +84,13 @@ export function freePort(): Promise<number> {
 }
 
 /** The example configuration for the browser host at these origins. */
-export function browserConfig(options: Pick<HostOptions, 'access' | 'provider' | 'configure'>, origins: { readonly app: string; readonly sandbox: string; readonly relay: string }): string {
+export function browserConfig(options: Pick<HostOptions, 'access' | 'decisions' | 'provider' | 'configure'>, origins: { readonly app: string; readonly sandbox: string; readonly relay: string }): string {
   const config = JSON.parse(
     exampleConfig({
       ...DEFAULT_EXAMPLE,
       provider: options.provider,
       model: options.provider === 'anthropic' ? 'claude-opus-5-5' : 'gpt-5.2',
+      decisions: options.decisions,
       browser: { kind: 'Browser', appOrigin: origins.app, sandboxOrigin: origins.sandbox, modelAccess: options.access === 'relay' ? { kind: 'relay', origin: origins.relay } : { kind: 'local-key' } },
     }),
   ) as EditableConfig;
@@ -131,7 +137,7 @@ export async function startHost(options: HostOptions): Promise<Host> {
       const relaying: RunningServer = await startRelay({
         // The relay's own file: the egress and browser settings of the configuration the host is served with (29.2).
         configText: sectionsOf(configText, RELAY_SECTIONS),
-        environment: { ANTHROPIC_API_KEY: KEY, OPENAI_API_KEY: KEY },
+        environment: { ANTHROPIC_API_KEY: KEY, OPENAI_API_KEY: KEY, FWA_DECISIONS_KEY: DECISIONS_KEY },
         fetch: options.upstream,
         host: '127.0.0.1',
         port: relayPort,

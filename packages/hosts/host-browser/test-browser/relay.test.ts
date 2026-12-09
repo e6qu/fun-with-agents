@@ -13,7 +13,8 @@ import { test } from 'node:test';
 import type { Page, Request as BrowserRequest } from 'playwright';
 import { parseJson } from '@fwa/codec';
 import { RELAY_PATH, relayFrame } from '@fwa/egress';
-import { KEY, NOTE_MESSAGES, RELAY_TOKEN, agentWorker, realmWorker, send, settled, startHost, stops, stored } from './support.ts';
+import { HOSTED_DECISION_SERVICE, call, exampleDecisionHooks, fakeDecisionService, reply, say } from '@fwa/evals';
+import { DECISIONS_KEY, KEY, NOTE_MESSAGES, RELAY_TOKEN, agentWorker, realmWorker, send, settled, startHost, stops, stored } from './support.ts';
 import type { TestHooks } from './web/hooks.ts';
 import type { Host, LoggedEvent } from './support.ts';
 
@@ -98,6 +99,7 @@ async function turnThroughRelay(vendor: Vendor): Promise<Ran> {
   const upstream: Upstream[] = [];
   const host = await startHost({
     access: 'relay',
+    decisions: { kind: 'Off' },
     agent: 'sdk',
     provider: vendor.provider,
     configure: () => undefined,
@@ -289,4 +291,126 @@ test('24.4, E10 on the browser: the Anthropic SDK in the Worker calls the model 
 test('24.4, E10 on the browser: the OpenAI SDK in the Worker calls the model through the relay; the key is upstream and nowhere in the browser', { timeout: 300_000 }, async () => {
   const { host } = await turnThroughRelay({ provider: 'openai', endpoint: 'https://api.openai.com/v1/responses', reply: openaiReply, repeats: 2 });
   await host.close();
+});
+
+/** A hook at both egress points that lets only the vendor's Messages API through, as a deployment would write it. */
+function modelOnly(path: string): unknown {
+  return {
+    kind: 'Program',
+    name: 'model-only',
+    points: ['BeforeEgress', 'AfterEgress'],
+    source: `return event.path === ${JSON.stringify(path)} ? { kind: "Allow" } : { kind: "Deny", reason: "only the model is called" };`,
+    filter: { tools: { kind: 'Any' }, roles: { kind: 'Any' }, hosts: { kind: 'Any' } },
+  };
+}
+
+test('26.3, M7 on the browser in relay mode: the egress hooks judge a model call in the agent\'s Worker before it reaches the relay and once its status is known; a call they refuse never reaches the relay', { timeout: 300_000 }, async () => {
+  const judged = (log: readonly LoggedEvent[]): unknown[] =>
+    log.filter((event) => event.kind === 'egress_hook').map((event) => {
+      const asked = event['event'] as { point: string; host: string; path: string; status?: number };
+      return [asked.point, asked.host, asked.path, asked.status, (event['answer'] as { verdict?: { kind: string } }).verdict?.kind];
+    });
+
+  // Allowed: asked before the call and after it, and the call goes through the relay.
+  const sent: string[] = [];
+  const allowing = await startHost({
+    access: 'relay',
+    decisions: { kind: 'Off' },
+    agent: 'sdk',
+    provider: 'anthropic',
+    configure: (config) => {
+      config['hooks'] = [modelOnly('/v1/messages')];
+    },
+    upstream: async (input, init) => {
+      sent.push(new Request(input, init).url);
+      return anthropicReply('Hello.');
+    },
+  });
+  try {
+    const page = await allowing.open();
+    await send(page, 'Say hello.');
+    const log = await settled(page, 1);
+    assert.deepEqual(stops(log), ['Completed'], JSON.stringify(log.filter((event) => event.kind === 'error')));
+    assert.deepEqual(judged(log), [
+      ['BeforeEgress', 'api.anthropic.com', '/v1/messages', undefined, 'Allow'],
+      ['AfterEgress', 'api.anthropic.com', '/v1/messages', 200, 'Allow'],
+    ]);
+    assert.deepEqual(sent, ['https://api.anthropic.com/v1/messages']);
+  } finally {
+    await allowing.close();
+  }
+
+  // Refused: the hook's reason ends the turn, and the relay is never called.
+  const relayed: string[] = [];
+  const refusing = await startHost({
+    access: 'relay',
+    decisions: { kind: 'Off' },
+    agent: 'sdk',
+    provider: 'anthropic',
+    configure: (config) => {
+      config['hooks'] = [modelOnly('/v1/other')];
+    },
+    upstream: async (input, init) => {
+      relayed.push(new Request(input, init).url);
+      return anthropicReply('Hello.');
+    },
+  });
+  try {
+    const page = await refusing.open();
+    const calls: string[] = [];
+    page.context().on('request', (request) => {
+      if (request.url() === `${refusing.relay}${RELAY_PATH}`) calls.push(request.method());
+    });
+    await send(page, 'Say hello.');
+    const log = await settled(page, 1);
+    assert.deepEqual(judged(log), [['BeforeEgress', 'api.anthropic.com', '/v1/messages', undefined, 'Deny']]);
+    assert.notDeepEqual(stops(log), ['Completed']);
+    assert.match(JSON.stringify(log.filter((event) => event.kind === 'stopped' || event.kind === 'error')), /only the model is called/);
+    assert.deepEqual(calls, [], 'the browser made no call to the relay');
+    assert.deepEqual(relayed, []);
+  } finally {
+    await refusing.close();
+  }
+});
+
+test('27.2, DM3 on the browser in relay mode: a decision hook\'s question leaves through the relay, which attaches the service\'s key; its "yes" denies the call, and the key is nowhere in the browser', { timeout: 300_000 }, async () => {
+  const service = fakeDecisionService({ host: 'decisions.test', path: '/v1/systemone', token: DECISIONS_KEY, answer: () => ({ kind: 'Yes', probability: 0.97 }), applied: () => undefined });
+  const gate = exampleDecisionHooks({ kind: 'Act', whenUnavailable: 'Undecided' }, []).filter((hook) => hook.name === 'destructive-command');
+  const host = await startHost({
+    access: 'relay',
+    decisions: { kind: 'On', services: [{ ...HOSTED_DECISION_SERVICE, baseUrl: 'https://decisions.test' }], hooks: gate, decideFirst: { kind: 'Off' } },
+    agent: 'scripted',
+    provider: 'anthropic',
+    configure: () => undefined,
+    upstream: service.fetch,
+  });
+  try {
+    const page = await host.open();
+    const relayed: string[] = [];
+    page.context().on('request', (request) => {
+      if (request.url() === `${host.relay}${RELAY_PATH}`) relayed.push(request.method());
+    });
+    await send(page, JSON.stringify([reply(call('c1', 'shell', { command: 'rm -rf src' })), reply(say('I was stopped.'))]));
+    const log = await settled(page, 1);
+    assert.deepEqual(stops(log), ['Completed'], JSON.stringify(log.filter((event) => event.kind === 'error')));
+
+    // The question went out once, through the relay, with the key the relay holds.
+    assert.equal(service.requests().length, 1);
+    assert.equal(service.requests()[0]?.authorization, `Bearer ${DECISIONS_KEY}`);
+    assert.ok(relayed.includes('POST'), 'the browser asked the relay');
+    const records = log.filter((event) => event.kind === 'decision').map((event) => event['record'] as { use: { hook: string }; service: string; outcome: unknown });
+    assert.deepEqual(records.map((record) => [record.use.hook, record.service, record.outcome]), [['destructive-command', HOSTED_DECISION_SERVICE.name, { kind: 'Decided', answer: 'Yes', yes: 0.97 }]]);
+    // The call was denied with the hook's reason, and never ran.
+    const byModel = (event: LoggedEvent): boolean => JSON.stringify(event['ref']) === JSON.stringify({ kind: 'Model', call: 'c1' });
+    assert.deepEqual(log.find((event) => event.kind === 'policy_denied' && byModel(event))?.['denial'], { kind: 'HookDenied', hook: 'destructive-command', reason: gate[0]?.onYes.kind === 'Deny' ? gate[0].onYes.reason : '' });
+    assert.equal(log.filter((event) => event.kind === 'tool_call' && byModel(event)).length, 0);
+    // The key is in no event, and not in the page.
+    assert.ok(!JSON.stringify(log).includes(DECISIONS_KEY));
+    assert.ok(!(await page.content()).includes(DECISIONS_KEY));
+    await page.close();
+    assert.deepEqual((await stored(host.context, host.app, DECISIONS_KEY)).holding, []);
+    assert.deepEqual((await stored(host.context, host.sandbox, DECISIONS_KEY, host.app)).holding, []);
+  } finally {
+    await host.close();
+  }
 });

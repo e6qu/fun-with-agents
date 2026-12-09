@@ -23,7 +23,7 @@ interface InPage {
   readonly location: { readonly hash: string };
 }
 
-const host = await startHost({ access: 'local-key', agent: 'scripted', provider: 'anthropic', configure: () => undefined, upstream: offline });
+const host = await startHost({ access: 'local-key', decisions: { kind: 'Off' }, agent: 'scripted', provider: 'anthropic', configure: () => undefined, upstream: offline });
 after(() => host.close());
 
 const hash = (page: Page): Promise<string> => page.evaluate(() => (globalThis as unknown as InPage).location.hash);

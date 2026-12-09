@@ -14,6 +14,7 @@ import type { TestHooks } from './web/hooks.ts';
 
 const host = await startHost({
   access: 'relay',
+  decisions: { kind: 'Off' },
   agent: 'scripted',
   provider: 'anthropic',
   configure: (config) => {

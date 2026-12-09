@@ -759,8 +759,8 @@ Decided where the owner did not answer; each is easy to change.
   2026-12-06). Not measured: whether several questions in one request, named-part states or facts
   combined in code answer better or cheaper; how often OpenAI's cache key saves anything; any
   calibration; any saving (published figures are modest: 14% in arXiv 2610.21412). No threshold
-  fitted on real runs. Not tested: a decision hook through the browser's relay; a real kill between
-  a decision and its answer (safe by construction, 27.3).
+  fitted on real runs. Not tested: a real kill between a decision and its answer (safe by
+  construction, 27.3).
 - **Self-improvement and evaluation**: a real repository host (`base_tree`, a repeated reference,
   listing pull requests by head); the protected-path workflow outside a local stand-in; a kill
   inside the reply that starts the four reviewers; GitHub Actions itself (listing delay,
@@ -775,8 +775,7 @@ Decided where the owner did not answer; each is easy to change.
   interactive mode, its MCP revision and its handling of a 404; pi's codemode exposure; any MCP
   client library; how a real vendor answers an inserted output limit; the proxy under load. No real
   2026-07-28 MCP server was called by our client. See [INTEROP.md](INTEROP.md) per client.
-- **Egress hooks**: a kill between two hooks' verdicts at one point; the browser's `relay` mode
-  with an egress hook.
+- **Egress hooks**: a kill between two hooks' verdicts at one point.
 - **Git**: a real hosting service (redirects, wrong credentials, size limits, servers other than
   git 2.43); a whole-process kill mid-push or fetch on Deno; packs over a few megabytes against
   `deadlines.runTool`.

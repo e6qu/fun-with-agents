@@ -9,7 +9,7 @@ import { RELAY_TOKEN, offline, startHost } from './support.ts';
 
 /** Opens the app with the realm's script replaced by `script`, and returns what the gate says once it says why the session did not open. */
 async function gateWithRealm(script: string): Promise<string> {
-  const host = await startHost({ access: 'relay', agent: 'scripted', provider: 'anthropic', configure: () => undefined, upstream: offline });
+  const host = await startHost({ access: 'relay', decisions: { kind: 'Off' }, agent: 'scripted', provider: 'anthropic', configure: () => undefined, upstream: offline });
   try {
     await host.context.route(`${host.sandbox}/realm.js`, async (route) => {
       const response = await route.fetch();

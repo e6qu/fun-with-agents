@@ -12,7 +12,7 @@ import { after, test } from 'node:test';
 import { describe, violations } from '@fwa/design/a11y-testing';
 import { KEY, NOTE_MESSAGES, agentWorker, offline, realmWorker, send, settled, shown, startHost, stops, stored } from './support.ts';
 
-const host = await startHost({ access: 'local-key', agent: 'sdk', provider: 'anthropic', configure: () => undefined, upstream: offline });
+const host = await startHost({ access: 'local-key', decisions: { kind: 'Off' }, agent: 'sdk', provider: 'anthropic', configure: () => undefined, upstream: offline });
 after(() => host.close());
 
 /** What the vendor was sent. */

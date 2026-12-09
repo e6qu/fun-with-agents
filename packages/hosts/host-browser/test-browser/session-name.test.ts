@@ -9,7 +9,7 @@ import { after, test } from 'node:test';
 import { reply, say } from '@fwa/evals';
 import { offline, send, settled, startHost } from './support.ts';
 
-const host = await startHost({ access: 'local-key', agent: 'scripted', provider: 'anthropic', configure: () => undefined, upstream: offline });
+const host = await startHost({ access: 'local-key', decisions: { kind: 'Off' }, agent: 'scripted', provider: 'anthropic', configure: () => undefined, upstream: offline });
 after(() => host.close());
 
 test('7.3 on the browser: the server restarted under another session name is refused the session the browser holds, saying how to go on; under the first name it continues', { timeout: 300_000 }, async () => {

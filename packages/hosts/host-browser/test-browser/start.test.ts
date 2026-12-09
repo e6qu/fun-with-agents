@@ -15,7 +15,7 @@ test('section 11 on the browser: served from an origin other than the one the co
   const [named, served, sandbox] = [await freePort(), await freePort(), await freePort()];
   const origin = (port: number): string => `http://127.0.0.1:${port}`;
   // The configuration names one app origin; the files are served at another.
-  const configText = browserConfig({ access: 'local-key', provider: 'anthropic', configure: () => undefined }, { app: origin(named), sandbox: origin(sandbox), relay: '' });
+  const configText = browserConfig({ access: 'local-key', decisions: { kind: 'Off' }, provider: 'anthropic', configure: () => undefined }, { app: origin(named), sandbox: origin(sandbox), relay: '' });
   const host = await startBrowserHost({
     configText,
     session: 'test',

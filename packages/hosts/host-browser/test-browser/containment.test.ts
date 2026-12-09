@@ -17,7 +17,7 @@ import { call, reply, say } from '@fwa/evals';
 import { engineName, openContext } from './engine.ts';
 import { RELAY_TOKEN, agentWorker, offline, realmWorker, send, settled, startHost, stops, stored, toolResults } from './support.ts';
 
-const host = await startHost({ access: 'relay', agent: 'scripted', provider: 'anthropic', configure: () => undefined, upstream: offline });
+const host = await startHost({ access: 'relay', decisions: { kind: 'Off' }, agent: 'scripted', provider: 'anthropic', configure: () => undefined, upstream: offline });
 after(() => host.close());
 const page = await host.open();
 

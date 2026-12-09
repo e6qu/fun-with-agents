@@ -13,7 +13,7 @@ import { largeStorageSkip } from './engine.ts';
 import { agentWorker, offline, realmWorker, startHost } from './support.ts';
 import type { ConformanceHooks } from './web/conformance-hooks.ts';
 
-const host = await startHost({ access: 'local-key', agent: 'conformance', provider: 'anthropic', configure: () => undefined, upstream: offline });
+const host = await startHost({ access: 'local-key', decisions: { kind: 'Off' }, agent: 'conformance', provider: 'anthropic', configure: () => undefined, upstream: offline });
 after(() => host.close());
 const page: Page = await host.open();
 
