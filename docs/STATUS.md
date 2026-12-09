@@ -43,7 +43,7 @@ there.
 | WASI tools (D5): `awk`, `diff`, `sqlite3`. Node, Deno, Chromium | Pinned in `sandbox/wasm-tools/pins.json`, rebuilt bit for bit by `build/wasi/build.sh`, hashes checked in CI and at realm start ([details](#wasi-tools)) |
 | Python packages: `install` from the pinned Pyodide lock file. Node, Deno, Chromium | End to end with numpy, scipy's `scipy.linalg.solve`, and libopenblas through `ctypes` ([details](#python-and-wheels)) |
 | Git over HTTPS (7.5): `git_fetch`, `git_push` | Against the system's `git upload-pack` and `receive-pack` under the real proxy, checked with `git fsck`; `BranchNotCreatedHere` (L1) in `evals/test/git.test.ts`; the agent process killed once the remote has served a push or a fetch, on Node and Deno, in `evals/test/git-kill.test.ts` |
-| Named sandboxes (28, D49): `fwa sandbox create`, `start`, `stop`, `status`, `list`, `verify`; `--sandbox --sandboxes` on every session command. Node and Deno | `evals/test/sandbox-shared.test.ts` (two sessions at once, a rewind announced, hard kills, a SIGKILLed sandbox restarted, the refusals), `test-node/sandbox-socket.test.ts` (C1), `test-node/cli-sandbox.test.ts`, `test-deno/sandbox-cli.test.ts` |
+| Named sandboxes (28, D49): `fwa sandbox create`, `start`, `stop`, `status`, `list`, `verify`; `--sandbox --sandboxes` on every session command. Node and Deno | `evals/test/sandbox-shared.test.ts` (two and four sessions at once, a rewind announced, hard kills, a SIGKILLed sandbox restarted, the refusals), `test-node/sandbox-socket.test.ts` (C1), `test-node/cli-sandbox.test.ts`, `test-deno/sandbox-cli.test.ts` |
 | `fwa sandbox verify` (30.7). Node and Deno | Each check passes only on the permission model's refusal; with the confinement weakened, the checks it no longer holds fail (`test-node/sandbox-verify.test.ts`) |
 | Local checkout and rewind (30.1, 30.4, PJ1, PJ6): `fwa import`, `diff`, `export`, `turns`, `rewind`, also in a named sandbox and over the channel. Node and Deno | `evals/test/checkout.test.ts`, `test-node/cli-project.test.ts`: an import against `git ls-files`, `git apply` of an exported patch with a binary file, SIGKILL at each step of a rewind and an import |
 | Turn snapshots, content-defined chunks, retention (6.2, 6.3, 30.4). Every host | `core/test/turn-snapshots.test.ts`; kills at each retention step in `workspace-host/test/node.test.ts` |
@@ -799,9 +799,9 @@ Decided where the owner did not answer; each is easy to change.
   (C1.1).
 - `fwa sandbox verify` on macOS; a realm that could reach the network failing the network checks.
 - macOS and Windows: the socket path limit is Linux's 107 bytes; macOS allows 103.
-- More than two sessions at once; fairness under load; a served session in a named sandbox opened
-  in a browser; two builds in one sandbox; a notice delivered twice after a crash; the sandbox
-  process's heap (no budget covers it).
+- Fairness under load (four sessions at once are tested, not timed); a served session in a named
+  sandbox opened in a browser; two builds in one sandbox; a notice delivered twice after a crash;
+  the sandbox process's heap (no budget covers it).
 
 ### The Cloudflare host
 
