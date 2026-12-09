@@ -1,7 +1,9 @@
 // A local `workerd` configuration for a built host (Node-side): the agent's
-// Worker with its Durable Object namespace, the Worker loader and the service
-// binding to the egress Worker; the egress Worker with the configuration and
-// the secrets as its bindings. This is how the host runs on this machine for
+// Worker with its Durable Object namespace, the Worker loader, the service
+// binding to the egress Worker and its static assets; the egress Worker with
+// the configuration and the secrets as its bindings. The platform serves a
+// deployment's static assets itself; here a Worker stands in for it, over
+// the directory the build wrote. This is how the host runs on this machine for
 // its tests. It is not a deployment, and it contacts no Cloudflare service.
 
 import type { BuiltHost, WorkerModule } from './build.ts';
@@ -44,6 +46,8 @@ const config :Workerd.Config = (
     (name = "agent", worker = .agent),
     (name = "egress", worker = .egress),
     (name = "objects", disk = (path = ${capnpText(run.objects)}, writable = true)),
+    (name = "assets", worker = .assets),
+    (name = "assets-files", disk = (path = ${capnpText(run.built.assets)})),
     ${upstream},
     # The agent's Worker reaches nothing by itself: its only way out is the egress Worker (O3, 24.4).
     (name = "nowhere", network = (allow = [])),
@@ -66,7 +70,17 @@ const agent :Workerd.Worker = (
     (name = "EGRESS_TOKEN", text = ${capnpText(run.egressToken)}),
     (name = "CLIENT_TOKEN", text = ${capnpText(run.clientToken)}),
     (name = "CONFIG", text = ${capnpText(run.configText)}),
+    (name = "ASSETS", service = "assets"),
   ],
+);
+const assets :Workerd.Worker = (
+  modules = [
+    ${modules(run.built.localAssets)},
+  ],
+  compatibilityDate = ${capnpText(compatibilityDate())},
+  compatibilityFlags = ["no_nodejs_compat"],
+  globalOutbound = "nowhere",
+  bindings = [ (name = "FILES", service = "assets-files") ],
 );
 const egress :Workerd.Worker = (
   modules = [

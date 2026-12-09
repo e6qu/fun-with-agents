@@ -19,5 +19,5 @@
     "types": ["node"]
   },
   "include": ["packages/*/*/src/**/*.ts", "packages/*/*/test/**/*.ts", "packages/*/*/test-node/**/*.ts", "packages/*/*/test-deno/**/*.ts", "packages/*/*/test-browser/**/*.ts", "packages/evals/evals/test-a11y/**/*.ts", "packages/hosts/host-browser/test-a11y/**/*.ts", "packages/*/*/test-workerd/**/*.ts", "packages/*/*/test-wasmtime/**/*.ts", "packages/*/*/protected/**/*.ts", "packages/*/*/bench/**/*.ts", "scripts/**/*.ts", "examples/*/src/**/*.ts"],
-  "exclude": ["packages/ui/ui-web/src/dom/**", "packages/hosts/host-browser/src/web/page/**", "packages/hosts/host-browser/src/web/demo/demo-page.ts", "packages/hosts/host-browser/src/web/demo/demo-storage.ts","packages/ui/design/src/index.ts", "packages/ui/design/src/components/**", "packages/ui/design/src/dom/**", "packages/ui/design/src/theme/**", "packages/ui/site/src/web/**"]
+  "exclude": ["packages/ui/ui-web/src/dom/**", "packages/hosts/host-cloudflare/src/page/**", "packages/hosts/host-browser/src/web/page/**", "packages/hosts/host-browser/src/web/demo/demo-page.ts", "packages/hosts/host-browser/src/web/demo/demo-storage.ts","packages/ui/design/src/index.ts", "packages/ui/design/src/components/**", "packages/ui/design/src/dom/**", "packages/ui/design/src/theme/**", "packages/ui/site/src/web/**"]
 }

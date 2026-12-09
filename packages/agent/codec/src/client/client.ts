@@ -92,6 +92,7 @@ export const MAX_CHANNEL_MESSAGE_BYTES = MAX_HTTP_BODY_BYTES;
 export * from './terminal.ts';
 export * from './home.ts';
 export * from './decisions.ts';
+export * from './session-ticket.ts';
 
 /** One event of one conversation, of the kind its conversation is. */
 export type ConversationEvent =

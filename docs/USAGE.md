@@ -283,6 +283,11 @@ ANTHROPIC_API_KEY=... python3 packages/hosts/host-wasmtime/host/host.py session 
 ```
 
 **Cloudflare.** Built and tested in local workerd (`pnpm run test:cloudflare`), deployed nowhere.
+The build writes the agent's Worker, the egress Worker and an `assets` directory: the web client's
+files, for the agent's Worker's static assets (`"assets": { "directory": "assets", "binding":
+"ASSETS", "run_worker_first": ["/sessions/*"] }`). A session's page is at `/sessions/<name>/`; it
+asks for the client token (the Worker's `CLIENT_TOKEN`), or takes it from `#token=` in the address,
+and keeps it for the tab.
 
 ## Demo in the browser
 

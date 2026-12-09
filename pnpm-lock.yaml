@@ -315,6 +315,9 @@ importers:
       '@fwa/self':
         specifier: workspace:*
         version: link:../../agent/self
+      '@fwa/ui-web':
+        specifier: workspace:*
+        version: link:../../ui/ui-web
       '@fwa/wasm-tools':
         specifier: workspace:*
         version: link:../../sandbox/wasm-tools
@@ -331,6 +334,9 @@ importers:
       '@fwa/evals':
         specifier: workspace:*
         version: link:../../evals/evals
+      playwright:
+        specifier: 1.63.0
+        version: 1.63.0
       pyodide:
         specifier: 314.0.8
         version: 314.0.8

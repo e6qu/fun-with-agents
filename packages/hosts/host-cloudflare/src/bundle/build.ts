@@ -1,5 +1,6 @@
 // Building the Cloudflare host (Node-side): the agent's Worker, which carries
-// the workspace Worker it loads as its facet, and the egress Worker. Nothing
+// the workspace Worker it loads as its facet and the web client's page, the
+// egress Worker, and the static assets the page loads (`web-client.ts`). Nothing
 // here deploys anything or contacts a Cloudflare service; `workerd-config.ts`
 // runs what is built in local `workerd`.
 //
@@ -26,6 +27,7 @@ import { isCompiledWheel } from '@fwa/runtime';
 import { quickJsWasmSha256 } from '@fwa/wasm-tools';
 import { amaroForWorkers } from './amaro.ts';
 import { bundleWorker } from './bundle.ts';
+import { buildWebClient } from './web-client.ts';
 import { readLinkage } from './wasm-sections.ts';
 import { compatibilityDate } from './workerd.ts';
 
@@ -36,6 +38,9 @@ export const SHIPPED_PYTHON_PACKAGES: readonly string[] = ['numpy'];
 
 /** The workspace Worker runs without Node's interfaces (owner's decision of 2026-12-01; V10). */
 export const WORKSPACE_FLAGS: readonly string[] = ['no_nodejs_compat'];
+
+/** The directory in `out` that holds the static assets. */
+const ASSETS = 'assets';
 
 export interface BuildOptions {
   /** Where the built Workers are written. */
@@ -66,6 +71,14 @@ export interface WorkerModule {
 
 export interface BuiltHost {
   readonly agent: readonly WorkerModule[];
+  /**
+   * The directory in `out` that holds the static assets: the web client's
+   * code and stylesheets, and their `_headers`. A deployment uploads it as
+   * the agent's Worker's assets (Workers Static Assets, binding `ASSETS`).
+   */
+  readonly assets: string;
+  /** The stand-in for the platform's static assets in local workerd (`assets/local-assets-worker.ts`). */
+  readonly localAssets: readonly WorkerModule[];
   readonly egress: readonly WorkerModule[];
   /** The modules of the workspace Worker, which the agent's Worker carries. */
   readonly workspace: readonly WorkerModule[];
@@ -173,6 +186,7 @@ export const modules = { quickjs, interpreter, interpreterSha256: ${JSON.stringi
 
   // What the agent's Worker was deployed with.
   const self = write('self.json', 'text', selfBundle.encode(readSelfSources('cloudflare', () => options.commit)));
+  const page = await buildWebClient(join(options.out, ASSETS), options.minify);
   const id = hashBytes(new Uint8Array([...workspaceCode, ...new TextEncoder().encode(workspaceModules)])).slice(0, 16);
   const deployment = `import workspaceCode from './workspace.js';
 import workspaceModules from './fwa-workspace-modules.js';
@@ -205,15 +219,19 @@ ${libraries.map((library, index) => `      ${JSON.stringify(library.module)}: l$
   self,
   pythonPackages: ${JSON.stringify(bundled)},
   followQueue: ${JSON.stringify(options.followQueue)},
+  page: ${JSON.stringify(page)},
 };
 `;
   const deploymentModule = write('fwa-deployment.js', 'esModule', deployment);
   const agentMain = write('agent.js', 'esModule', await bundleWorker({ entry: options.agentEntry, external: ['./fwa-deployment.js'], plugins: [], minify: options.minify }));
   const egressMain = write('egress.js', 'esModule', await bundleWorker({ entry: join(here, '../egress/egress-worker.ts'), external: [], plugins: [], minify: options.minify }));
+  const assetsMain = write('local-assets.js', 'esModule', await bundleWorker({ entry: join(here, '../assets/local-assets-worker.ts'), external: [], plugins: [], minify: options.minify }));
 
   return {
     agent: [agentMain, deploymentModule, workspaceMain, workspaceGlue, self, ...binaries],
     egress: [egressMain],
+    assets: ASSETS,
+    localAssets: [assetsMain],
     workspace: [workspaceMain, workspaceGlue, ...binaries],
     pythonPackages: bundled,
   };

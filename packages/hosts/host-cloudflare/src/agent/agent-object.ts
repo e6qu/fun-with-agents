@@ -29,7 +29,9 @@ import type { Fetcher, ObjectNamespace, PlatformWebSocket, WorkerLoader } from '
 import { objectStoreConnection, projectMemoryStore } from '../store/object-sql.ts';
 import { alarmTimers } from './alarm-timers.ts';
 import { ObjectAlarm } from './object-alarm.ts';
-import { CLOSE_POLICY_VIOLATION, admit, attach, attachmentOf, closeSocket, serveSocket, socketHello } from './client-socket.ts';
+import { admit, attach, attachmentOf, closeSocket, serveSocket } from './client-socket.ts';
+import { CLOSE_POLICY_VIOLATION, socketHello } from './socket-messages.ts';
+import { SESSION_PAGE_PATH, SESSION_SOCKET_PATH } from './session-address.ts';
 import { facetRealm } from './facet-realm.ts';
 import { ticketMatches } from './session-ticket.ts';
 import { imageLimitProblem } from './stored-values.ts';
@@ -51,6 +53,12 @@ export interface AgentEnv {
    * characters. It opens the sessions of this deployment and nothing upstream.
    */
   readonly CLIENT_TOKEN: string;
+  /**
+   * The deployment's static assets (Workers Static Assets): the web client's
+   * code and stylesheets. On the platform they are served without the Worker;
+   * a request for one reaches it only where nothing else does.
+   */
+  readonly ASSETS: Fetcher;
 }
 
 /**
@@ -78,9 +86,6 @@ const SIGNALS_KEPT = 10_000;
  * signals pass the redaction of its secrets.
  */
 const NO_SECRETS_HERE = (text: string): string => text;
-
-/** Where a session's object is asked for: `/sessions/<name>/connect`. */
-const SESSION_PATH = /^\/sessions\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/connect$/;
 
 /** The WebSocket close codes for a binary message and for a session that failed (RFC 6455, 7.4.1). */
 const CLOSE_UNSUPPORTED_DATA = 1003;
@@ -250,7 +255,7 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
     }
 
     async fetch(request: Request): Promise<Response> {
-      const match = SESSION_PATH.exec(new URL(request.url).pathname);
+      const match = SESSION_SOCKET_PATH.exec(new URL(request.url).pathname);
       if (match === null || match[1] === undefined) return new Response('not found', { status: 404 });
       if (request.headers.get('upgrade') !== 'websocket') return new Response('the client protocol is spoken over a WebSocket here', { status: 426 });
       if (crossOrigin(request)) return new Response("a WebSocket is accepted only from a page of this deployment's own origin", { status: 403 });
@@ -381,24 +386,43 @@ export function agentObject(providers: () => readonly ModelProvider[]): new (ctx
 }
 
 /**
- * Sends a request for a session to its object, once the Worker has checked
- * what it can without one. Naming an object is what creates it, so a request
- * is refused here, before `idFromName`, unless it is an upgrade from no other
- * origin that carries the session's ticket (21.4): without the client token
- * no object is created, whatever names are asked for. The object checks the
- * upgrade and the origin again, and the token itself in the socket's first
- * message.
+ * What the agent's Worker answers (21.4). At a session's address,
+ * `/sessions/<name>/`, the web client's page, which opens the session's
+ * socket. At `/sessions/<name>/connect`, the session's object, once the Worker
+ * has checked what it can without one: naming an object is what creates it,
+ * so a request is refused here, before `idFromName`, unless it is an upgrade
+ * from no other origin that carries the session's ticket. Without the client
+ * token no object is created, whatever names are asked for. The ticket is
+ * checked before the upgrade, so that a page, which cannot see why its
+ * socket did not open, can ask the same address over HTTP and be told 401
+ * when the ticket is wrong. The object checks the upgrade and the origin
+ * again, and the token itself in the socket's first message. Anything else is
+ * the deployment's static assets.
  */
-export async function routeToSession(request: Request, env: AgentEnv): Promise<Response> {
+export async function routeRequest(request: Request, env: AgentEnv): Promise<Response> {
   const url = new URL(request.url);
-  const match = SESSION_PATH.exec(url.pathname);
-  if (match === null || match[1] === undefined) return new Response('not found', { status: 404 });
-  if (request.headers.get('upgrade') !== 'websocket') return new Response('the client protocol is spoken over a WebSocket here', { status: 426 });
+  const page = SESSION_PAGE_PATH.exec(url.pathname);
+  if (page !== null && page[1] !== undefined) {
+    if (page[2] === '') return new Response(null, { status: 308, headers: { location: `/sessions/${page[1]}/${url.search}` } });
+    if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('only GET and HEAD', { status: 405, headers: { allow: 'GET, HEAD' } });
+    const headers = {
+      'content-type': 'text/html; charset=utf-8',
+      'content-security-policy': deployment.page.contentSecurityPolicy,
+      'x-content-type-options': 'nosniff',
+      // A deployment names its files by their content: a page kept from an earlier one would ask for files that are gone.
+      'cache-control': 'no-store',
+      'referrer-policy': 'no-referrer',
+    };
+    return new Response(request.method === 'HEAD' ? null : deployment.page.html, { headers });
+  }
+  const match = SESSION_SOCKET_PATH.exec(url.pathname);
+  if (match === null || match[1] === undefined) return env.ASSETS.fetch(request);
   if (crossOrigin(request)) return new Response("a WebSocket is accepted only from a page of this deployment's own origin", { status: 403 });
   const name = match[1];
   const ticket = url.searchParams.get('ticket');
   if (ticket === null || !(await ticketMatches(env.CLIENT_TOKEN, name, ticket))) {
     return new Response(`a session's socket is opened at /sessions/${name}/connect?ticket=<its ticket>, made with the client token (21.4)`, { status: 401 });
   }
+  if (request.headers.get('upgrade') !== 'websocket') return new Response('the client protocol is spoken over a WebSocket here', { status: 426 });
   return env.AGENT.get(env.AGENT.idFromName(name)).fetch(request);
 }

@@ -27,4 +27,10 @@ export interface Deployment {
   readonly pythonPackages: readonly BundledWheel[];
   /** How many frames may wait for one follower of a conversation before it is ended (A4). */
   readonly followQueue: number;
+  /**
+   * The web client's page, which the Worker sends at each session's address
+   * (21.4), and its content security policy. The files it loads are the
+   * deployment's static assets.
+   */
+  readonly page: { readonly html: string; readonly contentSecurityPolicy: string };
 }

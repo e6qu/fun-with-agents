@@ -2499,8 +2499,10 @@ files as a tree. Bug records and pull requests link back to the conversations th
   - The ticket is the HMAC-SHA256 of the session's name (after a fixed context string)
     keyed with the client token, in base64url. The agent's Worker checks it with the
     platform's HMAC verification before naming the session's Durable Object. It refuses
-    a request without a valid ticket with 401, a non-upgrade with 426 and another origin
-    with 403, creating no object for any of them.
+    another origin with 403, a request without a valid ticket with 401 and, with a
+    valid one, a non-upgrade with 426, creating no object for any of them. The ticket is
+    checked before the upgrade so that a page, which cannot see why its socket did not
+    open, can ask the same address over HTTP: 401 says the token is wrong.
   - A ticket needs no store read on connect, only the token every client holds. It
     admits nothing by itself: it is bound to one name, does not reveal the token, and
     the socket still presents the token.
@@ -2515,6 +2517,23 @@ files as a tree. Bug records and pull requests link back to the conversations th
     instance while the hibernating socket stays open (or sooner, at its next message or
     the next upgrade). At most sixteen wait at once; one more upgrade is refused with 503.
   - A binary message closes the socket with 1003, a call that does not parse with 1008.
+  - **The web client on Cloudflare.** The agent's Worker sends the page at the session's
+    address, `/sessions/<name>/` (`/sessions/<name>` is redirected there with 308), with
+    its content security policy and `no-store`; sending it names no object. The page signs the ticket with WebCrypto from the token the gate
+    took, opens the socket and speaks the browser host's encodings over it, as that
+    host's page does over its port. A socket that closed before it opened is asked
+    about over HTTP; 401 has the gate ask for the token again. There is no home and no
+    HTTP route.
+  - The page's code and stylesheets are the deployment's static assets (Workers Static
+    Assets, binding `ASSETS`), which the platform serves without the Worker. The type of
+    a static file comes from its name, so the client is bundled into JavaScript at
+    build time. Every file is named by its content, and its `_headers` keep it for a
+    year (`immutable`) with `nosniff`. The page is not an asset, since it carries its
+    policy, and a page kept from an earlier deployment would name files that are gone.
+    A deployment's assets configuration is `{ "directory": "assets", "binding": "ASSETS",
+    "run_worker_first": ["/sessions/*"] }`; any other request reaching the Worker is
+    passed to `ASSETS`. In local workerd a Worker stands in for the platform over the
+    same directory, applying the same `_headers`.
 - **The terminal is a view** of the conversation's program runs, from its events: what
   ran, the output, and whether it exited with 0 (any other ending is in the output's
   first line, as the model was shown it). A run's output is logged once, when it ends. A
@@ -2523,6 +2542,7 @@ files as a tree. Bug records and pull requests link back to the conversations th
 - **The web client is the repository's own source.** The server sends the client's
   modules, and the pure packages they import, with types removed and nothing else
   changed, so the browser parses events with the codecs the server encoded them with.
+  On Cloudflare the same modules are bundled, for the reason above.
   The page uses the WebSocket for every call. What it shows is a fold over the open
   conversation's events, so a reloaded tab shows what the one before showed (A3). Its
   content security policy allows scripts and styles from the server alone.
