@@ -5,11 +5,13 @@
 // workspace filesystem.
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { DEFAULT_EXAMPLE, exampleConfig } from '@fwa/evals';
+import { sqlStoreConformanceCases, storeConformanceCases } from '@fwa/runtime/conformance';
 import { HOST, host, hostFails, script, session, tempDirectory, testBuild, toolResults, writeConfig } from './support.ts';
 
 const config = exampleConfig(DEFAULT_EXAMPLE);
@@ -34,6 +36,71 @@ test('P5: the agent edits a file in its workspace, both running as components un
   assert.deepEqual(toolResults(second.events).slice(-1), ['Succeeded: hello world']);
   assert.equal(second.events.filter((event) => event.kind === 'user_message').length, 2, 'the log holds both turns');
   process.stderr.write(`wasmtime timings, first open: ${JSON.stringify(first.timings)}\nreopened: ${JSON.stringify(second.timings)}\n`);
+});
+
+/** A command the shell cannot hear a kill in: a regular expression that backtracks for far longer than any test. */
+const UNSTOPPABLE = "printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n' | grep -E '^(a+)+b$'";
+
+/** Whether the session's log holds a committed call of `tool`, read as another process reads a store in use. */
+function called(directory: string, tool: string): boolean {
+  let db: DatabaseSync;
+  try {
+    db = new DatabaseSync(join(directory, 'session.sqlite'), { readOnly: true });
+  } catch {
+    return false;
+  }
+  try {
+    const rows = db.prepare("SELECT body FROM events WHERE actor = 'main' AND kind = 'tool_call'").all();
+    return rows.some((row) => typeof row['body'] === 'string' && row['body'].includes(`"tool":"${tool}"`));
+  } catch {
+    // Not made yet.
+    return false;
+  } finally {
+    db.close();
+  }
+}
+
+test('P5, K1 on wasmtime: the host killed while a program runs; reopened, the session goes on from its log, the program is recorded as killed and started again (8.6)', { timeout: 900_000 }, async () => {
+  const build = await testBuild();
+  const directory = tempDirectory('kill');
+  // A short program limit, so the program started again on recovery ends at it.
+  const PROGRAM_LIMIT_MS = 10_000;
+  const limited = JSON.parse(config);
+  limited.processLimits.wallMs = PROGRAM_LIMIT_MS;
+  const configPath = writeConfig(directory, JSON.stringify(limited));
+  const first = script([{ call: 'c1', tool: 'write_file', args: { path: 'kept.txt', content: 'kept' } }], [{ call: 'c2', tool: 'shell', args: { command: UNSTOPPABLE } }], [{ say: 'Stopped searching.' }]);
+  const running = spawn('python3', [HOST, 'session', '--build', build.directory, '--dir', directory, '--config', configPath, '--session', 'test', '--send', first], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let errors = '';
+  running.stderr.setEncoding('utf8');
+  running.stderr.on('data', (chunk: string) => (errors += chunk));
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => running.once('close', (code, signal) => resolve({ code, signal })));
+  try {
+    for (const started = Date.now(); !called(directory, 'shell'); ) {
+      if (running.exitCode !== null) throw new Error(`the host ended before the shell was called:\n${errors}`);
+      if (Date.now() - started > 600_000) throw new Error('the shell was not called within ten minutes');
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    // The command is running in the realm component, well inside its limit; the whole host goes, and records nothing more.
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    running.kill('SIGKILL');
+    assert.deepEqual(await exited, { code: null, signal: 'SIGKILL' });
+  } finally {
+    running.kill('SIGKILL');
+  }
+  assert.equal(called(directory, 'shell'), true);
+
+  const second = await session(directory, configPath, [script([{ call: 'c3', tool: 'read_file', args: { path: '/workspace/kept.txt' } }], [{ say: 'It is still there.' }])]);
+  const seen = second.events.map((event) => (event.kind === 'tool_result' || event.kind === 'stopped' ? JSON.stringify(event).slice(0, 300) : event.kind)).join('\n');
+  // The interrupted turn is resumed and completed, then the new one.
+  assert.deepEqual(second.stops, ['Completed'], seen);
+  assert.equal(second.events.filter((event) => event.kind === 'stopped').length, 2, seen);
+  // The program that was running is recorded as killed and started again, from the one call that asked for it.
+  assert.equal(second.events.filter((event) => event.kind === 'process_killed').length, 1, seen);
+  assert.equal(second.events.filter((event) => event.kind === 'tool_call' && JSON.stringify(event).includes('"tool":"shell"')).length, 1, seen);
+  assert.equal(second.events.filter((event) => event.kind === 'tool_result' && JSON.stringify(event).includes('"call":"c2"')).length, 1, seen);
+  // What was committed before the kill is there.
+  assert.equal(toolResults(second.events).at(-1), 'Succeeded: kept', seen);
+  assert.equal(second.events.filter((event) => event.kind === 'user_message').length, 2, 'the log holds both turns');
 });
 
 test('P5: the realm component imports its database and WASI, and no network; only the agent imports wasi:http', async () => {
@@ -187,14 +254,25 @@ test('P5: a configuration with a program hook does not open where the agent has 
   assert.match(failed.stderr, /this host cannot run program hooks .* deny-all/);
 });
 
-test('V4 on wasmtime: the workspace conformance suite passes on the BlockStore the realm component uses, over the host\'s SQLite', { timeout: 900_000 }, async () => {
+/** For counting a suite's cases: none of them is run, so none opens a store. */
+function unused(): never {
+  throw new Error('a case was run while its suite was counted');
+}
+
+test('V4 on wasmtime: the workspace, Store and fact graph conformance suites pass on the connections the components use, over the host\'s SQLite', { timeout: 900_000 }, async () => {
   const build = await testBuild();
   const lines = host(['conformance', '--component', build.conformance.path, '--dir', tempDirectory('conformance')]);
   const cases = lines.filter((line): line is { name: string; passed: boolean; error?: string } => typeof line === 'object' && line !== null && 'passed' in line);
-  assert.ok(cases.length >= 38, `only ${cases.length} cases ran`);
   const failed = cases.filter((entry) => !entry.passed);
   assert.deepEqual(failed, [], failed.map((entry) => `${entry.name}: ${entry.error ?? ''}`).join('\n'));
-  process.stderr.write(`wasmtime conformance: ${cases.length} of ${cases.length} cases passed\n`);
+  // Every case of each suite ran: as many as the suite has on Node.
+  const store = cases.filter((entry) => entry.name.startsWith('Store: ')).length;
+  const facts = cases.filter((entry) => entry.name.startsWith('SqlStore: ')).length;
+  const workspace = cases.length - store - facts;
+  assert.equal(store, storeConformanceCases(unused).length, 'the Store suite');
+  assert.equal(facts, sqlStoreConformanceCases(unused).length, 'the fact graph\'s suite');
+  assert.ok(workspace >= 38, `only ${workspace} workspace cases ran`);
+  process.stderr.write(`wasmtime conformance: ${cases.length} of ${cases.length} cases passed (workspace ${workspace}, Store ${store}, fact graph ${facts})\n`);
 });
 
 test('24.3 on wasmtime: a secret named with --secret and not set is refused before anything starts, not left out', () => {
