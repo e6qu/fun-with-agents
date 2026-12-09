@@ -145,9 +145,11 @@ export function fakeActions(options: FakeActionsOptions): FakeActions {
     if (request.method === 'POST' && url.pathname === `${workflow}/dispatches`) {
       const body: unknown = JSON.parse(await request.text());
       if (typeof body !== 'object' || body === null || !('ref' in body) || typeof body.ref !== 'string' || !('inputs' in body) || !isInputs(body.inputs)) return json(422, { message: 'Invalid request' });
-      dispatches.push({ ref: body.ref, inputs: body.inputs });
-      // As `run-name` in `evaluate.yml` names it.
-      const title = `evaluate ${body.inputs['candidate'] ?? ''} against ${body.inputs['base'] ?? ''}`;
+      const inputs = body.inputs;
+      dispatches.push({ ref: body.ref, inputs });
+      // As `run-name` in `evaluate.yml` names it: every input.
+      const input = (name: string): string => inputs[name] ?? '';
+      const title = `evaluate ${input('candidate')} against ${input('base')} for ${input('target')} with ${input('config')} set ${input('set')} layers ${input('layer')} arms ${input('arm')} runs ${input('runs')}`;
       runs = [{ id: 1000 + runs.length, title, branch: body.ref, status: 'queued', conclusion: null, artifact: null }, ...runs];
       return new Response(null, { status: 204 });
     }

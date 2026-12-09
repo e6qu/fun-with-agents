@@ -1884,8 +1884,13 @@ As built:
     - The workflow, harness, graders, held-out tasks and evaluation configuration are
       the default branch's. It runs the unchanged agent and the candidate, each as an
       unprivileged user, applies the acceptance rule and uploads the verdict.
-    - The session finds the run by its title, which names both commits, and takes a
-      verdict only from a run of that workflow on that branch naming the same commits.
+    - The session finds the run by its title, which names every input: both commits,
+      the target and the selection. It takes a verdict only from a run of that workflow
+      on that branch with that title, and only one naming the same commits. The
+      workflow's first step fails a run whose inputs hold white space or are not of
+      their form, so a run that succeeds has a title no other inputs give, and a run
+      for the same commits with another target or selection is not taken for this one.
+      A title the host shortens is never found, and the evaluation fails.
     - The download is redirected to another host, named in the setting, to which no
       secret is bound.
     - A run still not listed `runListedWithinMs` after the request has failed: the

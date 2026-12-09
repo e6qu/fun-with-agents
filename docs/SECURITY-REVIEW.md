@@ -32,7 +32,7 @@ configurations.
 | [W7](#w7-a-branchs-own-workflow-can-post-a-passing-check-under-the-protected-path-jobs-name-low-open-needs-the-owner) | A branch's own workflow can post a passing check under the protected-path job's name | low, open: needs the owner |
 | [W8](#w8-the-cloudflare-host-served-every-client-with-no-token-high-on-a-deployment-fixed) | The Cloudflare host served every client with no token | high on a deployment, fixed |
 | [W9](#w9-a-wasmtime-component-could-attach-any-sqlite-file-by-its-path-low-fixed) | A wasmtime component could attach any SQLite file by its path | low, fixed |
-| [W10](#w10-a-ci-verdict-is-matched-to-the-evaluation-by-its-two-commits-only-low-open) | A CI verdict is matched to the evaluation by its two commits only | low, open |
+| [W10](#w10-a-ci-verdict-is-matched-to-the-evaluation-by-its-two-commits-only-low-fixed) | A CI verdict is matched to the evaluation by its two commits only | low, fixed |
 | [C1.1](#c11-a-named-sandboxs-directory-was-not-checked-to-be-its-users-medium-fixed) | A named sandbox's directory was not checked to be its user's | medium, fixed |
 | [C1.2](#c12-the-calls-sent-before-the-token-were-limited-only-in-number-low-fixed) | The calls sent before the token were limited only in number | low, fixed |
 | [C1.3](#c13-the-vendors-sdks-read-variables-of-their-own-low-fixed) | The vendors' SDKs read variables of their own | low, fixed |
@@ -382,13 +382,22 @@ a reachable hole.
 **Done.** Every connection has an authorizer that denies `ATTACH` and `DETACH`. Test:
 `host-wasmtime/test-wasmtime/wasmtime.test.ts`. Commit `359d9d1`.
 
-#### W10. A CI verdict is matched to the evaluation by its two commits only (low, open)
+#### W10. A CI verdict is matched to the evaluation by its two commits only (low, fixed)
 
-The session takes the newest dispatched `evaluate.yml` run whose title and verdict name the
-candidate and the base, so a run for the same commits with another target metric or selection is
+The session took the newest dispatched `evaluate.yml` run whose title and verdict named the
+candidate and the base, so a run for the same commits with another target metric or selection was
 taken as this evaluation's. Starting one needs workflow rights or the repository credential.
-Putting the target and selection in the title and verdict would close it; it changes the
-workflow's inputs and the verdict's format, so it is the owner's.
+
+**Done.** The run's title names every input the workflow is started with, and the session finds
+its run by the title its own inputs give (`runtime/src/evaluation/github-actions.ts`
+`evaluationRunTitle`). The title is made by the default branch's workflow, and the verdict is read
+from that run's own artifact, so the verdict's format did not need to change. The workflow's first
+step fails a run whose inputs hold white space or are not of their form, so no inputs that succeed
+spell another run's title. That step could never have passed: its check that a target is named
+exactly when a base is was a syntax error in bash, so every run failed at once. Tests:
+`evals/test/evaluator-actions.test.ts` (a run of the same commits with another target, layers or
+run count is not taken, and the session starts its own; the step, run by bash, takes the inputs
+the evaluator sends and refuses the others; both fail on the code before).
 
 ### Claims tried and not broken
 
