@@ -564,6 +564,9 @@ four-core machine. No budget is exceeded.
 - **Egress rules** can allow `git-upload-pack` and not `git-receive-pack`, but cannot protect one
   branch (the body names it). A fetch-only role can still read refs. A pack holding a secret fails
   its checksum after redaction (E7).
+- **Large packs**: under the shipped limits (a 10 MB pack, 60 s per tool call), an 8.4 MB pack of
+  incompressible files is fetched in about 3 s and 2.3 MB pushed back in under 1 s, on Node and
+  Deno, from a remote in the same process (`evals/test/git.test.ts`).
 
 ### Browser host
 
@@ -791,8 +794,7 @@ Decided where the owner did not answer; each is easy to change.
   client library; how a real vendor answers an inserted output limit; the proxy under load. No real
   2026-07-28 MCP server was called by our client. See [INTEROP.md](INTEROP.md) per client.
 - **Git**: a real hosting service (redirects, wrong credentials, size limits, servers other than
-  git 2.43); packs over a few megabytes against
-  `deadlines.runTool`.
+  git 2.43); packs near the limit over a slow network.
 - **Observability**: an OpenTelemetry Collector reading the files (a test checks the fields it
   reads), also across rotation; Workers Logs and `wrangler tail`; the volume of a long session's
   files; the cost of a synchronous append per signal on a slow disk.
