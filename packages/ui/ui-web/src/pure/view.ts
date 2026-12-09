@@ -118,6 +118,11 @@ export interface ConversationView {
   /** Model text that is still streaming. It is replaced by the message once that is stored. */
   readonly streaming: string;
   readonly activity: 'Idle' | 'Working' | 'Stopped';
+  /**
+   * How many times it has stopped: each turn's end, and a workflow's. A turn
+   * can begin and end in one batch of events, where its working is never seen.
+   */
+  readonly stops: number;
   readonly todo: readonly TodoItem[];
   /** The agent's plan (20.8), with what it handed on and how each of those ended; none while it has written none. */
   readonly plan: PlanRecord | undefined;
@@ -222,6 +227,7 @@ export function emptyView(conversation: ActorId): ConversationView {
     items: [],
     streaming: '',
     activity: 'Idle',
+    stops: 0,
     todo: [],
     plan: undefined,
     nodes: [],
@@ -474,6 +480,7 @@ interface Draft {
   readonly nodes: Map<string, WorkflowNodeRow>;
   streaming: string;
   activity: ConversationView['activity'];
+  stops: number;
   todo: readonly TodoItem[];
   plan: PlanRecord | undefined;
   tokens: { input: number; output: number; cacheRead: number; cacheWrite: number };
@@ -754,6 +761,7 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
     case 'stopped': {
       draft.streaming = '';
       draft.activity = 'Stopped';
+      draft.stops += 1;
       // A turn the model provider failed has its notice just before, which says the rest.
       const last = draft.items[draft.items.length - 1];
       const text = event.reason.kind === 'Failed' && last !== undefined && last.kind === 'Notice' && last.retry ? 'Stopped: provider error' : describeStop(event.reason);
@@ -815,11 +823,13 @@ function applyWorkflow(draft: Draft, event: WorkflowEvent): void {
       return;
     case 'workflow_finished':
       draft.activity = 'Stopped';
+      draft.stops += 1;
       draft.stopped = event.succeeded ? 'Workflow succeeded' : 'Workflow failed';
       draft.items.push({ kind: 'Stopped', seq, completed: event.succeeded, text: draft.stopped });
       return;
     case 'workflow_halted':
       draft.activity = 'Stopped';
+      draft.stops += 1;
       draft.stopped = `Workflow halted: ${event.reason.detail}`;
       draft.items.push({ kind: 'Stopped', seq, completed: false, text: draft.stopped });
       return;
@@ -855,6 +865,7 @@ export function foldEvents(view: ConversationView, events: readonly client.Conve
     nodes: new Map(view.nodes.map((row) => [row.node, row])),
     streaming: view.streaming,
     activity: view.activity,
+    stops: view.stops,
     todo: view.todo,
     plan: view.plan,
     tokens: view.tokens,
@@ -889,6 +900,7 @@ export function foldEvents(view: ConversationView, events: readonly client.Conve
     items: draft.items,
     streaming: draft.streaming,
     activity: draft.activity,
+    stops: draft.stops,
     todo: draft.todo,
     plan: draft.plan,
     nodes: [...draft.nodes.values()],

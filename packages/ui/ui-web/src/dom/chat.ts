@@ -310,7 +310,8 @@ export class Chat {
   }
 
   render(view: ConversationView, live: boolean): void {
-    const wasWorking = this.view?.activity === 'Working';
+    // Undefined just after a reset, which read the agent's context itself.
+    const stops = this.view?.stops;
     this.view = view;
     const nearEnd = this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < 160;
     const blocks = blocksOf(view.items);
@@ -335,7 +336,7 @@ export class Chat {
     this.streaming.hidden = view.streaming === '';
     this.renderControls();
     // A turn that ended changed what the agent has used.
-    if (wasWorking && view.activity !== 'Working') this.refreshContext(view.conversation);
+    if (stops !== undefined && view.stops !== stops) this.refreshContext(view.conversation);
     this.empty.hidden = !(live && view.conversation === this.context.info.main && view.items.length === 0 && view.streaming === '' && view.activity !== 'Working');
     if (nearEnd) this.scroller.scrollTop = this.scroller.scrollHeight;
   }

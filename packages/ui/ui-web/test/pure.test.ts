@@ -45,8 +45,10 @@ test('a line diff keeps what is the same and marks what changed', () => {
   assert.equal(lineDiff(before, after).filter((line) => line.kind !== 'Added').map((line) => line.text).join('\n'), before);
 });
 
-function agentEvents(lines: readonly string[]): client.ConversationEvent[] {
-  return lines.map((line, seq) => {
+/** Agent events from `from` on, numbered in order. */
+function agentEvents(lines: readonly string[], from = 0): client.ConversationEvent[] {
+  return lines.map((line, index) => {
+    const seq = from + index;
     const parsed = parseJson(client.conversationEvent, `{"kind":"Agent","event":{"seq":${seq},"at":${1000 + seq},${line}}}`);
     if (!parsed.ok) throw new Error(`event ${seq} does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}`);
     return parsed.value;
@@ -82,6 +84,13 @@ test('a conversation view pairs each call with its result, whatever order they f
   const whole = foldEvents(streaming, events.slice(3));
   assert.deepEqual(summary(whole), ['User: Read both.', 'Assistant: Reading.', 'Read /workspace/a [Succeeded] alpha', 'Read /workspace/b [Failed] no such file', 'Stopped Stopped']);
   assert.equal(whole.activity, 'Stopped');
+  assert.equal(partway.stops, 0);
+  assert.equal(whole.stops, 1);
+  // A turn that begins and ends in one batch is counted as well: a page that only saw it stopped before and after still sees it ended.
+  const again = agentEvents(['"kind":"user_message","text":"Again.","images":[],"priority":"Next"', '"kind":"stopped","reason":{"kind":"UserStopped"}'], 7);
+  const twice = foldEvents(whole, again);
+  assert.equal(twice.activity, 'Stopped');
+  assert.equal(twice.stops, 2);
   assert.equal(whole.streaming, '');
   assert.deepEqual(whole.tokens, { input: 10, output: 5, cacheRead: 4, cacheWrite: 0 });
   assert.equal(whole.next, 7);
