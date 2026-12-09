@@ -127,7 +127,8 @@ Parts that cannot yet be used alone:
 
 ### Other hosts
 
-- **Cloudflare (7.3)**, in local workerd only, deployed nowhere. QuickJS, Python with numpy, the
+- **Cloudflare (7.3)**, in local workerd, with a deployment written and taken by Wrangler's dry run
+  but not deployed ([details](#cloudflare-host)). QuickJS, Python with numpy, the
   shell and file tools run; WASI tools and the TypeScript indexer do not. The web client's page is
   served at `/sessions/<name>/`, its files as static assets; in Chromium a wrong token is asked for
   again and the right one opens the session and shows the scripted model's answer, also after a
@@ -211,7 +212,7 @@ Each milestone's exit criterion is in DESIGN 14.
 | M2 | Met on Node and Chromium; WASI tools and shared-library wheels also on Deno. Cloudflare (local): compiled packages bundled at build, numpy used; platform limits untested |
 | M3 | Built on Node. **Not done:** prompt-cache measurements; the with/without-facts comparison run beyond scripted replies and one live run per task |
 | M4 | Met on Node with scripted models, including a workflow killed at each of twelve points. **Not done:** a judge on a real model; MA16's comparison beyond scripted replies |
-| M5 | Node and Deno: server, client protocol, web client, CLI; the exit criterion's graph check is a test. Cloudflare passes its end-to-end tests in local workerd. **Not done:** a Cloudflare deployment |
+| M5 | Node and Deno: server, client protocol, web client, CLI; the exit criterion's graph check is a test. Cloudflare passes its end-to-end tests in local workerd, and a deployment is written that Wrangler's dry run takes. **Not done:** deployed to an account |
 | M6 | Met: a wasm tool not written here runs sandboxed on its declared paths (`evals/test/extensions.test.ts`). No real MCP server was called |
 | M7 | Conformance holds on Node, Deno and Chromium (Firefox and WebKit run the browser's suites); wasmtime for the workspace suite only; Cloudflare (local workerd) through its own tests, the Store and actor-runner suites, and the workspace suite on its journaled store. Security review done |
 | M8 | Met on Node with a scripted model and a stand-in repository host: a seeded fault is recorded and a reviewed pull request opened; a seeded change to the evaluator ends the proposal. **Not done:** a live model; a real repository host or Actions run (`evaluate.yml` has never run); the repository's suites in `/self` |
@@ -525,7 +526,8 @@ four-core machine. No budget is exceeded.
 - **How 3.8 is read where it is silent**: sizes that travel are decimal and gzip at its highest
   level, memory binary; "agent Worker script" applies to every host whose agent is a Worker, as
   served; the core bundle is the core and its codecs bundled alone; Cloudflare's whole upload is
-  printed, not checked ([question](#questions-for-the-owner)); SQLite's own cache (about 2 MiB) is
+  printed here and checked against the platform's limit by the deployment's dry run
+  ([Cloudflare host](#cloudflare-host)); SQLite's own cache (about 2 MiB) is
   outside the page cache; recovery is from process start to an open session of 10,642 events and
   5,000 files, best of nine; startup heap is heap in use after a forced collection, median of
   three, realm and ArrayBuffers not counted.
@@ -657,7 +659,7 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
 - **The egress Worker is the relay's handler**, by service binding with its own token; the agent
   object sends `redirect: 'manual'` and refuses a redirect.
 - **No TypeScript indexer and no `typecheck`**: the compiler would not fit beside the interpreter in
-  10 MB.
+  the workspace budget of 10 MB (3.8).
 - **The static assets are served in local workerd by a Worker standing in for the platform**
   (`host-cloudflare/src/assets/local-assets-worker.ts`): it types files by their extension and
   applies `_headers` as this build writes them. The platform's own serving (its types, its `ETag`
@@ -665,6 +667,27 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
 - **In local workerd the facet runs on its object's thread**: while a program computes, the object
   answers nothing and the hard kill (its timer) cannot fire, so a program that never yields stops
   only cooperatively. Whether a deployed facet shares the thread is not known.
+- **A deployment is written, not made** (`host-cloudflare/src/bundle/deploy-cli.ts`, USAGE): the
+  build laid out as two Workers, each with its `wrangler.json`, uploaded as built (`no_bundle`, each
+  module typed by name). The test runs the commands it prints with the package's pinned Wrangler
+  (4.170.0) and `--dry-run`, which needs no account (`test-workerd/deploy.test.ts`). Wrangler
+  refuses to deploy a Worker without the secrets its configuration requires, so the first deploy
+  is given them in a file (`--secrets-file`) rather than by `secret put` after.
+- **The egress Worker has no address** (`workers_dev` and preview addresses off, no route): only
+  the agent's Worker reaches it, by service binding.
+- **The agent's Worker can reach the network on the platform.** Locally its outbound is
+  `nowhere`; a deployed Worker's own `fetch` cannot be closed by configuration. Its code is this
+  repository's and calls only the egress Worker; the programs, which are not, run in the facet,
+  whose outbound is `null` on both.
+- **Size**: the platform no longer limits a Worker's compressed size; it checks 64 MiB before
+  compression, on every plan (Cloudflare's changelog of 2026-09-04, found by a search, since its pages are not
+  reachable from here; Wrangler 4.170.0 checks the same limit).
+  The agent's Worker is 28.1 MiB (10.7 MiB gzipped), the egress Worker 0.3 MiB.
+- **Local workerd runs the agent's Worker with its deployed flags** (`no_nodejs_compat`); the
+  `experimental` flag it was given before was not needed by anything tested.
+- **A deployed agent's Worker refuses every session when its `CLIENT_TOKEN` is shorter than 32
+  characters**, as the Node server refuses to start; before, a ticket made with any token named an
+  object.
 
 ### wasmtime host
 
@@ -776,18 +799,20 @@ Decided where the owner did not answer; each is easy to change.
 
 ### The Cloudflare host
 
-Out of the tested scope (owner, 2026-12-01): built, tested in local workerd, CI kept; a deployment,
-the limits and the upload size are later work.
+Out of the tested scope (owner, 2026-12-01): built, tested in local workerd, CI kept. A deployment
+is written and dry-run (its upload within the platform's size); deploying it to an account, and the
+limits only the platform applies, are later work.
 
-- The platform: the 128 MB isolate limit, the CPU limit as hard kill, startup and Worker size
-  limits, facets and the Worker loader, the heap budgets.
+- The platform: the 128 MB isolate limit, the CPU limit as hard kill, the startup limit, facets
+  and the Worker loader (both a beta on Workers Paid), the heap budgets, the static assets as the
+  platform serves them, a custom domain.
 - Hibernation (an object with an open realm channel probably cannot hibernate); an alarm waking an
   evicted object.
 - The facet's hard kill (`facets.abort`) ([why](#cloudflare-host)); killing the whole runtime is
   tested.
 - A successful model call through a vendor's SDK; the stand-in refuses every key.
-- The user's terminals: the object answers the `Terminal` call, but no test sends one, and it
-  serves no web client.
+- The user's terminals: the object answers the `Terminal` call, but no test sends one, and the
+  web client's terminal has not been opened on this host.
 
 ### The browser host
 
@@ -836,15 +861,10 @@ the limits and the upload size are later work.
 
 ## Questions for the owner
 
-1. **The Cloudflare host does not fit one Worker of 10 MB.** The agent's Worker carries the
-   workspace Worker as its facet, so the upload is the agent's script, `/self`'s sources and the
-   workspace code: 10.29 MB gzipped. Each part is within 3.8; the platform's 10 MB is not. Leaving
-   the sources out of `/self` (661 KB) would fit, narrowly. Deferred with the rest of [that
-   host](#the-cloudflare-host).
-2. **The repository's test suites in `/self`** (17.2 builds it from `src` only): adding the pure
+1. **The repository's test suites in `/self`** (17.2 builds it from `src` only): adding the pure
    suites would take about 470 KB and 46 files, and would let the agent run them on its checkout
    (V11).
-3. **Open security findings that need the owner**: W4's rest (a fresh user per side and per
+2. **Open security findings that need the owner**: W4's rest (a fresh user per side and per
    evaluation), W7 (a ruleset requiring the protected-path workflow), and a limit on the HTTP
    routes' connections (C1.2).
 

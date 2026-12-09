@@ -6,7 +6,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { none } from '@fwa/core';
-import { SHIPPED_PYTHON_PACKAGES, buildHost } from './build.ts';
+import { AGENT_FLAGS, SHIPPED_PYTHON_PACKAGES, buildHost } from './build.ts';
 import type { WorkerModule } from './build.ts';
 import { scratchDirectory } from './workerd.ts';
 
@@ -29,7 +29,7 @@ export async function measureCloudflareHost(wheels: string): Promise<CloudflareS
     const built = await buildHost({
       out: scratch.path,
       agentEntry: fileURLToPath(new URL('../agent/agent-entry.ts', import.meta.url)),
-      agentFlags: ['no_nodejs_compat'],
+      agentFlags: AGENT_FLAGS,
       pythonPackages: SHIPPED_PYTHON_PACKAGES,
       wheels,
       followQueue: 1000,

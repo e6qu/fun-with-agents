@@ -39,6 +39,12 @@ export const SHIPPED_PYTHON_PACKAGES: readonly string[] = ['numpy'];
 /** The workspace Worker runs without Node's interfaces (owner's decision of 2026-12-01; V10). */
 export const WORKSPACE_FLAGS: readonly string[] = ['no_nodejs_compat'];
 
+/** The agent's Worker, vendor SDKs included, also runs without them (7.3). */
+export const AGENT_FLAGS: readonly string[] = ['no_nodejs_compat'];
+
+/** And so does the egress Worker. */
+export const EGRESS_FLAGS: readonly string[] = ['no_nodejs_compat'];
+
 /** The directory in `out` that holds the static assets. */
 const ASSETS = 'assets';
 

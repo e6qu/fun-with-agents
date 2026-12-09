@@ -282,12 +282,32 @@ node packages/hosts/host-wasmtime/src/components/cli.ts ./wasmtime-out
 ANTHROPIC_API_KEY=... python3 packages/hosts/host-wasmtime/host/host.py session --build ./wasmtime-out --dir ./session --config examples/config.claude.json --session main --secret ANTHROPIC_API_KEY --send "List the files here."
 ```
 
-**Cloudflare.** Built and tested in local workerd (`pnpm run test:cloudflare`), deployed nowhere.
+**Cloudflare.** Built and tested in local workerd (`pnpm run test:cloudflare`); a deployment is
+written and dry-run, but none has been made yet (facets and the Worker loader are a beta on Workers
+Paid).
 The build writes the agent's Worker, the egress Worker and an `assets` directory: the web client's
 files, for the agent's Worker's static assets (`"assets": { "directory": "assets", "binding":
 "ASSETS", "run_worker_first": ["/sessions/*"] }`). A session's page is at `/sessions/<name>/`; it
 asks for the client token (the Worker's `CLIENT_TOKEN`), or takes it from `#token=` in the address,
 and keeps it for the tab.
+
+A deployment is written by `deploy-cli.ts`. Every option is required: two Worker names, the address
+(`workers.dev`, or `custom-domain:<hostname>` for a hostname in a zone of the account), the
+configuration, the wheels of the shipped packages (`bash scripts/fetch-test-wheels.sh` fetches
+them), and the egress Worker's limits. It deploys nothing.
+
+```bash
+node packages/hosts/host-cloudflare/src/bundle/deploy-cli.ts --out ./cloudflare --config my-config.json --agent-name fwa-agent --egress-name fwa-egress --address workers.dev --wheels /opt/toolchains/pyodide-cache/v314.0.8 --follow-queue 1000 --max-request-bytes 4000000 --max-concurrent 8
+```
+
+It prints a `wrangler deploy` command for each Worker, the egress Worker first, using the Wrangler
+this repository pins. Run them with `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` set. Each
+command takes a JSON file of that Worker's secrets, which you write: `EGRESS_TOKEN` and the
+configuration's `secrets.names` for the egress Worker, `CLIENT_TOKEN` and `EGRESS_TOKEN` for the
+agent's. Each token is at least 32 characters, and `EGRESS_TOKEN` is the same value in both files.
+Keep the files out of the repository, and remove them afterwards. The configuration must name only
+tools this host has, so not `run_command`. A session is then at
+`https://<agent name>.<your subdomain>.workers.dev/sessions/<name>/`.
 
 ## Demo in the browser
 

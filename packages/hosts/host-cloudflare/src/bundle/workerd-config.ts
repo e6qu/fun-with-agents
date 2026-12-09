@@ -6,6 +6,7 @@
 // the directory the build wrote. This is how the host runs on this machine for
 // its tests. It is not a deployment, and it contacts no Cloudflare service.
 
+import { EGRESS_FLAGS } from './build.ts';
 import type { BuiltHost, WorkerModule } from './build.ts';
 import { capnpText, compatibilityDate } from './workerd.ts';
 
@@ -59,7 +60,8 @@ const agent :Workerd.Worker = (
     ${modules(run.built.agent)},
   ],
   compatibilityDate = ${capnpText(compatibilityDate())},
-  compatibilityFlags = ${JSON.stringify(['experimental', ...run.agentFlags])},
+  # The flags it is deployed with, and no other (deploy.ts).
+  compatibilityFlags = ${JSON.stringify(run.agentFlags)},
   durableObjectNamespaces = [ (className = "Agent", uniqueKey = "fwa-agent", enableSql = true) ],
   durableObjectStorage = (localDisk = "objects"),
   globalOutbound = "nowhere",
@@ -87,7 +89,7 @@ const egress :Workerd.Worker = (
     ${modules(run.built.egress)},
   ],
   compatibilityDate = ${capnpText(compatibilityDate())},
-  compatibilityFlags = ["no_nodejs_compat"],
+  compatibilityFlags = ${JSON.stringify(EGRESS_FLAGS)},
   globalOutbound = "upstream",
   bindings = [
     (name = "CONFIG", text = ${capnpText(run.configText)}),

@@ -13,7 +13,7 @@ import { none } from '@fwa/core';
 import { DEFAULT_EXAMPLE, exampleConfig } from '@fwa/evals';
 import type { ClientCall, ClientReply } from '@fwa/host-browser/messages';
 import { sessionTicket } from '../../src/agent/session-ticket.ts';
-import { buildHost } from '../../src/bundle/build.ts';
+import { AGENT_FLAGS, buildHost } from '../../src/bundle/build.ts';
 import type { BuiltHost } from '../../src/bundle/build.ts';
 import { scratchDirectory, serve } from '../../src/bundle/workerd.ts';
 import type { Running } from '../../src/bundle/workerd.ts';
@@ -23,10 +23,10 @@ import { CLOUDFLARE_MAX_IMAGE_BYTES } from '../../src/agent/stored-values.ts';
 export const WHEEL_BASE = 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/';
 export const NUMPY_WHEEL = 'numpy-2.4.6-cp314-cp314-pyemscripten_2026_0_wasm32.whl';
 export const SCIPY_WHEEL = 'scipy-1.18.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl';
-const CACHE = process.env['FWA_PYODIDE_WHEEL_CACHE'] ?? '/opt/toolchains/pyodide-cache/v314.0.8';
+export const WHEEL_CACHE = process.env['FWA_PYODIDE_WHEEL_CACHE'] ?? '/opt/toolchains/pyodide-cache/v314.0.8';
 
 export function cachedWheel(name: string): Uint8Array {
-  const file = join(CACHE, name);
+  const file = join(WHEEL_CACHE, name);
   if (!existsSync(file)) throw new Error(`The wheel cache is missing ${name}. Fetch it with: bash scripts/fetch-test-wheels.sh`);
   return readFileSync(file);
 }
@@ -141,9 +141,9 @@ async function startOn(scratch: { readonly path: string; readonly remove: () => 
   const built = await buildHost({
     out,
     agentEntry: fileURLToPath(agent === 'scripted' ? new URL('../workers/scripted-agent.ts', import.meta.url) : new URL('../../src/agent/agent-entry.ts', import.meta.url)),
-    agentFlags: ['no_nodejs_compat'],
+    agentFlags: AGENT_FLAGS,
     pythonPackages: ['numpy'],
-    wheels: CACHE,
+    wheels: WHEEL_CACHE,
     followQueue: 1000,
     commit: none,
     minify: false,
@@ -151,7 +151,7 @@ async function startOn(scratch: { readonly path: string; readonly remove: () => 
   mkdirSync(join(out, 'objects'));
   const config = workerdConfig({
     built,
-    agentFlags: ['no_nodejs_compat'],
+    agentFlags: AGENT_FLAGS,
     configText: cloudflareConfig(),
     egressToken: EGRESS_TOKEN,
     clientToken: CLIENT_TOKEN,
