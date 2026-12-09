@@ -177,9 +177,9 @@ review](SECURITY-REVIEW.md), have regression tests. Open:
   ticket (an HMAC of its name keyed with the client token, 21.4); no client in the repository makes
   one yet.
 - Security findings still open: H1's remainder (accepted under D15), L2, the rest of W4 (a Local
-  candidate under `SameUser` can read the session's secrets), W7 and W10. The fifth pass
-  (2026-12-08) covered the reports a halted workflow sends (K6, K7) and the demo's sessions in one
-  document (32.6); what it did not try is listed in [its section](SECURITY-REVIEW.md#not-tried-3).
+  candidate under `SameUser` can read the session's secrets) and W7. The fifth pass (2026-12-08)
+  covered the reports a halted workflow sends (K6, K7) and the demo's sessions in one document
+  (32.6); what it did not try is listed in [its section](SECURITY-REVIEW.md#not-tried-3).
 
 ## Assumptions (design section 15)
 
@@ -840,8 +840,8 @@ the limits and the upload size are later work.
    suites would take about 470 KB and 46 files, and would let the agent run them on its checkout
    (V11).
 3. **Open security findings that need the owner**: W4's rest (a fresh user per side and per
-   evaluation), W7 (a ruleset requiring the protected-path workflow), W10 (the target and selection
-   in the run's title and verdict), and a limit on the HTTP routes' connections (C1.2).
+   evaluation), W7 (a ruleset requiring the protected-path workflow), and a limit on the HTTP
+   routes' connections (C1.2).
 
 ## The actor contract
 

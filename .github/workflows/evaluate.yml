@@ -35,13 +35,15 @@ name: evaluate
 # evaluates the unchanged agent at `base` and the candidate the same way, one
 # after the other, applies the acceptance rule (17.3) and uploads the verdict
 # with both result logs. The session finds the run by its title, which names
-# both commits, and reads the verdict from the artifact. Neither commit's code
+# every input, and reads the verdict from the artifact. Neither commit's code
 # decides anything here: both are only run, as the candidate's user.
 #
 # This workflow has not been run: there was no key and no runner where it was
 # written.
 
-run-name: evaluate ${{ inputs.candidate }} against ${{ inputs.base }}
+# Every input is in the title: the session finds its run by the title, and a run of the same commits with another
+# target or selection must not be taken for it (W10). The first step fails a run whose inputs could make another's title.
+run-name: evaluate ${{ inputs.candidate }} against ${{ inputs.base }} for ${{ inputs.target }} with ${{ inputs.config }} set ${{ inputs.set }} layers ${{ inputs.layer }} arms ${{ inputs.arm }} runs ${{ inputs.runs }}
 
 on:
   workflow_dispatch:
@@ -112,15 +114,27 @@ jobs:
       BASE_HOME: /opt/fwa-base
       WORK: /opt/fwa-evaluation
     steps:
-      - name: Refuse a candidate or a base that is not a full commit id
+      - name: Refuse inputs that are not what they name, or that could make another run's title
         env:
           CANDIDATE: ${{ inputs.candidate }}
           BASE: ${{ inputs.base }}
           TARGET: ${{ inputs.target }}
+          CONFIG: ${{ inputs.config }}
+          TASK_SET: ${{ inputs.set }}
+          LAYER: ${{ inputs.layer }}
+          ARM: ${{ inputs.arm }}
+          RUNS: ${{ inputs.runs }}
         run: |
           [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]] || { echo "the candidate must be a full commit id"; exit 1; }
           [[ "$BASE" == none || "$BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "the base must be a full commit id or \"none\""; exit 1; }
-          [[ ( "$BASE" == none ) == ( "$TARGET" == none ) ]] || { echo "a target is named exactly when a base is"; exit 1; }
+          [[ ( "$BASE" == none && "$TARGET" == none ) || ( "$BASE" != none && "$TARGET" != none ) ]] || { echo "a target is named exactly when a base is"; exit 1; }
+          [[ "$LAYER" =~ ^(all|[A-Za-z]+(,[A-Za-z]+)*)$ ]] || { echo "the layers must be \"all\" or names separated by commas"; exit 1; }
+          [[ "$ARM" =~ ^(all|[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*)$ ]] || { echo "the arms must be \"all\" or names separated by commas"; exit 1; }
+          [[ "$RUNS" =~ ^(configured|[1-9][0-9]{0,5})$ ]] || { echo "the runs must be \"configured\" or a number"; exit 1; }
+          # The choices are checked by the host; none holds white space, which is what keeps one title to one set of inputs.
+          for value in "$TARGET" "$CONFIG" "$TASK_SET"; do
+            [[ "$value" =~ ^[^[:space:]]+$ ]] || { echo "an input holds white space"; exit 1; }
+          done
 
       - name: Check out the default branch (harness, graders, held-out tasks, configuration)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

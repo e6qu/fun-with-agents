@@ -10,7 +10,9 @@
 // the default branch, which the agent cannot write (18.4); the inputs are the
 // two commits and the configuration's own selection; the verdict is accepted
 // only from a run of that workflow on that branch, started by a dispatch,
-// whose title names both commits, and only when it names them too.
+// whose title names every input it was started with (so a run for the same
+// commits with another target or selection is not this one, W10), and only
+// when the verdict names both commits too.
 
 import { err, jsonPayload, none, ok, some, utf8Decode } from '@fwa/core';
 import type { HttpMethod, Option, Result } from '@fwa/core';
@@ -27,9 +29,28 @@ import { VERDICT_FILE } from '../improve/evaluation.ts';
 
 export type GitHubActionsSettings = Extract<EvaluatorSettings, { readonly kind: 'GitHubActions' }>;
 
-/** The title the workflow gives a run (`run-name` in `evaluate.yml`): how a run is found again after a kill. */
-export function evaluationRunTitle(commit: string, base: string): string {
-  return `evaluate ${commit} against ${base}`;
+/** What the evaluation workflow is started with: its inputs in `evaluate.yml`, every one of them. */
+export interface EvaluationInputs {
+  readonly candidate: string;
+  readonly base: string;
+  readonly config: string;
+  readonly set: string;
+  readonly layer: string;
+  readonly arm: string;
+  readonly runs: string;
+  readonly target: string;
+}
+
+/**
+ * The title the workflow gives a run (`run-name` in `evaluate.yml`), naming
+ * every input: how a run is found again after a kill, and told from a run of
+ * the same commits with another target or selection (W10). The workflow fails
+ * a run whose inputs hold white space, so a run that succeeds has a title no
+ * other inputs give. A title the host shortens is never found, and the
+ * evaluation fails once `runListedWithinMs` has passed.
+ */
+export function evaluationRunTitle(inputs: EvaluationInputs): string {
+  return `evaluate ${inputs.candidate} against ${inputs.base} for ${inputs.target} with ${inputs.config} set ${inputs.set} layers ${inputs.layer} arms ${inputs.arm} runs ${inputs.runs}`;
 }
 
 /** The name of the artifact a run uploads its result log and verdict in. */
@@ -75,11 +96,11 @@ const artifactList = among<{ readonly artifacts: readonly Artifact[] }>({ artifa
 
 interface Dispatch {
   readonly ref: string;
-  readonly inputs: { readonly candidate: string; readonly base: string; readonly config: string; readonly set: string; readonly layer: string; readonly arm: string; readonly runs: string; readonly target: string };
+  readonly inputs: EvaluationInputs;
 }
 const dispatchBody: Codec<Dispatch> = fields<Dispatch>({
   ref: string,
-  inputs: fields<Dispatch['inputs']>({ candidate: string, base: string, config: string, set: string, layer: string, arm: string, runs: string, target: string }),
+  inputs: fields<EvaluationInputs>({ candidate: string, base: string, config: string, set: string, layer: string, arm: string, runs: string, target: string }),
 });
 
 interface Answer {
@@ -138,31 +159,7 @@ export function githubActionsEvaluation(settings: GitHubActionsSettings, reposit
     return parsed.ok ? ok(parsed.value) : err({ kind: 'Lasting', message: `the repository host's answer to "${what}" does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}` });
   };
 
-  /**
-   * The newest run of the workflow, started by a dispatch on the default
-   * branch, whose title names this commit and base. Only the first page is
-   * read: an evaluation asked for is among the latest hundred runs, and one
-   * that is not listed in time has failed (`runListedWithinMs`).
-   */
-  const findRun = async (commit: string, base: string, caller: EvaluationCaller): Promise<Result<Option<Run>, Trouble>> => {
-    const query = `event=workflow_dispatch&branch=${encodeURIComponent(repository.baseBranch)}&per_page=100`;
-    const answer = await send('GET', `${workflow}/runs`, query, none, caller);
-    if (!answer.ok) return answer;
-    const parsed = expect('list the evaluation runs', runList, answer.value);
-    if (!parsed.ok) return parsed;
-    const title = evaluationRunTitle(commit, base);
-    const found = parsed.value.workflow_runs.find(
-      (run) =>
-        run.display_title === title &&
-        run.event === 'workflow_dispatch' &&
-        run.path === `.github/workflows/${settings.workflow}` &&
-        run.head_branch.kind === 'Some' &&
-        run.head_branch.value === repository.baseBranch,
-    );
-    return ok(found === undefined ? none : some(found));
-  };
-
-  const inputs = (commit: string, base: string): Dispatch['inputs'] => ({
+  const inputs = (commit: string, base: string): EvaluationInputs => ({
     candidate: commit,
     base,
     config: settings.suite.config,
@@ -173,6 +170,31 @@ export function githubActionsEvaluation(settings: GitHubActionsSettings, reposit
     runs: 'configured',
     target: settings.suite.target,
   });
+
+  /**
+   * The newest run of the workflow, started by a dispatch on the default
+   * branch, whose title names this commit and base and the configured
+   * selection and target. Only the first page is read: an evaluation asked
+   * for is among the latest hundred runs, and one that is not listed in time
+   * has failed (`runListedWithinMs`).
+   */
+  const findRun = async (commit: string, base: string, caller: EvaluationCaller): Promise<Result<Option<Run>, Trouble>> => {
+    const query = `event=workflow_dispatch&branch=${encodeURIComponent(repository.baseBranch)}&per_page=100`;
+    const answer = await send('GET', `${workflow}/runs`, query, none, caller);
+    if (!answer.ok) return answer;
+    const parsed = expect('list the evaluation runs', runList, answer.value);
+    if (!parsed.ok) return parsed;
+    const title = evaluationRunTitle(inputs(commit, base));
+    const found = parsed.value.workflow_runs.find(
+      (run) =>
+        run.display_title === title &&
+        run.event === 'workflow_dispatch' &&
+        run.path === `.github/workflows/${settings.workflow}` &&
+        run.head_branch.kind === 'Some' &&
+        run.head_branch.value === repository.baseBranch,
+    );
+    return ok(found === undefined ? none : some(found));
+  };
 
   /** The verdict in the run's artifact, with each summary's reference made to point at the run. */
   const verdictOf = async (run: Run, commit: string, base: string, caller: EvaluationCaller): Promise<EvaluationOutcome> => {

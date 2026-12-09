@@ -5,6 +5,7 @@
 // configuration.
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { EffectId, none } from '@fwa/core';
@@ -191,6 +192,39 @@ test('a verdict about another commit, or a ticket of another evaluator, is not e
   assert.match(empty.kind === 'Failed' ? empty.message : '', /holds no verdict\.json/);
 });
 
+test('W10: a run of the same two commits with another target or selection is not this evaluation, and its verdict is not taken', async () => {
+  const { port, actions, caller } = wired();
+  // Someone with workflow rights starts the workflow for the same commits, with other inputs.
+  const dispatch = async (inputs: Readonly<Record<string, string>>): Promise<void> => {
+    const answer = await actions.fetch(`https://${EXAMPLE_REPOSITORY.host}/repos/${EXAMPLE_REPOSITORY.owner}/${EXAMPLE_REPOSITORY.name}/actions/workflows/${EXAMPLE_WORKFLOW}/dispatches`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${TEST_SECRETS.FWA_REPOSITORY_TOKEN}` },
+      body: JSON.stringify({ ref: 'main', inputs }),
+    });
+    assert.equal(answer.status, 204);
+  };
+  // What the example configuration's evaluator asks for, but for one input each.
+  const asked = { candidate: COMMIT, base: BASE_COMMIT, config: 'examples/config.claude.json', set: 'all', layer: 'Tasks,Safety,Regression,Cost', arm: 'all', runs: 'configured', target: 'SolveRate' };
+  const ours = actions.dispatches.length;
+  await dispatch({ ...asked, target: 'CostPerSolved' });
+  await dispatch({ ...asked, layer: 'Tasks' });
+  await dispatch({ ...asked, runs: '1' });
+  for (const run of actions.runs()) actions.finish(run.id, 'success', [verdictFile(accepted(BASE_COMMIT, COMMIT))]);
+  assert.equal(actions.dispatches.length, ours + 3);
+
+  // None of them is taken for this evaluation: it starts its own run, and waits for that one.
+  const ticket = await port.request({ commit: COMMIT, base: BASE_COMMIT, branch: 'b' }, caller);
+  assert.ok(ticket.ok);
+  assert.equal(actions.dispatches.length, ours + 4);
+  assert.deepEqual(await port.read(ticket.value, caller), { kind: 'Pending' });
+  const [run] = actions.runs();
+  assert.ok(run !== undefined && run.status === 'queued');
+  assert.deepEqual(actions.dispatches[ours + 3]?.inputs, asked);
+  assert.equal(run.title, evaluationRunTitle(asked));
+  actions.finish(run.id, 'failure', []);
+  assert.equal((await port.read(ticket.value, caller)).kind, 'Failed', 'the verdict of its own run decides, not one of the others');
+});
+
 test('an evaluation whose run is not listed within the configured bound has failed, with the reason; before that it is pending (17.3, 18.3)', async () => {
   const { port, caller } = wired();
   // Nothing was dispatched for this commit, as when the host accepted a dispatch of a disabled workflow.
@@ -242,7 +276,12 @@ test('the evaluation workflow names its runs, takes its inputs and uploads its v
   const workflow = readFileSync(new URL('../../../../.github/workflows/evaluate.yml', import.meta.url), 'utf8');
   // The title the evaluator finds a run by.
   const title = /^run-name: (.*)$/m.exec(workflow)?.[1] ?? '';
-  assert.equal(title.replace('${{ inputs.candidate }}', 'C').replace('${{ inputs.base }}', 'B'), evaluationRunTitle('C', 'B'));
+  const sample = { candidate: 'C', base: 'B', config: 'K', set: 'S', layer: 'L', arm: 'A', runs: 'R', target: 'T' };
+  assert.equal(title.replace(/\$\{\{ inputs\.([a-z]+) \}\}/g, (_, name: keyof typeof sample) => sample[name]), evaluationRunTitle(sample));
+  // It names every input (W10), and the first step refuses inputs that could make another run's title.
+  assert.deepEqual([...title.matchAll(/\$\{\{ inputs\.([a-z]+) \}\}/g)].map((match) => match[1]).sort(), Object.keys(sample).sort());
+  const firstStep = /^ {6}- name: (.*)$/m.exec(workflow)?.[1] ?? '';
+  assert.match(firstStep, /could make another run's title/);
   // The inputs the evaluator sends are the workflow's inputs, all of them.
   const inputs = /^ {4}inputs:\n((?: {6}.*\n)+)/m.exec(workflow)?.[1] ?? '';
   const names = [...inputs.matchAll(/^ {6}([a-z]+):$/gm)].map((match) => match[1]);
@@ -254,6 +293,43 @@ test('the evaluation workflow names its runs, takes its inputs and uploads its v
   // Started by hand or by the evaluator, never by a push or a pull request; and only on the default branch.
   assert.match(workflow, /^on:\n {2}workflow_dispatch:\n/m);
   assert.match(workflow, /if: github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)/);
+});
+
+test('17.2, W10: the workflow\'s first step takes the inputs the evaluator sends, and refuses those that are not what they name or could make another run\'s title', () => {
+  const workflow = readFileSync(new URL('../../../../.github/workflows/evaluate.yml', import.meta.url), 'utf8');
+  // The step's script, run as the host runs a step: by bash, stopping at the first failure.
+  const step = /^ {6}- name: Refuse inputs[^\n]*\n(?: {8}.*\n)*? {8}run: \|\n((?: {10}.*\n|\n)+)/m.exec(workflow)?.[1];
+  assert.ok(step !== undefined, 'the first step has a script');
+  const script = step.replace(/^ {10}/gm, '');
+  const env = /^ {6}- name: Refuse inputs[^\n]*\n {8}env:\n((?: {10}[A-Z_]+: .*\n)+)/m.exec(workflow)?.[1] ?? '';
+  const variables = Object.fromEntries([...env.matchAll(/^ {10}([A-Z_]+): \$\{\{ inputs\.([a-z]+) \}\}$/gm)].map((match) => [match[2] ?? '', match[1] ?? '']));
+  const sent = { candidate: COMMIT, base: BASE_COMMIT, config: 'examples/config.claude.json', set: 'all', layer: 'Tasks,Safety,Regression,Cost', arm: 'all', runs: 'configured', target: 'SolveRate' };
+  assert.deepEqual(Object.keys(variables).sort(), Object.keys(sent).sort(), 'every input is checked');
+  const run = (inputs: typeof sent): { readonly status: number | null; readonly output: string } => {
+    const environment: Record<string, string> = { PATH: process.env['PATH'] ?? '' };
+    for (const [name, value] of Object.entries(inputs)) environment[variables[name] ?? ''] = value;
+    const ran = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], { env: environment, encoding: 'utf8' });
+    return { status: ran.status, output: `${ran.stdout}${ran.stderr}` };
+  };
+  assert.deepEqual(run(sent), { status: 0, output: '' });
+  assert.deepEqual(run({ ...sent, base: 'none', target: 'none' }), { status: 0, output: '' }, 'the candidate alone');
+  const refused: readonly [Partial<typeof sent>, RegExp][] = [
+    [{ candidate: 'c' }, /the candidate must be a full commit id/],
+    [{ base: 'main' }, /the base must be a full commit id/],
+    [{ base: 'none' }, /a target is named exactly when a base is/],
+    [{ target: 'none' }, /a target is named exactly when a base is/],
+    // Each of these could spell the rest of another run's title.
+    [{ layer: 'Tasks arms all runs 1' }, /the layers must be/],
+    [{ arm: 'all runs 1' }, /the arms must be/],
+    [{ runs: 'configured x' }, /the runs must be/],
+    [{ set: 'all layers Tasks' }, /an input holds white space/],
+    [{ config: 'a b' }, /an input holds white space/],
+  ];
+  for (const [change, why] of refused) {
+    const ran = run({ ...sent, ...change });
+    assert.equal(ran.status, 1, JSON.stringify(change));
+    assert.match(ran.output, why);
+  }
 });
 
 test('17.2, D19: nothing runs as the candidate\'s user while it can still read the default branch\'s checkout, and its package manager is not the candidate\'s choice (second review, W6)', () => {
