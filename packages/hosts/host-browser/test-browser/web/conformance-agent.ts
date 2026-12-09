@@ -204,13 +204,16 @@ register(
     return relayEgressProxy({
       relay: 'https://relay.conformance.example',
       token: () => RELAY_TOKEN,
-      // The browser states the page's origin on the wire, and a page cannot set that header itself (a Request
-      // made here drops it): the relay is handed the call with the header as it would arrive.
+      // The relay is handed the call as it would arrive on the wire. The browser states the page's origin there, and
+      // a page cannot set that header itself (a Request made here drops it). The body arrives as a stream, which a
+      // Request made in Firefox does not have (`body` is undefined there): it is given one from the call's bytes.
       fetch: async (input, init) => {
         const call = new Request(input, init);
         const arriving = new Headers(call.headers);
         arriving.set('origin', RELAY_APP);
+        const bytes = new Uint8Array(await call.arrayBuffer());
         Object.defineProperty(call, 'headers', { value: arriving });
+        Object.defineProperty(call, 'body', { value: bytes.length === 0 ? null : new Response(bytes).body });
         return (await handler)(call);
       },
       parameters: world.parameters,
