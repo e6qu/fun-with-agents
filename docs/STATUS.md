@@ -238,6 +238,9 @@ already describes is not repeated.
   socket open does not hold it up.
 - **The end-of-turn notice** is `chat`'s only. A command that cannot start or fails is a warning in
   the `cli` log; its exit is not awaited.
+- **A Ctrl-C is read once a running program hook ends**: program hooks run on the agent's thread
+  (H3), so one at the end of a turn holds a second Ctrl-C for at most `deadlines.runHook`, after
+  which the process ends with 130. `test-node/cli-session.test.ts`.
 
 ### Deno
 
@@ -769,7 +772,7 @@ Decided where the owner did not answer; each is easy to change.
   `display_title`, the artifact host, the thirty-minute `runListedWithinMs` are guesses); `Local`
   with `OtherUser` or a live provider; `evaluate.yml` live; an evaluation at the configured run
   count.
-- **The command line**: a second Ctrl-C while a turn stops; Ctrl-C read by readline at a terminal;
+- **The command line**: Ctrl-C read by readline at a terminal;
   steering and templates typed by a person (both tested through `script`).
 - **The interfaces of 29.5**: no real pi or ACP client (Zed or another); memory of many ACP
   sessions or long `rpc` sessions.

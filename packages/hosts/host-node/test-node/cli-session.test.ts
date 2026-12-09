@@ -225,6 +225,37 @@ test('K1, M5: Ctrl-C stops the turn that is running, in `run` and in `chat`, and
   }
 });
 
+test('K1, M5: a second Ctrl-C while the turn stops ends the process with 130, once the hook running on the agent\'s thread ends; the session opens again as it was left', async () => {
+  const parent = tempDirectory('cli-interrupt-twice');
+  // A hook told that the turn has ended: the process waits for it while the turn stops. It never answers, and is
+  // ended at the hook's deadline. A program hook runs on the agent's thread (H3), so a Ctrl-C is read once it ends.
+  const HOOK_DEADLINE_MS = 4_000;
+  const config = JSON.parse(readFileSync(CONFIG, 'utf8'));
+  config.hooks.push({ kind: 'Program', name: 'slow-notice', points: ['Notification'], filter: { tools: { kind: 'Any' }, roles: { kind: 'Any' }, hosts: { kind: 'Any' } }, source: 'for (;;) {}' });
+  config.deadlines.runHook = HOOK_DEADLINE_MS;
+  const configFile = join(parent, 'config.json');
+  writeFileSync(configFile, JSON.stringify(config));
+
+  const run = start('hang', ['run', ...session(join(parent, 'run'), configFile), 'Think for a long time.']);
+  try {
+    await run.until(ASKED);
+    run.child.kill('SIGINT');
+    await run.until('! stopped: UserStopped');
+    const pressed = Date.now();
+    run.child.kill('SIGINT');
+    assert.deepEqual(await run.ended, { code: 130, signal: null }, run.stderr());
+    const took = Date.now() - pressed;
+    assert.ok(took < HOOK_DEADLINE_MS + 3_000, `the second Ctrl-C took ${took} ms`);
+    assert.match(run.stderr(), /\^C stopping the turn; Ctrl-C again ends the process/);
+  } finally {
+    run.child.kill('SIGKILL');
+  }
+  // The turn had stopped: the next run has no turn to resume, and its own turn completes.
+  const next = fwa('say', ['run', ...session(join(parent, 'run'), configFile), 'Say done.']);
+  assert.equal(next.status, 0, next.stderr);
+  assert.equal(next.stderr.includes('resuming'), false);
+});
+
 test('M5: help is printed with exit 0, and a command line that is not taken is refused with the reason and the usage', () => {
   for (const line of [['--help'], ['-h'], ['help'], ['run', '--help'], ['sandbox', '--help'], ['sandbox', 'help'], ['relay', '--help']]) {
     const ran = fwa('say', line);
