@@ -1,13 +1,10 @@
 // The git tools under a kill of the whole agent process (design 13, K1, 24.1),
-// with the scripted model and a remote served in process under the real egress
-// proxy. The system's git is run only to make the repository, to serve it and
-// to read back what was pushed; see packages/agent/tools/test/support/git-remote.ts.
-//
-// These run on Node only: the process that is killed serves the remote
-// itself, by running git over a repository outside the session directory,
-// and the permissions an agent process is given on Deno cover neither that
-// directory nor git's own helper programs. The kill of the realm part way
-// through an unpack runs on both (packages/sandbox/workspace-host/test/git.test.ts).
+// with the scripted model and a remote served by the test under the real
+// egress proxy, on Node and Deno. The system's git is run only to make the
+// repository, to serve it and to read back what was pushed; see
+// packages/agent/tools/test/support/git-remote.ts. The agent process reaches
+// the remote over a loopback address (`git-relay.ts`) and kills itself once
+// the remote has served the request the test names, before it hears the answer.
 
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
@@ -16,9 +13,11 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
 import type { ScriptedReply } from '../src/index.ts';
+import { agentProcessReaching } from '@fwa/host-node/testing';
 import { gitText, git, remote, repository } from '../../../agent/tools/test/support/git-remote.ts';
 import type { Repository } from '../../../agent/tools/test/support/git-remote.ts';
-import { log, open, readFile, settled, tempDirectory, toolResults, untilKilled } from '../test/support.ts';
+import { relayRemote } from './git-relay.ts';
+import { log, open, readFile, settled, tempDirectory, toolResults, untilKilled } from './support.ts';
 
 const driver = fileURLToPath(new URL('./git-kill-driver.ts', import.meta.url));
 const HOST = 'git.fixture.example';
@@ -49,9 +48,16 @@ function project(): { repo: Repository; tip: string } {
 
 /** Runs the session in another process until it kills itself after the remote served the request `dieAt` names. */
 async function runUntilKilled(directory: string, config: string, script: readonly ScriptedReply[], repo: Repository, dieAt: string): Promise<void> {
-  const optionsFile = join(directory, 'driver-options.json');
-  writeFileSync(optionsFile, JSON.stringify({ directory, config, script, host: HOST, path: REPO, bare: repo.bare, authorization: AUTHORIZATION, environment: ENVIRONMENT, dieAt }));
-  await untilKilled({ command: process.execPath, args: ['--no-warnings', driver, optionsFile] }, dieAt, 60_000);
+  const relay = await relayRemote(remote({ host: HOST, repositories: { [REPO]: repo.bare }, authorization: AUTHORIZATION }).fetch);
+  try {
+    const configFile = join(directory, 'config.json');
+    const optionsFile = join(directory, 'driver-options.json');
+    writeFileSync(configFile, config);
+    writeFileSync(optionsFile, JSON.stringify({ directory, config, script, relay: relay.address, environment: ENVIRONMENT, dieAt }));
+    await untilKilled(agentProcessReaching(driver, [optionsFile], directory, configFile, [relay.address]), dieAt, 60_000);
+  } finally {
+    await relay.close();
+  }
 }
 
 test('24.1 and K1: the agent is killed after the remote accepted its push; recovered, it pushes again and there is still one commit', async () => {
