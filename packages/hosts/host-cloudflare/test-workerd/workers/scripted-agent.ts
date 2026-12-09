@@ -80,6 +80,8 @@ function counted(namespace: ObjectNamespace): ObjectNamespace {
 export default {
   fetch: (request: Request, env: AgentEnv): Promise<Response> => {
     if (new URL(request.url).pathname === '/test/objects') return Promise.resolve(Response.json({ named: [...named].sort(), reached }));
-    return routeRequest(request, { ...env, AGENT: counted(env.AGENT) });
+    // A test stands in for a deployment given another client token by naming it in this header.
+    const token = request.headers.get('fwa-test-client-token') ?? env.CLIENT_TOKEN;
+    return routeRequest(request, { ...env, AGENT: counted(env.AGENT), CLIENT_TOKEN: token });
   },
 };

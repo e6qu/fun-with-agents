@@ -20,7 +20,7 @@ import { selfBundle } from '@fwa/host-browser/messages';
 import { QUICKJS_STACK_BYTES, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
 import type { HostProfile } from '@fwa/host-node/assemble';
 import { CLOUDFLARE_NO_TYPECHECK } from './no-typecheck.ts';
-import { ClientService, NoticeFanout, RealmClient, consoleTelemetry, observed, observer, sqlStore, tokenDigest, tokenMatches } from '@fwa/runtime';
+import { ClientService, MIN_TOKEN_LENGTH, NoticeFanout, RealmClient, consoleTelemetry, observed, observer, sqlStore, tokenDigest, tokenMatches } from '@fwa/runtime';
 import type { Observer, OpenedRealm, Session } from '@fwa/runtime';
 import type { ModelProvider } from '@fwa/ports';
 import { wasmModuleFrom } from '@fwa/wasm-tools';
@@ -418,6 +418,8 @@ export async function routeRequest(request: Request, env: AgentEnv): Promise<Res
   const match = SESSION_SOCKET_PATH.exec(url.pathname);
   if (match === null || match[1] === undefined) return env.ASSETS.fetch(request);
   if (crossOrigin(request)) return new Response("a WebSocket is accepted only from a page of this deployment's own origin", { status: 403 });
+  // A deployment whose token is too short to be its secret serves no session, rather than one anybody could open.
+  if (env.CLIENT_TOKEN.length < MIN_TOKEN_LENGTH) return new Response(`this deployment's CLIENT_TOKEN is shorter than ${MIN_TOKEN_LENGTH} characters, so it serves no session`, { status: 500 });
   const name = match[1];
   const ticket = url.searchParams.get('ticket');
   if (ticket === null || !(await ticketMatches(env.CLIENT_TOKEN, name, ticket))) {

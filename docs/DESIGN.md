@@ -821,7 +821,7 @@ The browser profile, as built:
   `fwa-browser serve` builds them in memory and serves the two origins at two addresses;
   one address for both is refused, in development too.
 
-The Cloudflare profile, as built (in local workerd only; nothing is deployed):
+The Cloudflare profile, as built (run in local workerd; a deployment is written and dry-run, and nothing is deployed):
 
 - **One Durable Object per session.** Its SQLite holds the event log and, under a prefix,
   the project memory's tables (see STATUS for the departure from 22.8). Timers are kept
@@ -855,9 +855,21 @@ The Cloudflare profile, as built (in local workerd only; nothing is deployed):
   hibernation, one call or answer per message, with the browser host's encodings. A
   socket's follows are kept in its attachment; an instance that did not serve them tells
   the client they ended, so it follows again (A4).
-- **The platform's limits** (128 MB per isolate, CPU time, startup time, script size) are
-  built against local workerd, which enforces none, and are unverified until the host is
-  deployed to an account the owner provides.
+- **A deployment** is two Workers, each a directory with its `wrangler.json` and its modules
+  as built (`deploy-cli.ts` writes them; USAGE). The egress Worker is deployed first and has
+  no address: no `workers.dev`, no preview address, no route. The agent's Worker has the
+  session object's class (SQLite storage, by migration), the Worker loader, the service
+  binding to the egress Worker, the web client's static assets, and the address clients use
+  (`workers.dev` or a custom domain). Both are given the configuration as a variable; the
+  egress Worker holds the configuration's secrets and its own token, the agent's Worker the
+  client token and the egress token. Wrangler deploys neither without its secrets, so each is
+  first deployed with them in a file. Logs are the Workers' console lines, kept by Workers
+  Logs. The agent's Worker refuses every session if its client token is shorter than 32
+  characters.
+- **The platform's limits** (128 MB per isolate, CPU time, startup time) are built against
+  local workerd, which enforces none, and are unverified until the host is deployed to an
+  account the owner provides. The size of each Worker, 64 MiB before compression, is checked
+  by the deployment's dry run.
 
 The wasmtime profile (P5, a stretch), as built:
 

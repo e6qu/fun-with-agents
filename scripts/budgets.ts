@@ -337,7 +337,7 @@ async function bundleLines(): Promise<Line[]> {
     ]),
     measuredLine('Agent Worker script, Cloudflare host (gzipped)', cloudflare.agentScript.gzipped, AGENT_BUNDLE.budgetBytes, kb, [
       `The agent's Worker's script as the Cloudflare host builds it, with the vendors' SDKs, minified: ${kb(cloudflare.agentScript.bytes)}.`,
-      `The same Worker also carries what the build is made of for /self (${kb(cloudflare.self.gzipped)} gzipped) and the workspace Worker it loads as its facet: ${kb(cloudflare.agentWorkerGzipped)} gzipped in all, each module compressed on its own. The platform's limit on a Worker's size is not a budget of 3.8 and is not checked here.`,
+      `The same Worker also carries what the build is made of for /self (${kb(cloudflare.self.gzipped)} gzipped) and the workspace Worker it loads as its facet: ${kb(cloudflare.agentWorkerGzipped)} gzipped in all, each module compressed on its own. The platform's limit on a Worker's size, 64 MiB before compression, is not a budget of 3.8: the deployment's dry run checks it (host-cloudflare/test-workerd/deploy.test.ts).`,
     ]),
     measuredLine('Workspace code on Cloudflare (gzipped)', cloudflare.workspaceGzipped, 10_000_000, kb, [
       `The workspace Worker's script and its binaries, each compressed on its own: ${cloudflare.workspace.map((module) => `${module.name} ${kb(module.gzipped)}`).join(', ')}. Declared packages: ${cloudflare.pythonPackages.join(', ')}.`,

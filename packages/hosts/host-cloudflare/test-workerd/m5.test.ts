@@ -323,7 +323,7 @@ function upgradeStatus(path: string, headers: { readonly [name: string]: string 
   });
 }
 
-test('21.4 on Cloudflare: the Worker names no Durable Object for a request without the ticket of its session, so a caller without the token creates none (third review, browser)', { timeout: 60_000 }, async () => {
+test('21.4 on Cloudflare: the Worker names no Durable Object for a request without the ticket of its session, so a caller without the token creates none (third review, browser); nor for a deployment whose token is too short', { timeout: 60_000 }, async () => {
   const objects = async (): Promise<{ readonly named: readonly string[]; readonly reached: number }> => (await (await fetch(`${host.origin()}/test/objects`)).json()) as { named: string[]; reached: number };
   const before = await objects();
   const ticketOf = async (session: string): Promise<string> => new URL(`http://x${await connectPath(session)}`).searchParams.get('ticket') ?? '';
@@ -338,6 +338,9 @@ test('21.4 on Cloudflare: the Worker names no Durable Object for a request witho
   assert.equal(await upgradeStatus(await connectPath('stranger-seven'), { origin: 'https://attacker.example' }), 403);
   assert.equal(await upgradeStatus('/sessions/../connect', {}), 404);
   assert.equal(await upgradeStatus('/elsewhere', {}), 404);
+  // A deployment given a client token too short to be its secret: a ticket made with that very token opens nothing.
+  const short = 'short-token';
+  assert.equal(await upgradeStatus(`/sessions/stranger-eight/connect?ticket=${await sessionTicket(short, 'stranger-eight')}`, { 'fwa-test-client-token': short }), 500);
   // Not one of them reached the namespace: no name was made into an id, and no object was sent a request.
   assert.deepEqual(await objects(), before);
 

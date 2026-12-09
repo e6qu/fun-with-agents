@@ -22,5 +22,5 @@
     "@fwa/workspace-host": "workspace:*",
     "amaro": "1.1.11"
   },
-  "devDependencies": { "@fwa/evals": "workspace:*", "playwright": "1.63.0", "pyodide": "314.0.8", "workerd": "1.20261129.1" }
+  "devDependencies": { "@fwa/evals": "workspace:*", "playwright": "1.63.0", "pyodide": "314.0.8", "workerd": "1.20261129.1", "wrangler": "4.170.0" }
 }
