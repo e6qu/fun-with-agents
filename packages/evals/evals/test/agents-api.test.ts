@@ -10,8 +10,7 @@ import { test } from 'node:test';
 import { client, parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { none } from '@fwa/core';
-import type { ModelProvider } from '@fwa/ports';
-import { DEFAULT_EXAMPLE, agentNamedIn, call, exampleConfig, reply, say, scriptedProviderByAgent } from '../src/index.ts';
+import { DEFAULT_EXAMPLE, call, exampleConfig, heldProvider, reply, say, scriptedProviderByAgent } from '../src/index.ts';
 import { TOKEN, answerTo, serve, welcomedChannel } from './server-support.ts';
 import type { Served } from './server-support.ts';
 import { settled } from './support.ts';
@@ -165,67 +164,37 @@ test('agents (32.3, UI4): an agent, a child and a workflow are described with wh
   }
 });
 
-/** A provider whose first two calls for `agent` each wait for the test to let them go. */
-function gated(inner: ModelProvider, agent: string): { readonly provider: ModelProvider; readonly entered: Promise<void>[]; readonly release: (() => void)[] } {
-  const entered: Promise<void>[] = [];
-  const enter: (() => void)[] = [];
-  const release: (() => void)[] = [];
-  const released: Promise<void>[] = [];
-  for (let index = 0; index < 2; index += 1) {
-    entered.push(new Promise((resolve) => enter.push(resolve)));
-    released.push(new Promise((resolve) => release.push(resolve)));
-  }
-  let calls = 0;
-  return {
-    entered,
-    release,
-    provider: {
-      name: inner.name,
-      call: async (request, context) => {
-        if (request.purpose !== 'Judge' && agentNamedIn(request.system) === agent && calls < 2) {
-          const index = calls;
-          calls += 1;
-          enter[index]?.();
-          await released[index];
-        }
-        return inner.call(request, context);
-      },
-    },
-  };
-}
-
 test('agents (32.3, UI4): a message reaches a running child in its turn, and a cancel stops it; the parent is told', async () => {
   const scripted = scriptedProviderByAgent('anthropic', {
     main: [reply(call('m1', 'spawn', brief)), reply(call('m2', 'wait', { children: ['main.1'] })), reply(say('Done.'))],
     'main.1': [reply(call('s1', 'write_file', { path: 'child.txt', content: 'from the child\n' })), reply(call('s2', 'write_file', { path: 'more.txt', content: 'more\n' })), reply(say('Written.'))],
   });
-  const gate = gated(scripted.provider, 'main.1');
-  const served = await serve('agents-api-running', gate.provider, undefined, config);
+  const held = heldProvider(scripted.provider, 'main.1', 2);
+  const served = await serve('agents-api-running', held.provider, undefined, config);
   try {
     served.opened.session.send('Delegate it.', 'Next');
-    await gate.entered[0];
+    await held.steps[0]?.reached;
     const running = await value(served, '/v3/conversations/main.1/agent', client.agentInfo);
     assert.ok(running.kind === 'Agent');
     assert.deepEqual(running.message, { kind: 'Allowed' });
     assert.deepEqual(running.cancel, { kind: 'Allowed' });
     const sent = await fetch(`${served.base}/v3/conversations/main.1/messages`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: message('Also write more.txt.') });
     assert.equal(sent.status, 204);
-    gate.release[0]?.();
-    await gate.entered[1];
+    held.steps[0]?.release();
+    const next = await held.steps[1]?.reached;
+    assert.ok(JSON.stringify(next?.items).includes('Also write more.txt.'), 'the message is in the child\'s next request');
+    // The cancel ends the call the child is waiting on: the step is never answered, and nothing releases it.
     const cancelled = await fetch(`${served.base}/v3/conversations/main.1/cancel`, { method: 'POST', headers: auth });
     assert.equal(cancelled.status, 204);
-    gate.release[1]?.();
     assert.deepEqual((await settled(served.opened, 120_000)).phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
-    const asked = scripted.requestsOf('main.1');
-    assert.ok(asked.length >= 2);
-    assert.ok(JSON.stringify(asked[1]?.items).includes('Also write more.txt.'), 'the message is in the child\'s next request');
+    assert.equal(scripted.requestsOf('main.1').length, 1, 'the cancelled step was not answered');
     const child = await value(served, '/v3/conversations/main.1/agent', client.agentInfo);
     assert.ok(child.kind === 'Agent' && child.phase === 'Stopped');
     const main = await value(served, '/v3/conversations/main/agent', client.agentInfo);
     assert.ok(main.kind === 'Agent');
     assert.notEqual(main.children[0]?.status, 'Succeeded', JSON.stringify(main.children));
   } finally {
-    gate.release.forEach((release) => release());
+    held.steps.forEach((step) => step.release());
     await served.close();
   }
 });

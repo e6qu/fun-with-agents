@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { client } from '@fwa/codec';
 import { none, some } from '@fwa/core';
 import type { AgentEvent, DecisionRecord } from '@fwa/core';
-import { DEFAULT_EXAMPLE, HOSTED_DECISION_SERVICE, call, exampleConfig, exampleDecisionHooks, fakeDecisionService, reply, say, scriptedProvider, scriptedProviderByAgent } from '../src/index.ts';
+import { DEFAULT_EXAMPLE, HOSTED_DECISION_SERVICE, call, exampleConfig, exampleDecisionHooks, fakeDecisionService, heldProvider, reply, say, scriptedProvider, scriptedProviderByAgent } from '../src/index.ts';
 import type { ExampleDecisionHook, FakeDecisionService } from '../src/index.ts';
 import { log, open, settled, tempDirectory, toolResults } from './support.ts';
 import type { Opened } from './support.ts';
@@ -185,6 +185,45 @@ test('27.7: a question the user writes is asked of the agents, a child spawned a
     const removed = changed(opened, { kind: 'Remove', hook: written.value.name });
     assert.deepEqual(removed.hooks, []);
   } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('27.7: a question the user writes while a child runs reaches that child at its next step, and acts there', async () => {
+  const service = alwaysYes();
+  const brief = {
+    role: 'implementer',
+    objective: 'Write /workspace/notes.txt.',
+    context: [{ kind: 'Note', text: 'Any text will do.' }],
+    boundaries: { kind: 'WriteScope', paths: ['/workspace'] },
+    output: { kind: 'Text' },
+    acceptance: [{ kind: 'Executable', name: 'nothing', language: 'Python', code: 'pass' }],
+    step_cap: 4,
+    budget: { tokens: 100000, spend_micro_usd: 2000000, wall_ms: 120000 },
+  };
+  const scripted = scriptedProviderByAgent('anthropic', {
+    main: [reply(call('m1', 'spawn', brief)), reply(call('m2', 'wait', { children: ['main.1'] })), reply(say('The child could not write.'))],
+    'main.1': [reply(call('s1', 'write_file', { path: 'notes.txt', content: 'notes' })), reply(say('I was not allowed to write.'))],
+  });
+  const held = heldProvider(scripted.provider, 'main.1', 1);
+  const opened = await open(tempDirectory('settings-running'), config([]), held.provider, service.fetch, ENVIRONMENT);
+  try {
+    opened.session.send('Have a child write notes.', 'Next');
+    // The child runs, its first step not yet answered, with the settings it started with: no hook.
+    await held.steps[0]?.reached;
+    assert.deepEqual(opened.session.stateOf('main.1' as never).decisionSettings.hooks, []);
+    const written = client.decisionHookFromDraft(noWrites(), none);
+    assert.ok(written.ok);
+    changed(opened, { kind: 'Add', hook: written.value });
+    assert.deepEqual(opened.session.stateOf('main.1' as never).decisionSettings.hooks.map((hook) => hook.name), ['no-writes'], 'the running child has the change');
+    held.steps[0]?.release();
+    assert.deepEqual((await settled(opened)).phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    const told = toolResults(scripted.requestsOf('main.1')[1]!.items);
+    assert.match(told[0]!, /The user asked that no file be written in this session/);
+    const asked = decisions([...opened.session.read('main.1' as never, 0, Number.MAX_SAFE_INTEGER)]);
+    assert.deepEqual(asked.map((record) => [record.use, record.service]), [[{ kind: 'Hook', hook: 'no-writes', point: 'BeforeToolCall', onYes: 'Deny', probe: { kind: 'None' } }, HOSTED_DECISION_SERVICE.name]]);
+  } finally {
+    held.steps.forEach((step) => step.release());
     await opened.workspace.terminate();
   }
 });

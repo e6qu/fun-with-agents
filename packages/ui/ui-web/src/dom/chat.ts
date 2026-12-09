@@ -214,9 +214,12 @@ export class Chat {
   private sending = false;
   private connected = true;
   private view: ConversationView | undefined;
+  /** The agent this chat is of, and the composer writes to: known from `reset`, before its first view comes. */
+  private conversation: ActorId;
 
   constructor(context: ViewContext, hooks: ChatHooks, agents: AgentCache, suggestion: string | undefined) {
     this.context = context;
+    this.conversation = context.info.main;
     this.hooks = hooks;
     this.agents = agents;
     this.empty = emptyState({
@@ -287,6 +290,7 @@ export class Chat {
     this.streaming.hidden = true;
     this.empty.hidden = true;
     this.view = undefined;
+    this.conversation = conversation;
     const log = conversation === this.context.info.directory;
     this.composer.hidden = log;
     const name = `Message ${conversation}`;
@@ -340,7 +344,7 @@ export class Chat {
   renderControls(): void {
     const view = this.view;
     const working = view?.activity === 'Working';
-    const isMain = view === undefined || view.conversation === this.context.info.main;
+    const isMain = this.conversation === this.context.info.main;
     const mode = !this.connected ? 'offline' : working && isMain && this.input.value.trim() === '' && this.attached.length === 0 ? 'stop' : this.input.value.trim() === '' ? 'idle' : 'send';
     if (this.sendButton.getAttribute('data-mode') !== mode) {
       this.sendButton.setAttribute('data-mode', mode);
@@ -379,7 +383,7 @@ export class Chat {
   private refreshContext(conversation: ActorId): void {
     if (conversation === this.context.info.directory) return;
     void this.agents.read(conversation).then((info) => {
-      if (this.view !== undefined && this.view.conversation !== conversation) return;
+      if (this.conversation !== conversation) return;
       if (info === undefined || info.kind !== 'Agent' || !limited(info.limits.tokens)) {
         this.contextSlot.replaceChildren();
         return;
@@ -436,7 +440,7 @@ export class Chat {
         const status = item.card.status;
         if (status === 'Failed' || status === 'Denied' || status === 'OutcomeUnknown') return toolGroup([this.toolLine(item.card)]);
         const turn = turnNumber(item.label);
-        const actions = turn === undefined || this.view?.conversation !== this.context.info.main ? [] : [iconButton('diff', `Diff of turn ${turn}`, { onClick: () => this.hooks.turnDiff(turn) }), iconButton('rewind', `Rewind to turn ${turn}…`, { onClick: () => this.hooks.rewind(turn) })];
+        const actions = turn === undefined || this.conversation !== this.context.info.main ? [] : [iconButton('diff', `Diff of turn ${turn}`, { onClick: () => this.hooks.turnDiff(turn) }), iconButton('rewind', `Rewind to turn ${turn}…`, { onClick: () => this.hooks.rewind(turn) })];
         return withClass(turnDivider(item.label, {}, actions), 'turn');
       }
       case 'Notice':
@@ -559,7 +563,7 @@ export class Chat {
       if (this.attached.length > 0) this.attachSays('Add text to send images');
       return;
     }
-    const conversation = this.view?.conversation ?? this.context.info.main;
+    const conversation = this.conversation;
     const toMain = conversation === this.context.info.main;
     const line = userLine(text);
     if (line.kind === 'Command' && this.attached.length > 0) {

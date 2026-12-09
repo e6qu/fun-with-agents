@@ -15,10 +15,10 @@ import { engine } from './engine.ts';
 import type { Page, WebSocketRoute } from 'playwright';
 import { hashBytes, none } from '@fwa/core';
 import type { ImageRef } from '@fwa/core';
-import { client } from '@fwa/codec';
+import { client, parseJson } from '@fwa/codec';
 import type { ModelProvider } from '@fwa/ports';
 import { MAIN_AGENT } from '@fwa/runtime';
-import { call, reply, say, scriptedProvider, scriptedProviderByAgent } from '../src/index.ts';
+import { DEFAULT_EXAMPLE, call, exampleConfig, heldProvider, reply, say, scriptedProvider, scriptedProviderByAgent } from '../src/index.ts';
 import { TOKEN, serve } from '../test/server-support.ts';
 import { settled } from '../test/support.ts';
 
@@ -334,6 +334,98 @@ test('32.3: the centre\'s tabs open a diff and a view beside the chat, each with
     await phone.locator('.usage-popover').waitFor({ state: 'visible', timeout: WAIT_MS });
     await phone.close();
   } finally {
+    await browser.close();
+    await served.close();
+  }
+});
+
+// --- a running delegated agent: a message from its chat, a stop and a rewind confirmed in their dialogs (32.3) ---
+
+/** The composer's text and the focused control's, as the page holds them. */
+interface InPageComposer {
+  readonly document: { querySelector(selector: string): { readonly value: string } | null; readonly activeElement: { readonly textContent: string | null } | null };
+}
+
+async function focusedText(page: Page): Promise<string> {
+  return page.evaluate(() => ((globalThis as unknown as InPageComposer).document.activeElement?.textContent ?? '').trim());
+}
+
+test('32.3: a message from a delegated agent\'s chat reaches it while it runs, Stop confirmed in its dialog ends it at once, and a rewind confirmed in its dialog undoes the turn', async () => {
+  const scripted = scriptedProviderByAgent('anthropic', {
+    main: [
+      reply(call('m1', 'write_file', { path: 'a.txt', content: 'first\n' })),
+      reply(call('m2', 'spawn', { ...BRIEF, objective: 'Write child.txt.', boundaries: { kind: 'WriteScope', paths: ['/workspace'] } })),
+      reply(call('m3', 'wait', { children: ['main.1'] })),
+      reply(say('Done.')),
+      reply(call('m4', 'write_file', { path: 'a.txt', content: 'second\n' })),
+      reply(say('Two.')),
+    ],
+    'main.1': [reply(call('s1', 'write_file', { path: 'child.txt', content: 'from the child\n' })), reply(call('s2', 'write_file', { path: 'more.txt', content: 'more\n' })), reply(say('Written.'))],
+  });
+  // The child's first two steps wait for the test: it is running while the page acts on it.
+  const held = heldProvider(scripted.provider, 'main.1', 2);
+  const served = await serve('web-running-child', held.provider, undefined, exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory', turnSnapshots: { kind: 'EachTurn' } }));
+  const browser = await engine.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const problems: string[] = [];
+    page.on('pageerror', (error) => problems.push(`page error: ${error.message}`));
+    await page.goto(`${served.base}/#token=${TOKEN}`);
+    await page.waitForSelector('#app:not([hidden])', { timeout: WAIT_MS });
+    const sent = async (text: string): Promise<void> => {
+      await page.fill('#input', text);
+      await page.keyboard.press('Enter');
+      // The composer is emptied once the server has taken the message.
+      await page.waitForFunction(() => (globalThis as unknown as InPageComposer).document.querySelector('#input')?.value === '', undefined, { timeout: WAIT_MS });
+    };
+    await sent('Delegate it.');
+    await held.steps[0]?.reached;
+
+    // The child's chat: what is written there goes to the child, in its next step.
+    await page.click(agentRow('main.1'));
+    await page.locator('#chat-heading', { hasText: /^main\.1$/ }).waitFor({ timeout: WAIT_MS });
+    await sent('Also write more.txt.');
+    held.steps[0]?.release();
+    const next = await held.steps[1]?.reached;
+    assert.ok(JSON.stringify(next?.items).includes('Also write more.txt.'), 'the message is in the child\'s next request');
+
+    // Stop, asked about in a dialog that opens on the choice that changes nothing; confirmed, it ends the step the child waits on.
+    const stop = page.locator(`${agentRow('main.1')} .fwa-tree-action`);
+    await page.hover(agentRow('main.1'));
+    assert.equal(await stop.evaluate((element) => element.ownerDocument.getElementById(element.getAttribute('aria-labelledby') ?? '')?.textContent ?? ''), 'Stop main.1');
+    await stop.click();
+    const dialog = page.locator('dialog[open]');
+    await dialog.waitFor({ timeout: WAIT_MS });
+    assert.equal(await dialog.locator('h2').textContent(), 'Stop main.1?');
+    assert.equal(await focusedText(page), 'Keep running', 'the dialog opens on the choice that changes nothing');
+    await dialog.getByRole('button', { name: 'Stop', exact: true }).click();
+    await dialog.waitFor({ state: 'detached', timeout: WAIT_MS });
+    await page.locator(`${agentRow('main.1')} .fwa-tree-action`).waitFor({ state: 'detached', timeout: WAIT_MS });
+    assert.deepEqual((await settled(served.opened, 120_000)).phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+    assert.equal(scripted.requestsOf('main.1').length, 1, 'the stopped step was not answered');
+    assert.equal(served.opened.session.stateOf('main.1' as never).phase.kind, 'Stopped');
+
+    // A second turn on main, then a rewind to it, confirmed in its dialog: the file is as the first turn left it.
+    await page.click(agentRow('main'));
+    await page.locator('#chat-heading', { hasText: /^main$/ }).waitFor({ timeout: WAIT_MS });
+    await sent('Second.');
+    await page.locator('#items .msg-agent', { hasText: 'Two.' }).waitFor({ timeout: WAIT_MS });
+    await settled(served.opened, 120_000);
+    const rewind = page.locator('#review-turns .fwa-row-actions button').filter({ hasText: /^Rewind to turn 2…$/ });
+    await rewind.click();
+    await dialog.waitFor({ timeout: WAIT_MS });
+    assert.equal(await dialog.locator('h2').textContent(), 'Rewind to turn 2?');
+    assert.equal(await dialog.locator('p').textContent(), 'Undoes turn 2.');
+    await dialog.getByRole('button', { name: 'Rewind', exact: true }).click();
+    await page.locator('#review-turns li[data-turn="2"].turn-undone').waitFor({ timeout: WAIT_MS });
+    const after = await fetch(`${served.base}/v3/conversations/main/file?path=${encodeURIComponent('/workspace/a.txt')}&offset=0&length=100`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    const piece = parseJson(client.filePiece, await after.text());
+    assert.ok(piece.ok);
+    assert.equal(new TextDecoder().decode(piece.value.bytes), 'first\n');
+    assert.deepEqual(problems, []);
+    await page.close();
+  } finally {
+    held.steps.forEach((step) => step.release());
     await browser.close();
     await served.close();
   }

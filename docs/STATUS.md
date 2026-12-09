@@ -760,8 +760,7 @@ Decided where the owner did not answer; each is easy to change.
   combined in code answer better or cheaper; how often OpenAI's cache key saves anything; any
   calibration; any saving (published figures are modest: 14% in arXiv 2610.21412). No threshold
   fitted on real runs. Not tested: a decision hook through the browser's relay; a real kill between
-  a decision and its answer (safe by construction, 27.3); a change while a child runs reaching it
-  (the scripted provider cannot hold a child at a step).
+  a decision and its answer (safe by construction, 27.3).
 - **Self-improvement and evaluation**: a real repository host (`base_tree`, a repeated reference,
   listing pull requests by head); the protected-path workflow outside a local stand-in; a kill
   inside the reply that starts the four reviewers; GitHub Actions itself (listing delay,
@@ -860,11 +859,6 @@ limits only the platform applies, are later work.
   (2026-12-08); whether a real call then succeeds was not run. Whether `api.openai.com` answers
   CORS was not checked: the host is not reachable from where this was built. The chooser says what
   the preflight needs and that a backend (`fwa relay`) is what works in practice.
-
-### The views of 32.3
-
-- A message from an agent's details reaching a running delegated agent, and a cancel or rewind
-  confirmed in its dialog: the scripted sessions have stopped by then.
 
 ## Questions for the owner
 
