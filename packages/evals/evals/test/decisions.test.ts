@@ -4,12 +4,14 @@
 // reaches the hosted service or an open server.
 
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { wire } from '@fwa/codec';
 import { decisionsReport } from '@fwa/core';
 import type { AgentEvent, DecisionRecord, ModelRequest } from '@fwa/core';
+import { agentProcess } from '@fwa/host-node/testing';
 import {
   DEFAULT_EXAMPLE,
   HOSTED_DECISION_SERVICE,
@@ -23,7 +25,7 @@ import {
   scriptedProviderByAgent,
 } from '../src/index.ts';
 import type { ExampleDecideFirst, ExampleDecisionHook, ExampleDecisionMode, ExampleDecisionService, FakeDecisionService, StandInAnswer } from '../src/index.ts';
-import { log, mainState, open, settled, tempDirectory, text, toolResults } from './support.ts';
+import { log, mainState, open, settled, tempDirectory, text, toolResults, untilKilled } from './support.ts';
 import type { Opened } from './support.ts';
 
 const HOST = 'decisions.test';
@@ -187,6 +189,54 @@ test('DM3, DM4, DM9, E4: a gate before a shell command denies it with the config
     assert.deepEqual(filesHold(directory, KEY), []);
   } finally {
     await opened.workspace.terminate();
+  }
+});
+
+const driver = fileURLToPath(new URL('../src/drivers/crash-driver.ts', import.meta.url));
+
+test('27.3, K1: a kill between a question and its recorded answer asks it again on recovery; a kill after asks nothing; the call is denied once either way', async () => {
+  const script = [reply(call('c1', 'shell', { command: DESTRUCTIVE })), reply(say('I left lib alone.'))];
+  const chosen = config(hooks(ACT, ['destructive-command']));
+  // Killed once the question has reached the service and before it answers: no record of it is in the log.
+  // Killed once the decision is recorded, with the hook's verdict: the answer in the log is taken as it is.
+  for (const [dieAt, askedAgain] of [
+    ['decision_service_asked', 1],
+    ['decision', 0],
+  ] as const) {
+    const directory = tempDirectory('decision-kill');
+    const configFile = join(directory, 'config.json');
+    const scriptFile = join(directory, 'script.json');
+    const serviceFile = join(directory, 'service.json');
+    writeFileSync(configFile, chosen);
+    writeFileSync(scriptFile, JSON.stringify(script));
+    writeFileSync(serviceFile, JSON.stringify({ host: HOST, path: '/v1/systemone', key: KEY, probability: 0.97, environment: ENVIRONMENT }));
+    const before = await untilKilled(agentProcess(driver, [directory, configFile, scriptFile, 'Clean up the build output.', dieAt, `decision-service=${serviceFile}`], directory, configFile), dieAt, 60_000);
+    assert.equal(before.at(-1), dieAt);
+    assert.equal(before.filter((point) => point === 'decision').length, dieAt === 'decision' ? 1 : 0, dieAt);
+
+    const service = standIn(() => ({ kind: 'Yes', probability: 0.97 }));
+    const scripted = scriptedProvider('anthropic', script);
+    const opened = await open(directory, chosen, scripted.provider, service.fetch, ENVIRONMENT);
+    try {
+      const state = await settled(opened);
+      assert.deepEqual(state.phase, { kind: 'Stopped', reason: { kind: 'Completed' } }, dieAt);
+      assert.equal(service.requests().length, askedAgain, `${dieAt}: questions asked on recovery`);
+      const events = log(opened);
+      // Never acted on twice: one record, and one verdict that denies the call.
+      const [record, ...more] = decisions(events);
+      assert.equal(more.length, 0, dieAt);
+      assert.deepEqual(record!.outcome, { kind: 'Decided', answer: 'Yes', yes: 0.97 });
+      const verdicts = events.filter((event) => event.kind === 'hook_verdict');
+      assert.equal(verdicts.length, 1, dieAt);
+      assert.equal(mainState(opened).counters.decisions, 1, dieAt);
+      // The command never ran, and the model was told it was denied, with the configured reason.
+      assert.equal(events.some((event) => event.kind === 'tool_result' && event.ref.kind === 'Model' && event.ref.call === 'c1' && event.outcome.kind === 'Succeeded'), false);
+      const told = toolResults(scripted.requests.at(-1)!.items);
+      assert.equal(told.length, 1);
+      assert.match(told[0]!, /would delete or overwrite work outside the task/);
+    } finally {
+      await opened.workspace.terminate();
+    }
   }
 });
 

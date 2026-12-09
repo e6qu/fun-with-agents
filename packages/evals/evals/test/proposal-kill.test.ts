@@ -97,6 +97,8 @@ interface AfterKill {
   readonly evaluationsAskedFor: number;
   readonly lastSubmit: string;
   readonly title: string;
+  /** Every agent of the session once it has finished. */
+  readonly agents: readonly string[];
 }
 
 async function killedAndResumed(record: string, ran: number, dieAt: string): Promise<AfterKill> {
@@ -127,6 +129,7 @@ async function killedAndResumed(record: string, ran: number, dieAt: string): Pro
       evaluationsAskedFor: evaluation.requests.length,
       lastSubmit: results[results.length - 1] ?? '',
       title: after.pullRequests[0]?.title ?? '',
+      agents: [...opened.session.agentIds()].sort(),
     };
   } finally {
     await opened.workspace.terminate();
@@ -157,6 +160,12 @@ const KILL_POINTS = [
   // The evaluation was asked for, and the session was never told.
   'evaluation',
   'result:proposal_push:1',
+  // Inside the reply that starts the four reviewers: its first call is recorded and no reviewer is started; then
+  // once the first, the second and the third are started.
+  'call:spawn:1',
+  'spawn:main.1',
+  'spawn:main.2',
+  'spawn:main.3',
   // The reviewers are started and none has been waited for.
   'call:wait:1',
   'result:proposal_report:1',
@@ -191,6 +200,8 @@ test('M8: a kill between any two steps of a proposal resumes without a second br
     assert.match(outcome.lastSubmit, /^Ok: the pull request is (already )?open: https:\/\/api\.github\.com\/e6qu\/fun-with-agents\/pull\/1/, where);
     // Asked again only if the session never learned the ticket; the source gives the same ticket for the same commit.
     assert.ok(outcome.evaluationsAskedFor <= 1, where);
+    // Each reviewer was started once, wherever in the reply that starts them the kill fell.
+    assert.deepEqual(outcome.agents, ['main', 'main.1', 'main.2', 'main.3', 'main.4'], where);
   }
   // The kill points are where they are said to be: these are the states the host was left in.
   const atKill = new Map(outcomes.map((outcome) => [outcome.dieAt, outcome]));

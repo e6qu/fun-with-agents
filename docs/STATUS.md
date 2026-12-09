@@ -23,7 +23,7 @@ there.
 | Extensions (A5, D21): MCP over Streamable HTTP through the proxy, skills, Wasm tool plugins, `tool_search` | A skill or plugin needing more than the loading agent's policy is denied, also when written during the session |
 | Project files (30.2, PJ2): `AGENTS.md`, skills that are only a `SKILL.md`, prompt templates as `/name args` | `evals/test/project.test.ts` |
 | The hooks of 26.4 (D51, D52), matchers, program and command hooks, the hooks file | `evals/test/hook-points.test.ts`, `hook-config.test.ts`, `core/test/hook-points.test.ts`; `examples/config.decisions.json` has one hook of each kind |
-| Decision models (27) and `fwa decisions` | Against a stand-in service behind the real proxy, both `whenUnavailable` settings, DM1, DM3, two services with their own keys: `evals/test/decisions.test.ts`, `core/test/decisions.test.ts` |
+| Decision models (27) and `fwa decisions` | Against a stand-in service behind the real proxy, both `whenUnavailable` settings, DM1, DM3, two services with their own keys, a process killed with a question at the service and after its answer is recorded (27.3): `evals/test/decisions.test.ts`, `core/test/decisions.test.ts` |
 | Decision services of every kind (27.2): System One, OpenAI's Decisions API, a Hugging Face zero-shot classifier, a language model answering in a JSON schema over Messages, Responses or Chat Completions | Each format's request, key, answer, refusal and bad answers through the real proxy: `evals/test/decision-apis.test.ts`. Every kind in `examples/config.decision-models.json` |
 | Decision hooks of several questions, with filters and a budget per user turn (27.4); one request per hook point; the state as named parts; `retry-after`, cache keys, aliases refused (27.2, 27.3) | `evals/test/decision-probes.test.ts`, `decision-asking.test.ts`, `core/test/decisions.test.ts`; `retry-after` in the Decisions conformance cases |
 | A session's decisions changed by the user (27.7): `/decisions` in `chat`, the Decisions view, `/v3/decisions`, the channel | `evals/test/decision-settings.test.ts`, `agents-api.test.ts`, `host-node/test/decisions-command.test.ts`; in Chromium `evals/test-browser/web-client-decisions.test.ts`, axe in `test-a11y/web-client-decisions.test.ts` |
@@ -42,8 +42,8 @@ there.
 | The shell: pipes, redirections, here-documents, variables, command substitution, about forty built-ins | Works |
 | WASI tools (D5): `awk`, `diff`, `sqlite3`. Node, Deno, Chromium | Pinned in `sandbox/wasm-tools/pins.json`, rebuilt bit for bit by `build/wasi/build.sh`, hashes checked in CI and at realm start ([details](#wasi-tools)) |
 | Python packages: `install` from the pinned Pyodide lock file. Node, Deno, Chromium | End to end with numpy, scipy's `scipy.linalg.solve`, and libopenblas through `ctypes` ([details](#python-and-wheels)) |
-| Git over HTTPS (7.5): `git_fetch`, `git_push` | Against the system's `git upload-pack` and `receive-pack` under the real proxy, checked with `git fsck`; `BranchNotCreatedHere` (L1) in `evals/test/git.test.ts` |
-| Named sandboxes (28, D49): `fwa sandbox create`, `start`, `stop`, `status`, `list`, `verify`; `--sandbox --sandboxes` on every session command. Node and Deno | `evals/test/sandbox-shared.test.ts` (two sessions at once, a rewind announced, hard kills, a SIGKILLed sandbox restarted, the refusals), `test-node/sandbox-socket.test.ts` (C1), `test-node/cli-sandbox.test.ts`, `test-deno/sandbox-cli.test.ts` |
+| Git over HTTPS (7.5): `git_fetch`, `git_push` | Against the system's `git upload-pack` and `receive-pack` under the real proxy, checked with `git fsck`; `BranchNotCreatedHere` (L1) in `evals/test/git.test.ts`; the agent process killed once the remote has served a push or a fetch, on Node and Deno, in `evals/test/git-kill.test.ts` |
+| Named sandboxes (28, D49): `fwa sandbox create`, `start`, `stop`, `status`, `list`, `verify`; `--sandbox --sandboxes` on every session command. Node and Deno | `evals/test/sandbox-shared.test.ts` (two and four sessions at once, a rewind announced, hard kills, a SIGKILLed sandbox restarted, the refusals), `test-node/sandbox-socket.test.ts` (C1), `test-node/cli-sandbox.test.ts`, `test-deno/sandbox-cli.test.ts` |
 | `fwa sandbox verify` (30.7). Node and Deno | Each check passes only on the permission model's refusal; with the confinement weakened, the checks it no longer holds fail (`test-node/sandbox-verify.test.ts`) |
 | Local checkout and rewind (30.1, 30.4, PJ1, PJ6): `fwa import`, `diff`, `export`, `turns`, `rewind`, also in a named sandbox and over the channel. Node and Deno | `evals/test/checkout.test.ts`, `test-node/cli-project.test.ts`: an import against `git ls-files`, `git apply` of an exported patch with a binary file, SIGKILL at each step of a rewind and an import |
 | Turn snapshots, content-defined chunks, retention (6.2, 6.3, 30.4). Every host | `core/test/turn-snapshots.test.ts`; kills at each retention step in `workspace-host/test/node.test.ts` |
@@ -105,7 +105,7 @@ Parts that cannot yet be used alone:
 | The evaluation suite (17.1 to 17.3, 22.9; `evals/protected/README.md`): thirteen tasks (nine development, four held-out) and one regression case | The scripted reference runs solve 19 of 19 in CI; their tokens and costs are the scripts' numbers |
 | Records (18.1): `POST /v3/records`, `fwa record`, `GET /v3/records`, `fwa records` | Works |
 | Modes (18.2) `off`, `report`, `propose` | `examples/config.self-improvement.json` is `propose` |
-| The proposal flow (18.3) | With a stand-in repository host under the real proxy, a kill at any of fourteen points resumes without a second branch or pull request |
+| The proposal flow (18.3) | With a stand-in repository host under the real proxy, a kill at any of eighteen points, four of them inside the reply that starts the reviewers, resumes without a second branch, pull request or reviewer |
 | Self-review (17.4) | Works |
 | Protected paths (18.4) | Enforced in the proposal checkout; `protected-paths.yml` fails a pull request touching a path the agent may not write, and one a person opens unless the owner did. Protected entries, and a project's `ReadOnly` and `Hidden` entries, match in any letter case and Unicode composition |
 
@@ -118,7 +118,9 @@ Parts that cannot yet be used alone:
   WebKit (`host-browser/test-browser/conformance.test.ts`; WebKit without the BlockStore suite on
   OPFS), and in local workerd the Store and actor-runner suites on a Durable Object's SQL storage and
   the workspace suite on its journaled store (`host-cloudflare/test-workerd/runner.test.ts`,
-  `journal.test.ts`). Which ports have none: [conformance suites](#conformance-suites).
+  `journal.test.ts`), and on wasmtime the workspace, Store and fact graph suites in a component over
+  the host's SQLite (`host-wasmtime/test-wasmtime/wasmtime.test.ts`). Which ports have none:
+  [conformance suites](#conformance-suites).
 - **Observability (31, OB1 to OB6)**: OTLP/JSON lines by our own encoder; read by `fwa logs`,
   `traces`, `metrics`, `POST /v3/signals`, the channel's `Signals`, `self_traces`, `self_metrics`.
   The browser, Cloudflare and wasmtime hosts write to the console. Tests:
@@ -140,8 +142,9 @@ Parts that cannot yet be used alone:
   test:cloudflare`.
 - **wasmtime (P5, stretch)**: the agent and the realm as two components (ComponentizeJS 0.24,
   SpiderMonkey) under a Python host on wasmtime 51. A scripted session edits a file and a second
-  process reads it back; the workspace conformance suite passes in a component. No programs
-  ([details](#wasmtime-host)). `pnpm run test:wasmtime`.
+  process reads it back; the workspace, Store and fact graph conformance suites pass in a component;
+  a host killed while a program runs reopens the session from its log, the program recorded as
+  killed and started again (8.6). No programs inside the component ([details](#wasmtime-host)). `pnpm run test:wasmtime`.
 - **Chromium (7.3, 24.4)**: the agent and the realm in Workers on two origins, SQLite on OPFS;
   `install` of numpy, scipy and libopenblas through the relay; model access by `relay` or
   `local-key`. Tests kill the realm's Worker (in Python and in a WASI tool), reload the page, fail
@@ -218,7 +221,7 @@ Each milestone's exit criterion is in DESIGN 14.
 | M4 | Met on Node with scripted models, including a workflow killed at each of twelve points. **Not done:** a judge on a real model; MA16's comparison beyond scripted replies |
 | M5 | Node and Deno: server, client protocol, web client, CLI; the exit criterion's graph check is a test. Cloudflare passes its end-to-end tests in local workerd, and a deployment is written that Wrangler's dry run takes. **Not done:** deployed to an account |
 | M6 | Met: a wasm tool not written here runs sandboxed on its declared paths (`evals/test/extensions.test.ts`). No real MCP server was called |
-| M7 | Conformance holds on Node, Deno and Chromium (Firefox and WebKit run the browser's suites); wasmtime for the workspace suite only; Cloudflare (local workerd) through its own tests, the Store and actor-runner suites, and the workspace suite on its journaled store. Security review done |
+| M7 | Conformance holds on Node, Deno and Chromium (Firefox and WebKit run the browser's suites); wasmtime for the workspace filesystem, Store and fact graph suites; Cloudflare (local workerd) through its own tests, the Store and actor-runner suites, and the workspace suite on its journaled store. Security review done |
 | M8 | Met on Node with a scripted model and a stand-in repository host: a seeded fault is recorded and a reviewed pull request opened; a seeded change to the evaluator ends the proposal. **Not done:** a live model; a real repository host or Actions run (`evaluate.yml` has never run); the repository's suites in `/self` |
 
 ## Departures from the design, and decisions it left open
@@ -238,6 +241,9 @@ already describes is not repeated.
   socket open does not hold it up.
 - **The end-of-turn notice** is `chat`'s only. A command that cannot start or fails is a warning in
   the `cli` log; its exit is not awaited.
+- **A Ctrl-C is read once a running program hook ends**: program hooks run on the agent's thread
+  (H3), so one at the end of a turn holds a second Ctrl-C for at most `deadlines.runHook`, after
+  which the process ends with 130. `test-node/cli-session.test.ts`.
 
 ### Deno
 
@@ -637,14 +643,14 @@ What Firefox and WebKit do differently, and what the host or the tests do about 
 In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite in
 `@fwa/workspace-host`.
 
-| Port | Node | Browser |
-|---|---|---|
-| Store | `openSqliteStore` | `sqlStore` on OPFS |
-| The fact graph's `SqlStore` | `openNodeSqlStore` | `factStore` on OPFS |
-| BlockStore | Node's SQLite | OPFS |
-| Secrets | `environmentSecrets` | `appOriginSecrets` |
-| Timers, Telemetry | Node's | the browser's |
-| Workspace realm | a confined Node or Deno process | the realm's Worker behind the frame |
+| Port | Node | Browser | wasmtime |
+|---|---|---|---|
+| Store | `openSqliteStore` | `sqlStore` on OPFS | `sqlStore` on the host's SQLite |
+| The fact graph's `SqlStore` | `openNodeSqlStore` | `factStore` on OPFS | `factStore` on the host's SQLite |
+| BlockStore | Node's SQLite | OPFS | the host's SQLite |
+| Secrets | `environmentSecrets` | `appOriginSecrets` | not run |
+| Timers, Telemetry | Node's | the browser's | not run |
+| Workspace realm | a confined Node or Deno process | the realm's Worker behind the frame | not run |
 
 - The actor runner's suite (8.4) runs over each host's Store: Node, Deno, OPFS, and a Durable
   Object's SQL storage in local workerd, where the Store suite runs too. Its cases with a database
@@ -762,15 +768,14 @@ Decided where the owner did not answer; each is easy to change.
   2026-12-06). Not measured: whether several questions in one request, named-part states or facts
   combined in code answer better or cheaper; how often OpenAI's cache key saves anything; any
   calibration; any saving (published figures are modest: 14% in arXiv 2610.21412). No threshold
-  fitted on real runs. Not tested: a real kill between a decision and its answer (safe by
-  construction, 27.3).
+  fitted on real runs.
 - **Self-improvement and evaluation**: a real repository host (`base_tree`, a repeated reference,
-  listing pull requests by head); the protected-path workflow outside a local stand-in; a kill
-  inside the reply that starts the four reviewers; GitHub Actions itself (listing delay,
+  listing pull requests by head); the protected-path workflow outside a local stand-in; GitHub
+  Actions itself (listing delay,
   `display_title`, the artifact host, the thirty-minute `runListedWithinMs` are guesses); `Local`
   with `OtherUser` or a live provider; `evaluate.yml` live; an evaluation at the configured run
   count.
-- **The command line**: a second Ctrl-C while a turn stops; Ctrl-C read by readline at a terminal;
+- **The command line**: Ctrl-C read by readline at a terminal;
   steering and templates typed by a person (both tested through `script`).
 - **The interfaces of 29.5**: no real pi or ACP client (Zed or another); memory of many ACP
   sessions or long `rpc` sessions.
@@ -779,16 +784,15 @@ Decided where the owner did not answer; each is easy to change.
   client library; how a real vendor answers an inserted output limit; the proxy under load. No real
   2026-07-28 MCP server was called by our client. See [INTEROP.md](INTEROP.md) per client.
 - **Git**: a real hosting service (redirects, wrong credentials, size limits, servers other than
-  git 2.43); a whole-process kill mid-push or fetch on Deno; packs over a few megabytes against
+  git 2.43); packs over a few megabytes against
   `deadlines.runTool`.
 - **Observability**: an OpenTelemetry Collector reading the files (a test checks the fields it
   reads), also across rotation; Workers Logs and `wrangler tail`; the volume of a long session's
   files; the cost of a synchronous append per signal on a slow disk.
 - **Budgets**: the check on a quiet machine (scaled figures vary as much as recent changes saved);
   one of eight browser reopens took 3.2 s, 2.2 s in the mount check, cause not found.
-- **wasmtime**: an answered wasi:http request (direct connections are refused here); a kill
-  mid-tool-call; a model through the SDKs in the component; memory use; the Store, egress and other
-  port suites.
+- **wasmtime**: an answered wasi:http request (direct connections are refused here); a model
+  through the SDKs in the component; memory use; the Egress port, which has no suite on any host.
 
 ### Named sandboxes
 
@@ -797,9 +801,9 @@ Decided where the owner did not answer; each is easy to change.
   (C1.1).
 - `fwa sandbox verify` on macOS; a realm that could reach the network failing the network checks.
 - macOS and Windows: the socket path limit is Linux's 107 bytes; macOS allows 103.
-- More than two sessions at once; fairness under load; a served session in a named sandbox opened
-  in a browser; two builds in one sandbox; a notice delivered twice after a crash; the sandbox
-  process's heap (no budget covers it).
+- Fairness under load (four sessions at once are tested, not timed); a served session in a named
+  sandbox opened in a browser; two builds in one sandbox; a notice delivered twice after a crash;
+  the sandbox process's heap (no budget covers it).
 
 ### The Cloudflare host
 

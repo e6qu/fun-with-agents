@@ -34,7 +34,7 @@ export function testBuild(): Promise<TestBuild> {
     building = (async () => {
       const directory = tempDirectory('build');
       const built = await buildComponents(directory, { agent: join(here, 'guest/scripted-agent.ts'), realm: ENTRIES.realm }, nodeHost().commit);
-      const conformance = await buildComponent(directory, 'conformance', join(here, 'guest/workspace-conformance.ts'), 'conformance-suite', ['http', 'fetch-event']);
+      const conformance = await buildComponent(directory, 'conformance', join(here, 'guest/conformance.ts'), 'conformance-suite', ['http', 'fetch-event']);
       return { ...built, directory, conformance };
     })();
   }

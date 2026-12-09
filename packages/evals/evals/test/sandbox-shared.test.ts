@@ -27,6 +27,8 @@ function scenario(name: string, sandboxes: readonly string[]): void {
 
 test('two sessions in one named sandbox share its working tree: what one writes the other reads at once (section 28)', () => scenario('shared', ['shared']));
 
+test('four sessions in one named sandbox at once: they write in turns that run together, and each reads what all four wrote (section 28)', () => scenario('many', ['many']));
+
 test('a rewind of the shared tree by one session restores it for both and is announced to the other on its next turn (section 28)', () => scenario('rewind', ['rewind']));
 
 test('a hard kill of the shared realm while two sessions have programs queued ends both programs as killed, and both sessions go on (section 28, 7.1)', () => scenario('kill', ['kill']));

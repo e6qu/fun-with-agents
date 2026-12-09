@@ -221,6 +221,36 @@ const scenarios: { readonly [name: string]: () => Promise<void> } = {
     assert.equal(status?.realm, 'Running');
   },
 
+  // More than two sessions at once: four open together, write in turns that run at the same time, and each then reads
+  // what all four wrote. The sandbox knows all four, each connected.
+  many: async () => {
+    const shared = await namedSandbox('many');
+    const names = ['a', 'b', 'c', 'd'];
+    const providers = names.map((name) =>
+      scriptedProvider('anthropic', [
+        reply(call(`${name}1`, 'write_file', { path: `from-${name}.txt`, content: `written by ${name}` })),
+        reply(say('Written.')),
+        reply(...names.map((other) => call(`${name}-${other}`, 'read_file', { path: `from-${other}.txt` }))),
+        reply(say('Read.')),
+      ]),
+    );
+    const sessions = await Promise.all(names.map((name, index) => openIn(shared.sandbox, join(place(`many-${name}`), 'session'), providers[index]!.provider)));
+    try {
+      await Promise.all(sessions.map((opened) => turn(opened, 'Write your file.')));
+      await Promise.all(sessions.map((opened) => turn(opened, 'Read every file.')));
+      for (const [index, provider] of providers.entries()) {
+        const seen = lastResults(provider.requests.at(-1)!).join('\n');
+        for (const name of names) assert.match(seen, new RegExp(`written by ${name}`), `session ${names[index]!} read from-${name}.txt`);
+      }
+      // One tree for all four.
+      assert.equal(new Set(sessions.map((opened) => opened.session.stateOf(MAIN_AGENT).layer)).size, 1);
+      const status = await sandboxStatus(sandboxPaths(shared.sandbox.sandboxes, 'many'), 2_000);
+      assert.deepEqual(status?.members.map((member) => member.connected), ['Connected', 'Connected', 'Connected', 'Connected']);
+    } finally {
+      for (const opened of sessions) await opened.workspace.terminate();
+    }
+  },
+
   rewind: async () => {
     const shared = await namedSandbox('rewind');
     const snapshotOf = (request: ModelRequest): string => {
