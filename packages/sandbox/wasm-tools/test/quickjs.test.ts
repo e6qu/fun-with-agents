@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   QuickJs,
@@ -876,29 +878,25 @@ test('a disposed instance refuses every call; dispose is repeatable', async () =
   assert.throws(() => quickJs.wasmMemoryBytes(), /disposed QuickJs instance/);
 });
 
-test('100 instances created and disposed in a loop do not accumulate host memory', async () => {
-  const module = await modulePromise;
-  const host = recorder().host;
-  const perInstance = 8 * MIB;
-  const before = process.memoryUsage().rss;
-  let peak = before;
-  for (let i = 0; i < 100; i++) {
-    const quickJs = QuickJs.instantiate(module, { memoryBytes: 32 * MIB, stackBytes: 128 * 1024 }, host);
-    // Touch every page so the memory is really committed.
-    assert.equal(returned(quickJs.evalScript(`globalThis.keep = new Uint8Array(${perInstance}).fill(${i}); keep[5]`, 'a.js')), i);
-    assert.ok(quickJs.wasmMemoryBytes() > perInstance);
-    quickJs.dispose();
-    if (i % 10 === 9) {
-      // Let the host run its finalisers; nothing in the binding needs this.
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      peak = Math.max(peak, process.memoryUsage().rss);
-    }
-  }
-  const grown = Math.max(peak, process.memoryUsage().rss) - before;
-  // Kept alive, the instances would hold 100 x 9.3 MiB = 930 MiB. The host frees
-  // them when its collector runs, which under a loaded machine is later than on
-  // an idle one, so the bound is well above the idle figure and well below a leak.
-  assert.ok(grown < 600 * MIB, `resident memory grew by ${Math.round(grown / MIB)} MiB`);
+test('100 instances created and disposed in a loop do not accumulate host memory, even with every disposed object kept', () => {
+  // In a process of its own, with the collector run after every ten instances:
+  // resident memory then shows what the binding holds, not when the collector
+  // happened to run (it lags under load, so a bound on an uncollected process
+  // was a bound on the machine's load).
+  const probe = fileURLToPath(new URL('./quickjs-memory-probe.ts', import.meta.url));
+  const ran = spawnSync(process.execPath, ['--expose-gc', probe], { encoding: 'utf8', timeout: 120_000 });
+  assert.equal(ran.status, 0, ran.stderr);
+  const measured: unknown = JSON.parse(ran.stdout);
+  const field = (name: string): number => {
+    const value: unknown = typeof measured === 'object' && measured !== null ? Reflect.get(measured, name) : undefined;
+    if (typeof value !== 'number') assert.fail(`the probe printed no ${name}: ${ran.stdout}`);
+    return value;
+  };
+  assert.equal(field('instances'), 100);
+  // Measured: about 90 MiB, ten instances of 9.3 MiB between collections. With
+  // the engines held, 840 MiB.
+  const grown = field('peak') - field('before');
+  assert.ok(grown < 300 * MIB, `resident memory grew by ${Math.round(grown / MIB)} MiB`);
 });
 
 // ---------------------------------------------------------------------------
