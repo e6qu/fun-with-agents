@@ -128,7 +128,11 @@ Parts that cannot yet be used alone:
 ### Other hosts
 
 - **Cloudflare (7.3)**, in local workerd only, deployed nowhere. QuickJS, Python with numpy, the
-  shell and file tools run; WASI tools and the TypeScript indexer do not. `pnpm run test:cloudflare`.
+  shell and file tools run; WASI tools and the TypeScript indexer do not. The web client's page is
+  served at `/sessions/<name>/`, its files as static assets; in Chromium a wrong token is asked for
+  again and the right one opens the session and shows the scripted model's answer, also after a
+  reload (`test-workerd/web-client.test.ts`). Firefox and WebKit have not run it. `pnpm run
+  test:cloudflare`.
 - **wasmtime (P5, stretch)**: the agent and the realm as two components (ComponentizeJS 0.24,
   SpiderMonkey) under a Python host on wasmtime 51. A scripted session edits a file and a second
   process reads it back; the workspace conformance suite passes in a component. No programs
@@ -173,9 +177,6 @@ capped at $3 in all and $0.50 per session.
 Faults fixed from the independent review of the core and runtime, and from [the security
 review](SECURITY-REVIEW.md), have regression tests. Open:
 
-- On Cloudflare the agent's Worker names a Durable Object only for a request with the session's
-  ticket (an HMAC of its name keyed with the client token, 21.4); no client in the repository makes
-  one yet.
 - Security findings still open: H1's remainder (accepted under D15), L2, the rest of W4 (a Local
   candidate under `SameUser` can read the session's secrets) and W7. The fifth pass (2026-12-08)
   covered the reports a halted workflow sends (K6, K7) and the demo's sessions in one document
@@ -657,6 +658,10 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
   object sends `redirect: 'manual'` and refuses a redirect.
 - **No TypeScript indexer and no `typecheck`**: the compiler would not fit beside the interpreter in
   10 MB.
+- **The static assets are served in local workerd by a Worker standing in for the platform**
+  (`host-cloudflare/src/assets/local-assets-worker.ts`): it types files by their extension and
+  applies `_headers` as this build writes them. The platform's own serving (its types, its `ETag`
+  and `304`, `run_worker_first`) has not been tried, since nothing is deployed.
 - **In local workerd the facet runs on its object's thread**: while a program computes, the object
   answers nothing and the hard kill (its timer) cannot fire, so a program that never yields stops
   only cooperatively. Whether a deployed facet shares the thread is not known.

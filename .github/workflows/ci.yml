@@ -61,7 +61,8 @@ jobs:
 
   # The Cloudflare host (7.3) in local workerd, the open-source runtime of the
   # platform, which the pinned workerd package brings: the journaled store and S4,
-  # and the end-to-end sessions with the scripted model. Nothing is deployed.
+  # the end-to-end sessions with the scripted model, and the web client's page
+  # driven in the same Chromium as the browser host. Nothing is deployed.
   cloudflare:
     runs-on: ubuntu-latest
     steps:
@@ -72,6 +73,8 @@ jobs:
           node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Install the Chromium that the pinned Playwright runs, and the system libraries it needs
+        run: pnpm --filter @fwa/host-cloudflare exec playwright install --with-deps --only-shell chromium
       - name: Fetch the wheels the build of the host and its tests use
         run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" bash scripts/fetch-test-wheels.sh
       - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run test:cloudflare

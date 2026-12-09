@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/pure/index.ts",
     "./api": "./src/dom/api.ts",
-    "./page": "./src/dom/page.ts"
+    "./page": "./src/dom/page.ts",
+    "./start": "./src/dom/start.ts"
   },
   "dependencies": {
     "@fwa/core": "workspace:*",

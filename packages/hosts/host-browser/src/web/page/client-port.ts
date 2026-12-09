@@ -4,7 +4,7 @@
 
 import { client, parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
-import type { ActorId, DirectoryState, Priority, Result } from '@fwa/core';
+import type { ActorId, DirectoryState, Priority } from '@fwa/core';
 import { none, ok } from '@fwa/core';
 import { ApiError } from '@fwa/ui-web/api';
 import type { ClientApi, FollowEnd } from '@fwa/ui-web/api';
@@ -84,7 +84,7 @@ export class PortApi implements ClientApi {
     this.read({ kind: 'File', conversation, path, offset, length }, client.filePiece);
 
   /** Messages between the page and the agent's Worker have no limit of their own: the session's image limits are the only ones. */
-  readonly fits = (): Result<null, string> => ok(null);
+  readonly fits: ClientApi['fits'] = () => ok(null);
 
   readonly send = async (text: string, images: readonly Uint8Array[], priority: Priority): Promise<void> => {
     await this.ask({ kind: 'Send', body: client.sendRequest.encode({ text, images, priority, trace: none }) });

@@ -12,7 +12,7 @@ import type { ScriptedReply } from '@fwa/evals';
 import { err, hashBytes } from '@fwa/core';
 import type { ModelRequest } from '@fwa/core';
 import type { ModelCallContext, ModelProvider } from '@fwa/ports';
-import { agentObject, routeToSession } from '../../src/agent/agent-object.ts';
+import { agentObject, routeRequest } from '../../src/agent/agent-object.ts';
 import type { AgentEnv } from '../../src/agent/agent-object.ts';
 import type { ObjectNamespace } from '../../src/platform/platform.ts';
 
@@ -80,6 +80,6 @@ function counted(namespace: ObjectNamespace): ObjectNamespace {
 export default {
   fetch: (request: Request, env: AgentEnv): Promise<Response> => {
     if (new URL(request.url).pathname === '/test/objects') return Promise.resolve(Response.json({ named: [...named].sort(), reached }));
-    return routeToSession(request, { ...env, AGENT: counted(env.AGENT) });
+    return routeRequest(request, { ...env, AGENT: counted(env.AGENT) });
   },
 };
