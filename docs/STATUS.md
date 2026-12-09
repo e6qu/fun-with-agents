@@ -290,6 +290,9 @@ already describes is not repeated.
   commands of at most 16 KiB.
 - **Ctrl+C of a command the shell cannot hear ends the realm** after `processKillGraceMs` (32.5);
   the agent's kills leave such a program to its hard limit. `host-node/test/realm-kill.test.ts`.
+- **A killed agent's realm is ended by the next realm on its database** (23.3): one running a
+  program synchronously does not see its input close and would hold the database's write lock
+  until the program ended. `host-node/test/realm-orphan.test.ts`, Node and Deno.
 - **A kill reaches a running Python program, indexer, type check or test run on Node only** (7.1):
   the interrupt check reads the realm's input without waiting. Deno's input reads block, and the
   browser has no shared memory, so there the kill is read when the program ends.
@@ -759,9 +762,8 @@ Decided where the owner did not answer; each is easy to change.
   2026-12-06). Not measured: whether several questions in one request, named-part states or facts
   combined in code answer better or cheaper; how often OpenAI's cache key saves anything; any
   calibration; any saving (published figures are modest: 14% in arXiv 2610.21412). No threshold
-  fitted on real runs. Not tested: a decision hook through the browser's relay; a real kill between
-  a decision and its answer (safe by construction, 27.3); a change while a child runs reaching it
-  (the scripted provider cannot hold a child at a step).
+  fitted on real runs. Not tested: a real kill between a decision and its answer (safe by
+  construction, 27.3).
 - **Self-improvement and evaluation**: a real repository host (`base_tree`, a repeated reference,
   listing pull requests by head); the protected-path workflow outside a local stand-in; a kill
   inside the reply that starts the four reviewers; GitHub Actions itself (listing delay,
@@ -769,16 +771,13 @@ Decided where the owner did not answer; each is easy to change.
   with `OtherUser` or a live provider; `evaluate.yml` live; an evaluation at the configured run
   count.
 - **The command line**: a second Ctrl-C while a turn stops; Ctrl-C read by readline at a terminal;
-  steering by a person (tested through `script`); typing a template command at the `chat` prompt or
-  in the web composer.
+  steering and templates typed by a person (both tested through `script`).
 - **The interfaces of 29.5**: no real pi or ACP client (Zed or another); memory of many ACP
   sessions or long `rpc` sessions.
 - **`mcp serve` and `egress serve`**: a real vendor behind `egress serve`; Claude Code's
   interactive mode, its MCP revision and its handling of a 404; pi's codemode exposure; any MCP
   client library; how a real vendor answers an inserted output limit; the proxy under load. No real
   2026-07-28 MCP server was called by our client. See [INTEROP.md](INTEROP.md) per client.
-- **Egress hooks**: a kill between two hooks' verdicts at one point; the browser's `relay` mode
-  with an egress hook.
 - **Git**: a real hosting service (redirects, wrong credentials, size limits, servers other than
   git 2.43); a whole-process kill mid-push or fetch on Deno; packs over a few megabytes against
   `deadlines.runTool`.
@@ -860,11 +859,6 @@ limits only the platform applies, are later work.
   (2026-12-08); whether a real call then succeeds was not run. Whether `api.openai.com` answers
   CORS was not checked: the host is not reachable from where this was built. The chooser says what
   the preflight needs and that a backend (`fwa relay`) is what works in practice.
-
-### The views of 32.3
-
-- A message from an agent's details reaching a running delegated agent, and a cancel or rewind
-  confirmed in its dialog: the scripted sessions have stopped by then.
 
 ## Questions for the owner
 

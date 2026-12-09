@@ -30,6 +30,7 @@ interface Run {
 
 const host = await startHost({
   access: 'local-key',
+  decisions: { kind: 'Off' },
   agent: 'scripted',
   provider: 'anthropic',
   configure: (config) => {

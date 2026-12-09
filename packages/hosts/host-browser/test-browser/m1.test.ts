@@ -26,6 +26,7 @@ const upstream: typeof fetch = async (input, init) => {
 
 const host = await startHost({
   access: 'relay',
+  decisions: { kind: 'Off' },
   agent: 'scripted',
   provider: 'anthropic',
   configure: (config) => {

@@ -759,6 +759,7 @@ export class Page {
       return;
     }
     const wasWorking = this.view.activity === 'Working';
+    const stops = this.view.stops;
     this.view = folded.value.view;
     if (this.live && !wasWorking && this.view.activity === 'Working') this.announcer.say('Working', 'polite');
     const status = folded.value.status;
@@ -775,8 +776,8 @@ export class Page {
     this.review.update(this.view);
     this.centre.update();
     this.drawTop();
-    if (wasWorking && this.view.activity !== 'Working') {
-      // A turn ended: what it changed, spent and logged is read afresh.
+    if (this.view.stops !== stops) {
+      // A turn ended, though its working may not have been seen: what it changed, spent and logged is read afresh.
       this.review.refresh();
       this.status.readUsage();
       this.status.readErrors();

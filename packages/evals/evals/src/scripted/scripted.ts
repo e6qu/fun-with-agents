@@ -184,3 +184,56 @@ export function respondingProvider(name: ProviderName, steps: readonly ((request
     },
   };
 }
+
+/** One step held by `heldProvider`: reached, with its request, once the agent's call for it comes; answered once the test releases it. */
+export interface HeldStep {
+  readonly reached: Promise<ModelRequest>;
+  readonly release: () => void;
+}
+
+/**
+ * The first `steps` calls an agent's step makes, each held until the test
+ * releases it, so that a test acts on an agent while it runs: a message, a
+ * cancel, a change to the session's decisions. A held call that is aborted
+ * (its agent stopped, its deadline passed) ends as a vendor's request does,
+ * with the signal's reason, and needs no release. A judge's or a summary's
+ * call is not held.
+ */
+export function heldProvider(inner: ModelProvider, agent: string, steps: number): { readonly provider: ModelProvider; readonly steps: readonly HeldStep[] } {
+  const held = Array.from({ length: steps }, () => {
+    let reach = (_request: ModelRequest): void => undefined;
+    let release = (): void => undefined;
+    const reached = new Promise<ModelRequest>((resolve) => (reach = resolve));
+    const released = new Promise<void>((resolve) => (release = resolve));
+    return { reached, release, reach, released };
+  });
+  let calls = 0;
+  return {
+    steps: held.map(({ reached, release }) => ({ reached, release })),
+    provider: {
+      name: inner.name,
+      call: async (request, context) => {
+        const step = request.purpose !== 'Turn' || agentNamedIn(request.system) !== agent ? undefined : held[calls];
+        if (step !== undefined) {
+          calls += 1;
+          step.reach(request);
+          await until(step.released, context.signal);
+        }
+        return inner.call(request, context);
+      },
+    },
+  };
+}
+
+/** `released`, or the signal's reason once it is aborted. */
+function until(released: Promise<void>, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const aborted = (): void => reject(signal.reason);
+    signal.addEventListener('abort', aborted, { once: true });
+    void released.then(() => {
+      signal.removeEventListener('abort', aborted);
+      resolve();
+    });
+  });
+}

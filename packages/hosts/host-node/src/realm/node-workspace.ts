@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process';
 import { RealmClient } from '@fwa/runtime';
 import type { Observer, OpenedRealm, RealmLinkEvents } from '@fwa/runtime';
 import { onLines } from './lines.ts';
+import { endOrphanedRealm } from './realm-lock.ts';
 import { realmOptions } from './realm-options.ts';
 import type { RealmOptions } from './realm-options.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
@@ -42,6 +43,9 @@ export interface RealmProcess {
  * (section 28): the realm and its confinement are the same in both.
  */
 export function startRealmProcess(host: RuntimeHost, realm: RealmOptions, events: RealmLinkEvents, log: Observer): RealmProcess {
+  // This starter is the only one that may have a realm on this database: one there now is a killed agent's (K1).
+  const orphan = endOrphanedRealm(realm.database);
+  if (orphan.kind === 'Some') log.warn(`a realm whose agent had gone (process ${orphan.value}) still held the workspace database: it was ended`);
   const args = [...host.confinement(realm), host.realmModule, realmOptions.encode(realm)];
   // The realm inherits nothing from its starter's environment: no secret can reach it that way (section 11).
   const child = spawn(host.binary, args, { env: host.environment(realm), stdio: ['pipe', 'pipe', 'pipe'] });

@@ -20,7 +20,7 @@ import type { Page } from 'playwright';
 import { agentWorker, offline, realmWorker, send, settled, startHost, stops, toolResults } from './support.ts';
 import type { TestHooks } from './web/hooks.ts';
 
-const host = await startHost({ access: 'relay', agent: 'scripted', provider: 'anthropic', configure: () => undefined, upstream: offline });
+const host = await startHost({ access: 'relay', decisions: { kind: 'Off' }, agent: 'scripted', provider: 'anthropic', configure: () => undefined, upstream: offline });
 after(() => host.close());
 const page = await host.open();
 

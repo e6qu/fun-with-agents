@@ -2705,7 +2705,7 @@ suite (17.1), the configuration as it is and the fact tools removed from every r
 | Unit | Killed when | Recovers by |
 |---|---|---|
 | Executor process | A limit is exceeded, or it faults | Nothing to recover; the next run is fresh |
-| Workspace realm | A hard limit or a fault | Reopening its database; code-mode runs replay |
+| Workspace realm | A hard limit, a fault, or the end of its agent | Reopening its database; code-mode runs replay |
 | Actor (agent, workflow, directory, project memory) | Host restart, deploy, fault in its imperative shell | Folding its log from the latest checkpoint and handling `Resumed` |
 
 ### 23.2 What is a crash and what is not
@@ -2723,6 +2723,12 @@ suite (17.1), the configuration as it is and the fact tools removed from every r
 Beyond K1 to K9:
 
 - A stopped session is started the same way a crashed one is (K1, K2).
+- A realm holds a lock beside its database while it runs and names its process there.
+  Only one starter can have a realm on a database (a session holds its session's lock,
+  a named sandbox's process its sandbox's), so a realm still holding the lock when a
+  starter starts one belongs to a killed agent: it has not seen its input close because
+  it is running a program synchronously, and it holds the database's write lock while it
+  runs. The starter ends it first; what it had not committed is lost, as in any crash (S4).
 - The durable inbox (K3) holds mail, client messages and effect results.
 - Deadlines (K4) are set per effect kind; a late answer to an effect already failed by
   its deadline is an error event, not a silent success.

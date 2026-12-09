@@ -39,7 +39,7 @@ const upstream: typeof fetch = async (input, init) => {
   return new Response(new Uint8Array(cached(name)), { status: 200, headers: { 'content-type': 'application/zip' } });
 };
 
-const host = await startHost({ access: 'relay', agent: 'scripted', provider: 'anthropic', configure: () => undefined, upstream });
+const host = await startHost({ access: 'relay', decisions: { kind: 'Off' }, agent: 'scripted', provider: 'anthropic', configure: () => undefined, upstream });
 after(() => host.close());
 const page = await host.open();
 
