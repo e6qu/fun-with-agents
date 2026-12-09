@@ -258,8 +258,8 @@ test('M7, K1: a verdict committed before a kill is in the log, and the model cal
   const config = JSON.stringify(withHooks(JSON.parse(exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory' })), [hook]));
   const directory = tempDirectory('hook-kill');
   // Killed the instant the verdict is committed: the model request was never sent.
-  const before = await runUntilKilled(directory, config, 'egress_hook');
-  assert.deepEqual(before, ['user_message', 'model_call', 'egress_hook']);
+  const before = await runUntilKilled(directory, config, 'egress_hook:model-audit');
+  assert.deepEqual(before, ['user_message', 'model_call', 'egress_hook:model-audit']);
 
   const network = modelNetwork();
   const opened = await open(directory, config, anthropicProvider(), network.fetch, { ANTHROPIC_API_KEY: MODEL_KEY });
@@ -271,6 +271,32 @@ test('M7, K1: a verdict committed before a kill is in the log, and the model cal
     assert.equal(verdicts.length, 1, 'the recorded verdict was taken; the hook was not asked again');
     const call = events.find((event) => event.kind === 'model_call');
     assert.ok(call?.kind === 'model_call' && verdicts[0]!.effect === call.effect && verdicts[0]!.index === 0);
+    const records = egressRecords(events);
+    assert.equal(records.length, 1);
+    assert.equal(records[0]!.disposition.kind, 'Sent');
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('M7, K1: killed between two hooks\' verdicts at one point, the session takes the first from the log and asks only the second; the request is sent once', async () => {
+  const audit = (name: string): HookSpec => ({ name, points: ['BeforeEgress'], source: `return { kind: "AddContext", text: "${name} asked about " + event.host };` });
+  const config = JSON.stringify(withHooks(JSON.parse(exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory' })), [audit('first-audit'), audit('second-audit')]));
+  const directory = tempDirectory('hook-kill-between');
+  // Killed the instant the first verdict is committed: the second hook was not asked, and nothing was sent.
+  const before = await runUntilKilled(directory, config, 'egress_hook:first-audit');
+  assert.deepEqual(before, ['user_message', 'model_call', 'egress_hook:first-audit']);
+
+  const network = modelNetwork();
+  const opened = await open(directory, config, anthropicProvider(), network.fetch, { ANTHROPIC_API_KEY: MODEL_KEY });
+  try {
+    assert.deepEqual((await settled(opened)).phase, COMPLETED);
+    assert.deepEqual(network.seen, ['POST https://api.anthropic.com/v1/messages'], 'the request was sent once, after the restart');
+    const events = log(opened);
+    const call = events.find((event) => event.kind === 'model_call');
+    assert.ok(call?.kind === 'model_call');
+    // One verdict per hook, both for the one request of the one effect: the first from before the kill, the second after.
+    assert.deepEqual(egressHooks(events).map((verdict) => [verdict.hook.hook, verdict.effect === call.effect, verdict.index]), [['first-audit', true, 0], ['second-audit', true, 0]]);
     const records = egressRecords(events);
     assert.equal(records.length, 1);
     assert.equal(records[0]!.disposition.kind, 'Sent');

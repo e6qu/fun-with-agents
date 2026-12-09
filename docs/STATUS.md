@@ -775,7 +775,6 @@ Decided where the owner did not answer; each is easy to change.
   interactive mode, its MCP revision and its handling of a 404; pi's codemode exposure; any MCP
   client library; how a real vendor answers an inserted output limit; the proxy under load. No real
   2026-07-28 MCP server was called by our client. See [INTEROP.md](INTEROP.md) per client.
-- **Egress hooks**: a kill between two hooks' verdicts at one point.
 - **Git**: a real hosting service (redirects, wrong credentials, size limits, servers other than
   git 2.43); a whole-process kill mid-push or fetch on Deno; packs over a few megabytes against
   `deadlines.runTool`.

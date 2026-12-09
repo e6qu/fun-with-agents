@@ -3,8 +3,9 @@
 // (design 13): there is no clean shutdown to exercise.
 //
 // usage: node crash-driver.ts <directory> <config file> <script file> <prompt> <die-at> [fetching-model]
-// `die-at` names an event of the main agent as `kind`, or `kind:index` for a
-// call made from code; or an event of a workflow as `workflow:kind:node`.
+// `die-at` names an event of the main agent as `kind`, `kind:index` for a
+// call made from code, or `egress_hook:hook` for an egress hook's verdict; or
+// an event of a workflow as `workflow:kind:node`.
 // The script file holds a list of replies, for a session with one agent, or an
 // object of such lists by agent id. With `fetching-model`, the model instead
 // sends the request the Anthropic adapter sends, through the egress proxy, to
@@ -71,7 +72,8 @@ const opened = await openNodeSession({
     if (notice.kind !== 'Event' || notice.actor !== MAIN_AGENT) return;
     const event = notice.event;
     const index = 'ref' in event && event.ref.kind === 'Code' ? `:${event.ref.index}` : '';
-    reached(`${event.kind}${index}`);
+    const hook = event.kind === 'egress_hook' ? `:${event.hook.hook}` : '';
+    reached(`${event.kind}${index}${hook}`);
   },
 });
 opened.session.send(prompt, 'Next');
