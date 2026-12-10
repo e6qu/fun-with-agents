@@ -7,7 +7,7 @@
 // A session's programs run in a sandbox of its own, a realm it starts and
 // ends, or in a named sandbox that other sessions may share (section 28).
 
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
@@ -20,8 +20,8 @@ import { MAIN_AGENT, RealmClient } from '@fwa/runtime';
 import type { Config, EvaluationPort, Observer, OpenedRealm, Session, SessionNotice, SessionToolHost } from '@fwa/runtime';
 import type { ModelProvider, Store, Telemetry } from '@fwa/ports';
 import type { ToolRegistry } from '@fwa/tools';
-import { compileQuickJs } from '@fwa/wasm-tools';
 import { RUN_TIME_PROFILE, assembleSession, hostToolRegistry } from './assemble-session.ts';
+import { processHookThread } from './hook-thread.ts';
 import { parseNodeSessionConfig } from './node-config.ts';
 import { NodeWorkspace } from '../realm/node-workspace.ts';
 import { realmOptionsFor } from '../realm/realm-files.ts';
@@ -152,7 +152,6 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
   sampleMemory(signals.observer('host'));
 
   const pyodide = dirname(createRequire(join(repoRoot, 'packages/sandbox/python/package.json')).resolve('pyodide/package.json'));
-  const quickjsPath = join(repoRoot, 'packages/sandbox/wasm-tools/dist/quickjs.wasm');
   // Loaded only for a session in a named sandbox: one with a sandbox of its own starts as it did (3.8).
   const named = placement.kind === 'Named' ? some(await import('../sandbox/sandbox-client.ts')) : none;
   const notices = named.kind === 'Some' ? some(new named.value.SandboxNotices()) : none;
@@ -206,7 +205,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
       return tokens.kind === 'Some' ? tokens.value.through(proxy, recovered.handedOut) : proxy;
     },
     profile: RUN_TIME_PROFILE,
-    quickjs: some(await compileQuickJs(readFileSync(quickjsPath))),
+    programHooks: some((hooks) => processHookThread().runner(hooks, config.processKillGraceMs)),
     pyodideLock: () => readFile(join(pyodide, 'pyodide-lock.json'), 'utf8'),
     openWorkspace,
     timers: nodeTimers,

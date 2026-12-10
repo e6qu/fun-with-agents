@@ -1,6 +1,7 @@
 // The event store's conformance suite and the actor runner's (the actor
 // contract, DESIGN 8.4), in local workerd, on a Durable Object's SQL storage:
-// the store the Cloudflare host keeps an agent's log in. The same suites run
+// the store the Cloudflare host keeps an agent's log in. And the Egress port's,
+// as the agent object reaches the egress Worker. The same suites run
 // on Node and Deno in `evals/test/conformance.test.ts`, and in the browser in
 // `host-browser/test-browser/conformance.test.ts`.
 
@@ -9,6 +10,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { egressConformanceCases } from '@fwa/runtime/conformance';
 import { bundleWorker } from '../src/bundle/bundle.ts';
 import { compatibilityDate, scratchDirectory, serve } from '../src/bundle/workerd.ts';
 import type { Running } from '../src/bundle/workerd.ts';
@@ -70,5 +72,11 @@ test('13, S1: the event store suite passes on SQL storage inside Durable Objects
 test('8.4: the actor runner keeps the actor contract on SQL storage inside Durable Objects, killed before and after commits and mid-pump', { timeout: 300_000 }, async () => {
   const run = await failures('runner');
   assert.equal(run.count, 5);
+  assert.deepEqual(run.failed, []);
+});
+
+test('11, 24: the Egress port suite passes for the agent object\'s relay client and the egress Worker\'s handler, inside a Durable Object', { timeout: 120_000 }, async () => {
+  const run = await failures('egress');
+  assert.equal(run.count, egressConformanceCases(() => assert.fail('counting the cases makes no proxy')).length);
   assert.deepEqual(run.failed, []);
 });

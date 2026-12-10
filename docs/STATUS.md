@@ -116,8 +116,8 @@ Parts that cannot yet be used alone:
   `@fwa/workspace-host`, run against every implementation on Node, Deno
   (`evals/test/conformance.test.ts`, `workspace-host/test/node.test.ts`), Chromium, Firefox and
   WebKit (`host-browser/test-browser/conformance.test.ts`; WebKit without the BlockStore suite on
-  OPFS), and in local workerd the Store and actor-runner suites on a Durable Object's SQL storage and
-  the workspace suite on its journaled store (`host-cloudflare/test-workerd/runner.test.ts`,
+  OPFS), and in local workerd the Store and actor-runner suites on a Durable Object's SQL storage, the
+  Egress suite in a Durable Object, and the workspace suite on its journaled store (`host-cloudflare/test-workerd/runner.test.ts`,
   `journal.test.ts`), and on wasmtime the workspace, Store and fact graph suites in a component over
   the host's SQLite (`host-wasmtime/test-wasmtime/wasmtime.test.ts`). Which ports have none:
   [conformance suites](#conformance-suites).
@@ -221,7 +221,7 @@ Each milestone's exit criterion is in DESIGN 14.
 | M4 | Met on Node with scripted models, including a workflow killed at each of twelve points. **Not done:** a judge on a real model; MA16's comparison beyond scripted replies |
 | M5 | Node and Deno: server, client protocol, web client, CLI; the exit criterion's graph check is a test. Cloudflare passes its end-to-end tests in local workerd, and a deployment is written that Wrangler's dry run takes. **Not done:** deployed to an account |
 | M6 | Met: a wasm tool not written here runs sandboxed on its declared paths (`evals/test/extensions.test.ts`). No real MCP server was called |
-| M7 | Conformance holds on Node, Deno and Chromium (Firefox and WebKit run the browser's suites); wasmtime for the workspace filesystem, Store and fact graph suites; Cloudflare (local workerd) through its own tests, the Store and actor-runner suites, and the workspace suite on its journaled store. Security review done |
+| M7 | Conformance holds on Node, Deno and Chromium (Firefox and WebKit run the browser's suites); wasmtime for the workspace filesystem, Store and fact graph suites; Cloudflare (local workerd) through its own tests, the Store, actor-runner and Egress suites, and the workspace suite on its journaled store. Security review done |
 | M8 | Met on Node with a scripted model and a stand-in repository host: a seeded fault is recorded and a reviewed pull request opened; a seeded change to the evaluator ends the proposal. **Not done:** a live model; a real repository host or Actions run (`evaluate.yml` has never run); the repository's suites in `/self` |
 
 ## Departures from the design, and decisions it left open
@@ -241,9 +241,6 @@ already describes is not repeated.
   socket open does not hold it up.
 - **The end-of-turn notice** is `chat`'s only. A command that cannot start or fails is a warning in
   the `cli` log; its exit is not awaited.
-- **A Ctrl-C is read once a running program hook ends**: program hooks run on the agent's thread
-  (H3), so one at the end of a turn holds a second Ctrl-C for at most `deadlines.runHook`, after
-  which the process ends with 130. `test-node/cli-session.test.ts`.
 
 ### Deno
 
@@ -415,6 +412,19 @@ already describes is not repeated.
 
 ### Hooks
 
+- **Program hooks on Node and Deno run on one thread of the process** (H3), in the order they are
+  asked for, so one that runs to its deadline holds no Ctrl-C and no other session's turn; a hook
+  still waits for the hook before it, so on `serve` one session's slow hook can delay another's by up
+  to `deadlines.runHook`. A thread with no answer `processKillGraceMs` past a hook's deadline is
+  ended and replaced. `test/hook-thread.test.ts` (Node and Deno), `test-node/cli-session.test.ts`,
+  `test-node/cli-interop.test.ts`.
+- **In the browser and on Cloudflare, a program hook runs on the agent's thread**: while one runs,
+  what the page sends the agent's Worker, or a request to the Durable Object, waits for it, up to
+  `deadlines.runHook`. The browser could give hooks a Worker of their own; a Durable Object has no
+  thread to give them.
+- **A hook told of a stop never stops a later turn** (H4): a `Notification` or `SessionEnd` hook that
+  fails after the next message opened a turn, or one asked again as the session opens after a crash,
+  is an error in the log. `core/test/agent.test.ts`.
 - **Only the Node host reads a hooks file**; the other hosts refuse a `hooksFile` that is a file.
 - **Decision hooks cannot rewrite a call** (`onYes` is `Deny` or `AddContext`).
 
@@ -564,6 +574,9 @@ four-core machine. No budget is exceeded.
 - **Egress rules** can allow `git-upload-pack` and not `git-receive-pack`, but cannot protect one
   branch (the body names it). A fetch-only role can still read refs. A pack holding a secret fails
   its checksum after redaction (E7).
+- **Large packs**: under the shipped limits (a 10 MB pack, 60 s per tool call), an 8.4 MB pack of
+  incompressible files is fetched in about 3 s and 2.3 MB pushed back in under 1 s, on Node and
+  Deno, from a remote in the same process (`evals/test/git.test.ts`).
 
 ### Browser host
 
@@ -651,6 +664,7 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
 | Secrets | `environmentSecrets` | `appOriginSecrets` | not run |
 | Timers, Telemetry | Node's | the browser's | not run |
 | Workspace realm | a confined Node or Deno process | the realm's Worker behind the frame | not run |
+| Egress | `createEgressProxy`, the same in a named sandbox (`SandboxTokens.through`), `relayEgressProxy` | `createEgressProxy`, `relayEgressProxy` | not run |
 
 - The actor runner's suite (8.4) runs over each host's Store: Node, Deno, OPFS, and a Durable
   Object's SQL storage in local workerd, where the Store suite runs too. Its cases with a database
@@ -658,9 +672,15 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
   asynchronous call.
 - One implementation on every host, run on each: Hooks, Decisions, ModelProvider (both adapters
   replaying recorded streams). On Deno the implementations are the Node host's.
-- **No suite of their own**: the Egress port (tested on Node; relay and `local-key` by the browser
-  tests), the PackageInstaller (in the Workspace suite), and the Workspace `git` request
-  (needs a remote).
+- **The Egress suite** gives each implementation the same rules, secrets and a stand-in for the
+  network beyond it. A relay client is joined to the relay's own handler (`relayHandler`) without a
+  socket: in the browser's Worker the relay is handed the `Origin` a browser would state, which a
+  page cannot set; in local workerd, in a Durable Object, through the agent object's own fetch to
+  the egress Worker (`egressWorkerFetch`). It does not run on wasmtime: its cases are asynchronous,
+  and the guest runs a case synchronously. Minted credentials and hand-outs of them are tested by
+  the egress package's own tests.
+- **No suite of their own**: the PackageInstaller (in the Workspace suite), and the Workspace `git`
+  request (needs a remote).
 
 ### Cloudflare host
 
@@ -775,8 +795,8 @@ Decided where the owner did not answer; each is easy to change.
   `display_title`, the artifact host, the thirty-minute `runListedWithinMs` are guesses); `Local`
   with `OtherUser` or a live provider; `evaluate.yml` live; an evaluation at the configured run
   count.
-- **The command line**: Ctrl-C read by readline at a terminal;
-  steering and templates typed by a person (both tested through `script`).
+- **The command line**: Ctrl-C, steering and templates typed by a person: all three are tested at a
+  pseudo-terminal (`script`), where readline reads Ctrl-C as a key, not on a person's terminal.
 - **The interfaces of 29.5**: no real pi or ACP client (Zed or another); memory of many ACP
   sessions or long `rpc` sessions.
 - **`mcp serve` and `egress serve`**: a real vendor behind `egress serve`; Claude Code's
@@ -784,15 +804,14 @@ Decided where the owner did not answer; each is easy to change.
   client library; how a real vendor answers an inserted output limit; the proxy under load. No real
   2026-07-28 MCP server was called by our client. See [INTEROP.md](INTEROP.md) per client.
 - **Git**: a real hosting service (redirects, wrong credentials, size limits, servers other than
-  git 2.43); packs over a few megabytes against
-  `deadlines.runTool`.
+  git 2.43); packs near the limit over a slow network.
 - **Observability**: an OpenTelemetry Collector reading the files (a test checks the fields it
   reads), also across rotation; Workers Logs and `wrangler tail`; the volume of a long session's
   files; the cost of a synchronous append per signal on a slow disk.
 - **Budgets**: the check on a quiet machine (scaled figures vary as much as recent changes saved);
   one of eight browser reopens took 3.2 s, 2.2 s in the mount check, cause not found.
 - **wasmtime**: an answered wasi:http request (direct connections are refused here); a model
-  through the SDKs in the component; memory use; the Egress port, which has no suite on any host.
+  through the SDKs in the component; memory use; the Egress suite, whose cases are asynchronous.
 
 ### Named sandboxes
 
@@ -801,9 +820,10 @@ Decided where the owner did not answer; each is easy to change.
   (C1.1).
 - `fwa sandbox verify` on macOS; a realm that could reach the network failing the network checks.
 - macOS and Windows: the socket path limit is Linux's 107 bytes; macOS allows 103.
-- Fairness under load (four sessions at once are tested, not timed); a served session in a named
-  sandbox opened in a browser; two builds in one sandbox; a notice delivered twice after a crash;
-  the sandbox process's heap (no budget covers it).
+- Fairness under load (four sessions at once are tested, not timed); two builds in one sandbox; a
+  notice delivered twice after a crash; the sandbox process's heap (no budget covers it). Sessions
+  in a workspace served by `fwa serve --sessions --sandboxes` are opened and chatted with in a
+  browser (`evals/test-browser/sessions-workspace.test.ts`).
 
 ### The Cloudflare host
 
@@ -869,7 +889,9 @@ limits only the platform applies, are later work.
 1. **The repository's test suites in `/self`** (17.2 builds it from `src` only): adding the pure
    suites would take about 470 KB and 46 files, and would let the agent run them on its checkout
    (V11).
-2. **Open security findings that need the owner**: W4's rest (a fresh user per side and per
+2. **Budgets 3.8 does not set**: the browser realm's script (6.5 MB as served, printed by
+   `pnpm run budgets`) and a named sandbox process's heap. Each would need a limit to check against.
+3. **Open security findings that need the owner**: W4's rest (a fresh user per side and per
    evaluation), W7 (a ruleset requiring the protected-path workflow), and a limit on the HTTP
    routes' connections (C1.2).
 

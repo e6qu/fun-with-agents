@@ -282,7 +282,7 @@ from the milestone that delivers the component it measures.
 | R6 | Loop checks cover: identical calls with identical results, repeating cycles of calls, turns with no progress, the same failure repeated, edits that revert to earlier content, and repeated identical spawns. |
 | H1 | Hooks are declared in the sandbox parameters by the deployer. The agent cannot add, change, disable or see the source of a hook. |
 | H2 | A hook is a pure function from a typed hook event to a verdict: `Allow`, `Deny` with a reason, or `AddContext` with text. It cannot change results. Only a program hook before a tool call may change its arguments (D51, 26.4). |
-| H3 | Program hooks run in QuickJS on the agent side with no capabilities and a deadline. Command hooks run in the sandbox's realm under the role's policy and limits, never on the host (D52). |
+| H3 | Program hooks run in QuickJS on the agent side with no capabilities and a deadline, on a thread of their own where the host has one, so that a hook running to its deadline holds nothing else. Command hooks run in the sandbox's realm under the role's policy and limits, never on the host (D52). |
 | H4 | A hook that fails, times out or returns something that does not parse is reported. At a point before an action it counts as `Deny`. At a point after an action, where nothing remains to deny, it stops the agent with `Stopped(HookFailed)`. |
 | H5 | Hook points: session start, before and after a model call, before and after a tool call, before and after an egress request, before a spawn, before and after compaction, on loop detection, before stopping, when a user message is submitted, when a subagent stops, when the session ends, and on a notification (26.4). |
 | H6 | A hook at the stopping point may deny completion, which returns its reason to the agent. The number of such denials is bounded like any other turn (R1). |
@@ -3266,7 +3266,9 @@ As built:
   the model never sees the message. A broken hook there refuses the message (H4).
 - **A broken hook beside the main line** at a point that cannot deny stops the agent
   with `HookFailed`, as after a tool call (H4); an agent that has already stopped is
-  not stopped again, and the failure is an error in the log.
+  not stopped again, and the failure is an error in the log. A hook the agent's
+  stopping raised (`Notification`, `SessionEnd`) is one it had stopped already for:
+  should it fail after the next message has opened a turn, that turn goes on.
 - **Rewrites.** A rewrite is parsed by the tool's own parser before the core sees it.
   The rewritten call must name the same tool. The hooks after the rewriter, at
   `BeforeToolCall` and at the points after it, are those that match the rewritten

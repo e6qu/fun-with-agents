@@ -9,6 +9,7 @@
 // here opens a connection.
 
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -427,5 +428,58 @@ test('24.1: a remote that sends a pack with a wrong checksum, or more than the l
     await assert.rejects(readFile(second, '/workspace/project/README.md'));
   } finally {
     await second.workspace.terminate();
+  }
+});
+
+test('24.1: a repository whose pack is several megabytes is fetched and a large file pushed back, each within deadlines.runTool, under the shipped limits', { timeout: 300_000 }, async () => {
+  // Incompressible files, so the pack is as large as the files: about 8 MiB against the shipped 10 MB limit.
+  const repo = repository(tempDirectory('git-large'));
+  repo.write('README.md', '# Large\n');
+  for (let index = 0; index < 8; index += 1) repo.write(`data/part-${index}.bin`, new Uint8Array(randomBytes(1 << 20)));
+  const tip = repo.commit('large');
+  repo.publish();
+  // The pack git itself makes of the commit and all it holds: what a fetch of it carries.
+  const packed = git(repo.bare, ['pack-objects', '--stdout', '--revs', '-q'], new TextEncoder().encode(`${tip}\n`)).length;
+  const shipped = JSON.parse(exampleConfig(DEFAULT_EXAMPLE)) as { git: { maxPackBytes: number }; deadlines: { runTool: number } };
+  assert.ok(packed > 8_000_000 && packed < shipped.git.maxPackBytes, `the remote's pack is ${packed} bytes`);
+
+  // About 3 MB of text the agent writes, which deflates to about 2.3 MB in the pack it pushes.
+  const written = randomBytes(2_250_000).toString('base64');
+  const server = serve(repo);
+  const scripted = scriptedProvider('anthropic', [
+    reply(call('c1', 'git_fetch', { remote: REMOTE, ref: MAIN, directory: 'large' })),
+    reply(call('c2', 'write_file', { path: 'large/data/added.txt', content: written })),
+    reply(call('c3', 'git_push', { directory: 'large', branch: 'agent/large', message: 'Add a large file' })),
+    reply(say('Pushed.')),
+  ]);
+  const opened = await open(tempDirectory('git-large-session'), gitConfig(), scripted.provider, server.fetch, ENVIRONMENT);
+  try {
+    opened.session.send('Add the file and push it.', 'Next');
+    assert.deepEqual((await settled(opened)).phase, COMPLETED);
+    const results = toolResults(scripted.requests.at(-1)?.items ?? []);
+    assert.match(results[0] ?? '', new RegExp(`^Ok: Fetched branch main of ${REMOTE} into /workspace/large: commit ${tip}, 9 files\\.`));
+    assert.match(results.at(-1) ?? '', /^Ok: Pushed commit [0-9a-f]{40} to branch agent\/large of /);
+
+    // Each git call's time, from its call to its result in the log, is well inside the deadline.
+    const events = log(opened);
+    const took = (id: string): number => {
+      const called = events.find((event) => event.kind === 'tool_call' && event.ref.kind === 'Model' && event.ref.call === id);
+      const answered = events.find((event) => event.kind === 'tool_result' && event.ref.kind === 'Model' && event.ref.call === id);
+      assert.ok(called !== undefined && answered !== undefined, id);
+      return answered.at - called.at;
+    };
+    const timings = { fetch: took('c1'), push: took('c3') };
+    console.log(`git with a ${packed}-byte pack: ${JSON.stringify(timings)} ms; deadlines.runTool is ${shipped.deadlines.runTool} ms`);
+    for (const [what, ms] of Object.entries(timings)) assert.ok(ms < shipped.deadlines.runTool / 2, `${what} took ${ms} ms`);
+
+    // Real git reads the push back: every file, the large ones byte for byte.
+    git(repo.bare, ['fsck', '--strict', '--no-dangling']);
+    assert.deepEqual(gitText(repo.bare, ['log', '--format=%H', 'agent/large', '-2']).split('\n')[1], tip);
+    assert.equal(gitText(repo.bare, ['show', 'agent/large:data/added.txt']), written);
+    assert.equal(gitText(repo.bare, ['rev-parse', 'agent/large:data/part-7.bin']), gitText(repo.bare, ['rev-parse', `${tip}:data/part-7.bin`]));
+    const receive = server.requests.filter((request) => request.url.endsWith('/git-receive-pack'));
+    assert.equal(receive.length, 1, 'one push');
+  } finally {
+    await opened.workspace.terminate();
   }
 });

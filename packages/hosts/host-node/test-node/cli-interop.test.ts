@@ -1,6 +1,6 @@
 // The command line's parity with other CLI agents (30.6) and its output for
 // other programs (29.5), as a user runs it, each command its own process:
-// `chat` steering a running turn at a terminal and switching the model, the
+// `chat` steering a running turn at a terminal, Ctrl-C typed there, switching the model, the
 // cost line, named sessions listed and forked, `run`'s prompt read from
 // standard input, `run --events jsonl`, and `export --pi-session` checked
 // against pi's documented session format (`fixtures/pi-session-format.json`).
@@ -311,4 +311,68 @@ test('30.2: at a terminal, a template typed at the `chat` prompt sends what it e
   terminal.type('\u0004');
   assert.equal(await terminal.ended, 0, terminal.output());
   assert.deepEqual(said(events(session)), ['Make a.test.ts pass. The reason it fails: the clock is mocked.', '/etc/hosts is read-only']);
+});
+
+/** Longer than the CLI takes two interrupts to be one press of Ctrl-C (`SAME_PRESS_MS`). */
+function apart(): Promise<void> {
+  return new Promise((done) => setTimeout(done, 700));
+}
+
+test('K1, M5: at a terminal, Ctrl-C is a key readline reads: typed while a turn runs it stops the turn and the chat goes on; at the prompt it ends the chat', async (t) => {
+  const directory = tempDirectory('cli-terminal-interrupt');
+  const terminal = atTerminal(t, { kind: 'hang' }, ['chat', '--config', CONFIG, '--dir', join(directory, 'session')]);
+  await terminal.until('> ');
+  terminal.type('Think for a long time.\r');
+  await terminal.until(ASKED);
+  terminal.type('\u0003');
+  await terminal.until('^C stopping the turn; Ctrl-C again ends the process');
+  await terminal.until('! stopped: UserStopped');
+  await terminal.until('> ', 2);
+  terminal.type('Think again.\r');
+  await terminal.until(ASKED, 2);
+  await apart();
+  terminal.type('\u0003');
+  await terminal.until('! stopped: UserStopped', 2);
+  await terminal.until('> ', 3);
+  await apart();
+  terminal.type('\u0003');
+  assert.equal(await terminal.ended, 0, terminal.output());
+  assert.deepEqual(said(events(join(directory, 'session'))), ['Think for a long time.', 'Think again.']);
+});
+
+test('K1, M5: at a terminal, a second Ctrl-C while the turn stops ends the process with 130; the session opens again as it was left', async (t) => {
+  const directory = tempDirectory('cli-terminal-interrupt-twice');
+  // A hook told that the turn has ended, which never answers: the turn stays stopping until its deadline. It runs on
+  // the process's hook thread (H3), so readline reads the second Ctrl-C meanwhile.
+  const HOOK_DEADLINE_MS = 4_000;
+  const config = JSON.parse(readFileSync(CONFIG, 'utf8'));
+  config.hooks.push({ kind: 'Program', name: 'slow-notice', points: ['Notification'], filter: { tools: { kind: 'Any' }, roles: { kind: 'Any' }, hosts: { kind: 'Any' } }, source: 'for (;;) {}' });
+  config.deadlines.runHook = HOOK_DEADLINE_MS;
+  const configFile = join(directory, 'config.json');
+  writeFileSync(configFile, JSON.stringify(config));
+  const session = join(directory, 'session');
+
+  const terminal = atTerminal(t, { kind: 'hang' }, ['chat', '--config', configFile, '--dir', session]);
+  await terminal.until('> ');
+  terminal.type('Think for a long time.\r');
+  await terminal.until(ASKED);
+  terminal.type('\u0003');
+  await terminal.until('! stopped: UserStopped');
+  await apart();
+  const pressed = Date.now();
+  terminal.type('\u0003');
+  assert.equal(await terminal.ended, 130, terminal.output());
+  const took = Date.now() - pressed;
+  assert.ok(took < HOOK_DEADLINE_MS, `the second Ctrl-C took ${took} ms: it waited for the hook`);
+
+  // The hook told of the stop was left unanswered: asked again as the session opens, it fails, and the new turn is not stopped by it (H4).
+  const next = fwa({ kind: 'say' }, ['run', '--config', configFile, '--dir', session, 'Say done.']);
+  assert.equal(next.status, 0, next.stderr);
+  assert.equal(next.stderr.includes('resuming'), false);
+  const log = events(session);
+  const stops = log.flatMap((event) => (event.kind === 'stopped' ? [event.reason.kind] : []));
+  assert.deepEqual(stops, ['UserStopped', 'Completed'], log.map((event) => event.kind).join(', '));
+  // A hook past its deadline is answered once, as timed out: not again, late, by the runner that keeps the same deadline.
+  const late = log.filter((event) => event.kind === 'error' && event.error.kind === 'LateAnswer' && event.error.message === 'HookVerdict');
+  assert.deepEqual(late, []);
 });

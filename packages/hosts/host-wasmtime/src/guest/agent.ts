@@ -177,7 +177,7 @@ export function sessionExport(providers: readonly ModelProvider[]): {
         compiledPython: { kind: 'Bundled', wheels: [] },
         typecheck: { kind: 'NotOnThisHost', reason: 'the sandbox of the wasmtime host runs no JavaScript engine, and the TypeScript compiler is JavaScript' },
       },
-      quickjs: none,
+      programHooks: none,
       pyodideLock: async () => opening.pyodideLock,
       openWorkspace: (prelude, realmLog): Promise<OpenedRealm> => RealmClient.open({ start: realmStarter(config), prelude, hardKillGraceMs: config.processKillGraceMs, log: realmLog }),
       timers,

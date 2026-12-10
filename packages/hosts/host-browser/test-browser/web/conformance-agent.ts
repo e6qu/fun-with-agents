@@ -10,11 +10,12 @@
 // there, killed before and after its commits. The other suites make each port as `agent.ts` and `assembleSession`
 // do. The decision service's adapter is given an egress proxy over a stand-in
 // network, as on Node: what is checked here is that it runs in a browser's
-// Worker. The workspace is the session's realm, reached as the session
+// Worker. So are the egress proxy and a relay's client, joined to a relay's
+// handler in this Worker. The workspace is the session's realm, reached as the session
 // reaches it, through the frame on the sandbox origin.
 
 import { WorkspacePath, none } from '@fwa/core';
-import { ZERO_USAGE, createCredentialMint, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
+import { ZERO_USAGE, createCredentialMint, createEgressProxy, environmentSecrets, fetchTransport, relayEgressProxy, relayHandler } from '@fwa/egress';
 import { DEFAULT_EXAMPLE, HOSTED_DECISION_SERVICE, exampleConfig, exampleDecisionHooks } from '@fwa/evals';
 import { createHookRunner } from '@fwa/ext';
 import { parseSessionConfig } from '@fwa/host-node/assemble';
@@ -23,6 +24,7 @@ import type { Session } from '@fwa/runtime';
 import type { ModelProvider, Workspace } from '@fwa/ports';
 import {
   decisionsConformanceCases,
+  egressConformanceCases,
   hooksConformanceCases,
   modelProviderConformanceCases,
   runnerConformanceCases,
@@ -34,7 +36,7 @@ import {
   timersConformanceCases,
   workspaceConformanceCases,
 } from '@fwa/runtime/conformance';
-import type { ConformanceCase } from '@fwa/runtime/conformance';
+import type { ConformanceCase, EgressWorld } from '@fwa/runtime/conformance';
 import { PLACEHOLDER_KEY as ANTHROPIC_PLACEHOLDER, anthropicProvider } from '@fwa/provider-anthropic';
 import { PLACEHOLDER_KEY as OPENAI_PLACEHOLDER, openaiProvider } from '@fwa/provider-openai';
 import { compileQuickJs } from '@fwa/wasm-tools';
@@ -168,6 +170,58 @@ register(
     });
     const [configured] = decisionsConfig.decisions.services;
     return { decisions: systemOneDecisions(egress, configured), model: configured.model };
+  }),
+);
+// The Egress port as `agent.ts` makes it: the proxy itself where the page holds a key, and a client of a relay
+// where a relay holds the keys, joined here to a relay's handler in this Worker. The network is a stand-in, as
+// for the decision service: what is checked is that each runs in a browser's Worker.
+const directProxy = (world: EgressWorld): ReturnType<typeof createEgressProxy> =>
+  createEgressProxy({
+    parameters: world.parameters,
+    secrets: world.secrets,
+    transport: fetchTransport(world.network),
+    mint: createCredentialMint({ transport: fetchTransport(world.network), now: Date.now }),
+    initialUsage: world.initialUsage,
+    handedOut: [],
+  });
+register('createEgressProxy', egressConformanceCases(directProxy));
+const RELAY_APP = 'https://app.conformance.example';
+const RELAY_TOKEN = 'relay-conformance-token-0123456789abcdef';
+register(
+  'relayEgressProxy',
+  egressConformanceCases((world) => {
+    const handler = relayHandler({
+      parameters: world.parameters,
+      secrets: world.secrets,
+      transport: fetchTransport(world.network),
+      mint: createCredentialMint({ transport: fetchTransport(world.network), now: Date.now }),
+      appOrigin: RELAY_APP,
+      token: RELAY_TOKEN,
+      maxRequestBytes: 1_000_000,
+      maxConcurrent: 4,
+      observe: { now: Date.now, refused: () => undefined, record: () => undefined },
+    });
+    return relayEgressProxy({
+      relay: 'https://relay.conformance.example',
+      token: () => RELAY_TOKEN,
+      // The relay is handed the call as it would arrive on the wire. The browser states the page's origin there, and
+      // a page cannot set that header itself (a Request made here drops it). The body arrives as a stream, which a
+      // Request made in Firefox does not have (`body` is undefined there): it is given one from the call's bytes.
+      fetch: async (input, init) => {
+        const call = new Request(input, init);
+        const arriving = new Headers(call.headers);
+        arriving.set('origin', RELAY_APP);
+        const bytes = new Uint8Array(await call.arrayBuffer());
+        Object.defineProperty(call, 'headers', { value: arriving });
+        Object.defineProperty(call, 'body', { value: bytes.length === 0 ? null : new Response(bytes).body });
+        return (await handler)(call);
+      },
+      parameters: world.parameters,
+      initialUsage: world.initialUsage,
+      handedOut: [],
+      now: Date.now,
+      traceparent: () => none,
+    });
   }),
 );
 // The vendors' SDKs as the shipped entry gives them (`agent-main.ts`), in this Worker.

@@ -225,10 +225,10 @@ test('K1, M5: Ctrl-C stops the turn that is running, in `run` and in `chat`, and
   }
 });
 
-test('K1, M5: a second Ctrl-C while the turn stops ends the process with 130, once the hook running on the agent\'s thread ends; the session opens again as it was left', async () => {
+test('K1, M5: a second Ctrl-C while the turn stops ends the process with 130 at once, while a hook runs on the hook thread; the session opens again as it was left', async () => {
   const parent = tempDirectory('cli-interrupt-twice');
   // A hook told that the turn has ended: the process waits for it while the turn stops. It never answers, and is
-  // ended at the hook's deadline. A program hook runs on the agent's thread (H3), so a Ctrl-C is read once it ends.
+  // ended at the hook's deadline. It runs on the process's hook thread (H3), so the agent's thread reads a Ctrl-C meanwhile.
   const HOOK_DEADLINE_MS = 4_000;
   const config = JSON.parse(readFileSync(CONFIG, 'utf8'));
   config.hooks.push({ kind: 'Program', name: 'slow-notice', points: ['Notification'], filter: { tools: { kind: 'Any' }, roles: { kind: 'Any' }, hosts: { kind: 'Any' } }, source: 'for (;;) {}' });
@@ -241,16 +241,19 @@ test('K1, M5: a second Ctrl-C while the turn stops ends the process with 130, on
     await run.until(ASKED);
     run.child.kill('SIGINT');
     await run.until('! stopped: UserStopped');
+    // Longer than the CLI takes two interrupts to be one press of Ctrl-C (`SAME_PRESS_MS`).
+    await new Promise((done) => setTimeout(done, 700));
     const pressed = Date.now();
     run.child.kill('SIGINT');
     assert.deepEqual(await run.ended, { code: 130, signal: null }, run.stderr());
     const took = Date.now() - pressed;
-    assert.ok(took < HOOK_DEADLINE_MS + 3_000, `the second Ctrl-C took ${took} ms`);
+    assert.ok(took < HOOK_DEADLINE_MS, `the second Ctrl-C took ${took} ms: it waited for the hook`);
     assert.match(run.stderr(), /\^C stopping the turn; Ctrl-C again ends the process/);
   } finally {
     run.child.kill('SIGKILL');
   }
-  // The turn had stopped: the next run has no turn to resume, and its own turn completes.
+  // The turn had stopped: the next run has no turn to resume, and its own turn completes, the hook told of the
+  // earlier stop asked again and failing without stopping it (H4).
   const next = fwa('say', ['run', ...session(join(parent, 'run'), configFile), 'Say done.']);
   assert.equal(next.status, 0, next.stderr);
   assert.equal(next.stderr.includes('resuming'), false);

@@ -9,7 +9,7 @@ import { OFFLOAD_DIRECTORY, SessionId, WorkspacePath, none, some } from '@fwa/co
 import type { Identity, LayerId, Option } from '@fwa/core';
 import { generatePrelude, generateStubs } from '@fwa/codemode';
 import type { EgressProxy, RecoveredEgress } from '@fwa/egress';
-import { admitTools, createHookRunner, describeCatalogueError, loadCatalogue, mcpTools, pluginTools, skillTools, storedRecords, withCatalogueUsage } from '@fwa/ext';
+import { admitTools, createHookRunner, describeCatalogueError, loadCatalogue, mcpTools, pluginTools, skillTools, storedRecords, unknownHook, withCatalogueUsage } from '@fwa/ext';
 import type { HookSource, McpToolEntry } from '@fwa/ext';
 import { PositiveInt, ProjectMemory } from '@fwa/facts';
 import type { SqlStore } from '@fwa/facts';
@@ -18,12 +18,12 @@ import type { PyodideLock } from '@fwa/python/install';
 import { DIRECTORY, Session, TraceBook, configCodec, correlation, observer, createWheelInstaller, describeConfigError, improveTools, parseConfig, recordedEgress, systemGraphs, decisionsFor } from '@fwa/runtime';
 import type { CompiledPackages, Config, EvaluationPort, Observer, OpenedRealm, RealmClient, SessionNotice, SessionToolHost } from '@fwa/runtime';
 import type { Hooks, ModelProvider, Store, Telemetry, Timers } from '@fwa/ports';
+import type { WasmModule } from '@fwa/wasm-tools';
 import { SELF_IMPROVEMENT_TOOL_NAMES, buildManifest, selfImprovementToolNames, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { DocumentFile, SelfManifest, SourceFile } from '@fwa/self';
 import { agentTools, createRegistry, delegationTools, diffTool, execTools, factsIndexTool, factsTools, fileTools, gitTools, installTools, memoryTools, toolSearch, typecheckRefused, typecheckTool } from '@fwa/tools';
 import type { BuiltinTool, ToolRegistry } from '@fwa/tools';
 import { quickJsVersion, quickJsWasmSha256, wasiToolPins } from '@fwa/wasm-tools';
-import type { WasmModule } from '@fwa/wasm-tools';
 import { expectedMounts, settleBuildMounts } from './self-mount.ts';
 import type { ExpectedMounts } from './self-mount.ts';
 
@@ -113,6 +113,19 @@ export const SITE_PACKAGES = '/.agent/site-packages';
 /** The stack given to QuickJS, for programs in a realm and for program hooks, on every host. */
 export const QUICKJS_STACK_BYTES = 256 * 1024;
 
+/** The memory a program hook's QuickJS instance may use, on every host. */
+export const HOOK_MEMORY_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Program hooks run on the thread that asks for them (H3): while one runs,
+ * nothing else on that thread does, up to the hook's deadline. For a host
+ * with no thread to give them; the Node host runs them on a thread of their
+ * own (hook-thread.ts).
+ */
+export function hooksOnThisThread(quickjs: WasmModule): (hooks: readonly HookSource[]) => Hooks {
+  return (hooks) => createHookRunner({ quickjs, hooks, memoryBytes: HOOK_MEMORY_BYTES, stackBytes: QUICKJS_STACK_BYTES, now: () => Date.now() });
+}
+
 /** What the build is made of, for the self-manifest and the `/self` mount (section 16). */
 export interface SelfSources {
   readonly identity: Identity;
@@ -140,11 +153,13 @@ export interface AssembleOptions {
   /** What this host runs of the build (P7). */
   readonly profile: HostProfile;
   /**
-   * QuickJS, compiled, for the hook runner. The realm is given its own copy by
-   * the host. None where the agent cannot run WebAssembly (a component under
-   * wasmtime): a configuration with a program hook does not open there.
+   * How this host runs the configuration's program hooks (H3): where it has
+   * threads, on one of their own, so that a hook that runs to its deadline
+   * holds nothing else. None where the agent cannot run WebAssembly (a
+   * component under wasmtime): a configuration with a program hook does not
+   * open there.
    */
-  readonly quickjs: Option<WasmModule>;
+  readonly programHooks: Option<(hooks: readonly HookSource[]) => Hooks>;
   /**
    * Reads the interpreter's lock file, the same one the realm loads. It is
    * read when the session opens, so that one that does not parse stops the
@@ -297,17 +312,11 @@ async function agentSide(options: AssembleOptions, identity: Identity, programHo
   });
 
   const hooks: Hooks =
-    options.quickjs.kind === 'Some'
-      ? createHookRunner({
-          quickjs: options.quickjs.value,
-          // A decision hook has no program: the session asks the decision service for it (27.4).
-          hooks: programHooks,
-          memoryBytes: 16 * 1024 * 1024,
-          stackBytes: QUICKJS_STACK_BYTES,
-          now: () => Date.now(),
-        })
-      : // There are no program hooks (the caller checked), so nothing names one; this answers as the runner does for an unknown name.
-        { run: async (hook) => ({ kind: 'Threw', message: `there is no hook named "${hook}"` }) };
+    options.programHooks.kind === 'Some'
+      ? // A decision hook has no program: the session asks the decision service for it (27.4).
+        options.programHooks.value(programHooks)
+      : // There are no program hooks (the caller checked), so nothing names one.
+        { run: async (hook) => unknownHook(hook) };
 
   // D31: the fact graph lives on the agent side, in its own database, never in the sandbox.
   const positive = (value: number, what: string): PositiveInt => {
@@ -351,7 +360,7 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
   if (!session.ok) throw new Error(`session name: expected ${session.error.expected}`);
   // A decision hook has no program: the session asks the decision service for it (27.4).
   const programHooks = config.hooks.flatMap((hook) => (hook.kind === 'Program' ? [{ name: hook.name, source: hook.source }] : []));
-  if (options.quickjs.kind === 'None' && programHooks.length > 0) {
+  if (options.programHooks.kind === 'None' && programHooks.length > 0) {
     throw new Error(`this host cannot run program hooks (it has no QuickJS beside the agent), and the configuration has ${programHooks.map((hook) => hook.name).join(', ')}`);
   }
   const identity = options.self.identity;

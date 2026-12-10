@@ -224,6 +224,22 @@ test('hooks: a failing hook before an action denies; after an action it stops th
   assert.deepEqual(after.state.phase, { kind: 'Stopped', reason: { kind: 'HookFailed', hook: 'audit' } });
 });
 
+test('H4, 26.4: a Notification hook that fails once a new turn has opened is an error in the log, and does not stop that turn', () => {
+  const driver = new Driver(parameters({ hooks: [hookAt('notice', 'Notification')] }));
+  driver.user('one');
+  driver.reply([text('done')]);
+  assert.deepEqual(driver.state.phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+  const notice = driver.last('RunHook');
+  assert.equal(notice.body.kind === 'RunHook' && notice.body.event.point, 'Notification');
+  // The next message comes before the hook told of the first turn's end answers.
+  driver.user('two');
+  const failed = driver.send({ kind: 'EffectFailed', at: driver.at(), effect: notice.id, failure: { kind: 'DeadlineExceeded' } });
+  assert.deepEqual(failed.events.map((e) => e.kind), ['hook_verdict', 'error', 'model_call'], 'what the hook adds waited; the turn then goes on');
+  assert.equal(driver.state.phase.kind, 'AwaitingModel');
+  driver.reply([text('two done')]);
+  assert.deepEqual(driver.state.phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+});
+
 test('M7, H4, H7: an egress hook verdict on a request inside an effect is recorded in any state; one that fails after a request stops the agent', () => {
   const driver = new Driver(parameters({ hooks: [hookAt('audit', 'BeforeEgress', 'AfterEgress')] }));
   driver.user('go');
