@@ -41,18 +41,18 @@ export const BLOCKERS: { readonly [K in BlockerId]: BlockerInfo } = {
   },
   Threads: {
     size: 'Large',
-    what: 'Python in the sandbox cannot start a thread.',
-    fix: 'Threads in Pyodide need SharedArrayBuffer and a pthreads build of the interpreter.',
+    what: 'Python in the sandbox cannot start a thread, and a JavaScript test cannot import node:worker_threads.',
+    fix: 'Threads in Pyodide need SharedArrayBuffer and a pthreads build of the interpreter; workers in the test runner would each need an engine of their own.',
   },
   Subprocesses: {
     size: 'Large',
-    what: 'A test starts a process (subprocess, multiprocessing, os.fork), which the sandbox does not have.',
+    what: 'A test starts a process (subprocess, multiprocessing, os.fork, node:child_process), which the sandbox does not have.',
     fix: 'Run a further interpreter as a child program of the realm; large.',
   },
   Sockets: {
     size: 'Large',
-    what: 'A test opens a socket or a local server; Python in the sandbox has no network.',
-    fix: 'An in-sandbox loopback network for Python; large.',
+    what: 'A test opens a socket or a local server (in JavaScript, imports node:http, node:net or the like); the tests in the sandbox have no network.',
+    fix: 'An in-sandbox loopback network; large.',
   },
   Signals: {
     size: 'Medium',
@@ -101,23 +101,23 @@ export const BLOCKERS: { readonly [K in BlockerId]: BlockerInfo } = {
   },
   OtherTestRunner: {
     size: 'Medium',
-    what: "The tests are written for a runner other than node:test (mocha, jest, vitest, tap, tape, QUnit or the repository's own), which `run_tests` does not have.",
-    fix: 'Shims for describe/it/expect and the tape and QUnit interfaces in the test runner; each runner is a few hundred lines.',
+    what: "The tests are written for a runner `run_tests` does not have (QUnit, ava, uvu or the repository's own); it has node:test, mocha's, jest's and vitest's interfaces, tape and tap.",
+    fix: 'The interface of that runner in the test runner; each is a few hundred lines.',
   },
   NpmPackage: {
     size: 'Medium',
-    what: 'A test imports an npm package. `npm_install` puts the dependencies into node_modules through the egress proxy (7.6), but `run_tests` resolves only relative paths and @fwa/*.',
-    fix: "Node's package resolution in the test runner: node_modules up the directories, a package's `exports`, `imports` and `main`, and its own name. The install is done; a pnpm workspace's own packages also need linking.",
+    what: 'A test imports an npm package that `npm_install` (7.6) did not put into node_modules, such as a pnpm workspace\'s own package.',
+    fix: "Linking a workspace's own packages into node_modules; `run_tests` resolves packages from node_modules already.",
   },
   NodeBuiltin: {
     size: 'Medium',
-    what: 'A test imports a Node built-in other than node:test and node:assert (node:fs, node:process, node:child_process, ...).',
-    fix: 'Built-ins backed by the workspace (fs, path, util, events, process) in the test runner; child_process stays out.',
+    what: 'A test uses a Node built-in, or a function of one, that `run_tests` does not have (node:stream, node:zlib, node:vm, crypto beyond hashes, fs.watch, ...).',
+    fix: 'That built-in in the test runner, backed by the workspace where it touches files.',
   },
   NodeGlobal: {
     size: 'Small',
-    what: 'A test uses a Node global the engine does not have (Buffer, process, setTimeout, ...).',
-    fix: 'Small shims for Buffer, process and timers in the test runner.',
+    what: 'A test uses a global the test runner does not have (fetch, Request, ReadableStream, a browser DOM, ...).',
+    fix: 'The web APIs in the test runner, or a DOM for browser tests.',
   },
   NodeTestHooks: {
     size: 'Small',
@@ -126,22 +126,22 @@ export const BLOCKERS: { readonly [K in BlockerId]: BlockerInfo } = {
   },
   NodeTestFeature: {
     size: 'Small',
-    what: 'A test uses a node:test feature the sandbox lacks (subtests, mocks, async suites).',
+    what: 'A test uses a feature of its test runner the sandbox lacks (snapshots, fake timers, module mocks, test.extend fixtures, ...).',
     fix: 'Add the feature to the test runner.',
   },
   EsModuleOnly: {
     size: 'Small',
-    what: '`run_tests` transpiles every file to CommonJS, so ES-module-only syntax (import.meta, top-level await) does not load.',
-    fix: 'Load ES modules as modules in the test runner, or rewrite import.meta.url to the file path.',
+    what: 'ES-module-only syntax (import.meta, top-level await) did not load, or a module with top-level await was required.',
+    fix: 'Load ES modules as modules in the test runner.',
   },
   ModuleResolution: {
     size: 'Small',
-    what: '`run_tests` loads a relative import only by its exact path: it does not add `.js`, map a `.js` import to its `.ts` source, look for `index.js` in a directory, or load JSON.',
-    fix: "Follow Node's CommonJS resolution for relative paths in the test runner.",
+    what: "A package's exports or imports do not list what is imported, or an import names a directory as a file.",
+    fix: 'Look at the import and the package.json it goes through.',
   },
   NeedsBuildStep: {
     size: 'Large',
-    what: "The tests import the package's build output, which needs the repository's build (a bundler or tsc with npm packages).",
+    what: "The tests import a file the checkout does not have: the package's build output, which needs the repository's build (a bundler or tsc with npm packages).",
     fix: 'The build tools in the sandbox, running on what `npm_install` puts into node_modules.',
   },
   Platform: {
@@ -167,9 +167,16 @@ export function missingModule(message: string): string | undefined {
   return match?.[1];
 }
 
-const NODE_GLOBALS = /\b'?(Buffer|process|setTimeout|setInterval|setImmediate|clearTimeout|queueMicrotask|structuredClone|TextEncoder|URL|URLSearchParams|crypto|performance|fetch|global|__dirname|__filename|AbortController|Blob|atob|btoa)'? is not defined/;
+const NODE_GLOBALS = /\b'?(Buffer|process|setTimeout|setInterval|setImmediate|clearTimeout|queueMicrotask|structuredClone|TextEncoder|URL|URLSearchParams|crypto|performance|fetch|global|__dirname|__filename|AbortController|Blob|atob|btoa|Request|Response|Headers|ReadableStream|WritableStream|TransformStream|FormData|File|WebSocket|MessageChannel|BroadcastChannel|navigator|window|document|localStorage|XMLHttpRequest)'? is not defined/;
 const RUNNER_GLOBALS = /\b'?(describe|it|test|expect|QUnit|beforeEach|afterEach|beforeAll|afterAll|jest|vi|suite)'? is not defined/;
+/** Test runners `run_tests` does not have: a test file importing one is written for another runner. */
+const OTHER_RUNNERS = /^(qunit|ava|uvu|jasmine|@vitest\/browser)(\/.*)?$/;
 const RUNNER_PACKAGES = /^(vitest|@jest\/globals|jest|tap|tape|qunit|mocha|chai|ava|uvu|@vitest\/.*)$/;
+/** What a refused built-in is, by the blocker that names it. */
+const PROCESS_MODULES = /^node:(child_process|cluster)$/;
+const NETWORK_MODULES = /^node:(net|http|https|http2|dgram|dns|dns\/promises|tls)$/;
+/** The features of a test runner that the sandbox's says it lacks. */
+const RUNNER_FEATURES = /(Snapshot|snapshot|FakeTimers|fake timers|advanceTimers|runAllTimers|runOnlyPendingTimers|setSystemTime|\b(jest|vi)\.(mock|doMock|unmock|importActual|requireActual|importMock|requireMock|createMockFromModule)|mock\.(module|timers|property)|\.extend\(\)|expect\.poll|bench\(\)|inject\(\)|testdir|t\.(before|after)Each|intercept)/;
 
 /**
  * The blocker a failure points to. `modules` are the repository's own
@@ -186,6 +193,19 @@ export function blockerOf(failure: Failure, modules: readonly string[]): Blocker
   if (/over the import limit|too many files|more than \d+ files|more than \d+ bytes/.test(message)) return 'ImportLimit';
 
   // JavaScript, from run_tests.
+  const refused = /cannot import "(node:[^"]+)" in the sandbox: /.exec(message);
+  if (refused !== null) {
+    const specifier = refused[1] ?? '';
+    if (PROCESS_MODULES.test(specifier)) return 'Subprocesses';
+    if (NETWORK_MODULES.test(specifier)) return 'Sockets';
+    if (specifier === 'node:worker_threads') return 'Threads';
+    return 'NodeBuiltin';
+  }
+  if (/ is not available in the sandbox: /.test(message)) return RUNNER_FEATURES.test(message) ? 'NodeTestFeature' : 'NodeBuiltin';
+  if (/ERR_REQUIRE_ASYNC_MODULE|has top-level await; import it instead/.test(message)) return 'EsModuleOnly';
+  const notInstalled = /cannot import "([^"]+)" from [^ ]+: there is no node_modules\//.exec(message);
+  if (notInstalled !== null) return OTHER_RUNNERS.test(notInstalled[1] ?? '') ? 'OtherTestRunner' : 'NpmPackage';
+  if (/cannot import "[^"]+" from [^ ]+: the package at [^ ]+ does not export|does not define it in "imports"/.test(message)) return 'ModuleResolution';
   if (/hooks of node:test are not supported/.test(message)) return 'NodeTestHooks';
   if (/(subtests|async body|registered further tests|mock).* not supported in the sandbox|done callback also returned/.test(message)) return 'NodeTestFeature';
   if (/import\.meta|top-level 'await'|await is only valid|Cannot use import statement outside a module/.test(message)) return 'EsModuleOnly';
@@ -198,8 +218,10 @@ export function blockerOf(failure: Failure, modules: readonly string[]): Blocker
     if (RUNNER_PACKAGES.test(specifier)) return 'OtherTestRunner';
     return /^(fs|path|os|util|events|child_process|url|crypto|stream|assert|buffer|process|vm|module|http|https|zlib|tty|worker_threads)(\/.*)?$/.test(specifier) ? 'NodeBuiltin' : 'NpmPackage';
   }
-  if (/cannot import \/.*\/(lib|dist|build)\/[^ ]+: /.test(message)) return 'NeedsBuildStep';
-  if (/cannot import \/[^ ]*: it is not a file|cannot import \/[^ ]*(\/[^./ ]+|\.json|\.js): it is not there/.test(message)) return 'ModuleResolution';
+  // The runner follows Node's resolution, so a file it cannot find is one the checkout does not have: the build writes it.
+  if (/cannot import \/.*\/(lib|dist|build)\/[^ ]+: |package\.json main \/[^ ]* is not there|cannot import \/[^ ]*: it is not there(?!, or not readable)/.test(message)) return 'NeedsBuildStep';
+  // Before the runner followed Node's resolution, a missing extension or index said only that the file was not there.
+  if (/cannot import \/[^ ]*: it is not a file|cannot import \/[^ ]*(\/[^./ ]+|\.json|\.js): it is not there, or not readable/.test(message)) return 'ModuleResolution';
   if (RUNNER_GLOBALS.test(message)) return 'OtherTestRunner';
   if (NODE_GLOBALS.test(message)) return 'NodeGlobal';
 

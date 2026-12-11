@@ -547,6 +547,8 @@ class Study {
       }
       this.log(`run_tests: ${batch.length} files in ${step.ms} ms`);
       pending = pending.slice(batch.length);
+      // One file that gave no report should not leave the rest of the suite one file a call.
+      chunk = Math.min(10, chunk * 2);
     }
     return { install: npm.install, counts, failures, runs, ms };
   }

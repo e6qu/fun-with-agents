@@ -227,7 +227,9 @@ const testReportFile: Codec<TestReport> = fields<TestReport>({ revision: integer
 export function parseTestReport(text: string): Result<TestReport['files'], string> {
   const at = text.indexOf('{"revision"');
   if (at < 0) return err(`no report in the run_tests result: ${text.slice(0, 300)}`);
-  const parsed = parseJson(testReportFile, text.slice(at, text.lastIndexOf('}') + 1));
+  // The report is one line; the tests' own stdout and stderr follow it, and may hold braces of their own.
+  const end = text.indexOf('\n', at);
+  const parsed = parseJson(testReportFile, text.slice(at, end < 0 ? text.length : end).trimEnd());
   return parsed.ok ? ok(parsed.value.files) : err(`run_tests report ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}`);
 }
 

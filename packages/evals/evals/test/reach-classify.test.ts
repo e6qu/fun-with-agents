@@ -54,6 +54,23 @@ test('a failure message names the blocker it points to', () => {
     ["ReferenceError: 'describe' is not defined", 'OtherTestRunner'],
     ["ReferenceError: 'Buffer' is not defined", 'NodeGlobal'],
     ['AssertionError: assert 1 == 2', 'TestFailure'],
+    // What the test runner says now that it resolves packages and has Node's built-ins.
+    ['Error: cannot import "node:child_process" in the sandbox: the sandbox has no processes', 'Subprocesses'],
+    ['Error: cannot import "node:http" in the sandbox: the sandbox has no network for tests', 'Sockets'],
+    ['Error: cannot import "node:worker_threads" in the sandbox: the sandbox has no threads', 'Threads'],
+    ['Error: cannot import "node:zlib" in the sandbox: it is not yet in the sandbox', 'NodeBuiltin'],
+    ['Error: crypto.generateKeyPairSync is not available in the sandbox: only hashes', 'NodeBuiltin'],
+    ['Error: vi.useFakeTimers() is not available in the sandbox: timers run on the virtual clock', 'NodeTestFeature'],
+    ['Error: expect(...).toMatchSnapshot() is not available in the sandbox: the sandbox keeps no snapshot files', 'NodeTestFeature'],
+    ['Error: cannot import "ansi-styles" from /workspace/repo/source/index.js: there is no node_modules/ansi-styles in /workspace/repo/source or any directory above it', 'NpmPackage'],
+    ['Error: cannot import "qunit" from /workspace/repo/test/index.js: there is no node_modules/qunit in /workspace/repo/test or any directory above it', 'OtherTestRunner'],
+    ['Error: cannot import "dep/x" from /workspace/repo/a.js: the package at /workspace/repo/node_modules/dep does not export "./x" for the conditions node, import, default', 'ModuleResolution'],
+    ['Error: cannot require /workspace/repo/a.mjs from /workspace/repo/b.js: it, or a module it imports, has top-level await; import it instead', 'EsModuleOnly'],
+    ["ReferenceError: 'ReadableStream' is not defined", 'NodeGlobal'],
+    ['Error: cannot import /workspace/repo/acorn: it is a directory: its package.json main /workspace/repo/acorn/dist/acorn.js is not there, and it has no index file', 'NeedsBuildStep'],
+    ['Error: cannot import /workspace/repo: the package: its package.json main /workspace/repo/dayjs.min.js is not there, and it has no index file', 'NeedsBuildStep'],
+    ['Error: cannot import /workspace/repo/validator: it is not there (nor with .js, .mjs, .cjs, .json, .ts, .tsx, .mts, .cts, .jsx, nor as a directory)', 'NeedsBuildStep'],
+    ['Error: cannot import /workspace/repo/packages/zod/v4/index.js: it is not there', 'NeedsBuildStep'],
   ];
   for (const [message, blocker] of cases) assert.equal(blockerOf(file(message), ['ujson', 'attr']), blocker, message);
   assert.equal(blockerOf({ scope: 'File', where: 'test/a.test.mjs', message: "SyntaxError: expecting '('" }, []), 'EsModuleOnly');
@@ -208,7 +225,8 @@ test('the committed repository list parses, and pins every repository to a full 
 
 test("the readers of pytest's summary and run_tests' report refuse what they do not know", () => {
   assert.equal(parsePytestSummary('{"surprise": 1}').ok, false);
-  const report = parseTestReport('noise {"revision":3,"files":[{"path":"t.test.ts","loaded":true,"problem":"","tests":[{"name":"a","outcome":"Passed","message":""}]}]}');
+  // What the tests print follows the report, braces and all.
+  const report = parseTestReport('exit code 1\nreturned: {"revision":3,"files":[{"path":"t.test.ts","loaded":true,"problem":"","tests":[{"name":"a","outcome":"Passed","message":""}]}]}\nstdout:\n{ a: 1 }\n');
   assert.ok(report.ok, report.ok ? '' : report.error);
   assert.equal(report.value[0]?.tests[0]?.outcome, 'Passed');
 });
