@@ -1,7 +1,8 @@
 // The what-if pass's supply: pure-Python wheels from PyPI for the
-// distributions the sandbox's `install` does not have, fetched and unpacked
-// by the study on the host. The agent cannot do this; the pass shows what
-// would run if `install` could.
+// distributions the sandbox's `install` did not install, fetched and
+// unpacked by the study on the host. Since `install` takes pure wheels from
+// the package index itself, this finds something only where the study's
+// guess of a distribution's name differs from install's request.
 
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';

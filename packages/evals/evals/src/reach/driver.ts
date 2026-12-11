@@ -99,6 +99,10 @@ class Study {
   readonly #options: StudyOptions;
   readonly #repository: Repository;
   readonly #installed = new Set<string>();
+  /** Distributions `install` could not install, with its reason. */
+  readonly #unavailable = new Map<string, string>();
+  /** What `install -e` said of the checkout, once it has been tried. */
+  #checkout: { readonly line: string; readonly installed: boolean } | undefined;
   #runs = 0;
 
   constructor(opened: NodeSession, steering: Steering, options: StudyOptions, repository: Repository) {
@@ -207,20 +211,64 @@ class Study {
 
   // --- Python ------------------------------------------------------------------------------------------
 
-  /** Installs the distributions of `names` the lock has and that are not installed yet. */
+  /**
+   * Installs what `names` name that is not installed yet, from the lock file
+   * or the package index, as an agent would: in one call, and when that
+   * fails, one at a time, so that one that cannot be installed does not keep
+   * out the rest. One with no pure-Python wheel, or no project of that name
+   * on the index, is missing; any other refusal is a failure of the run.
+   */
   async install(names: readonly string[]): Promise<{ readonly installed: readonly string[]; readonly missing: readonly string[]; readonly failures: readonly Failure[]; readonly ms: number }> {
-    const lock = this.#options.lock;
-    const wanted = [...new Set(names.map(normalizePackageName))];
-    const inLock = wanted.filter((name) => lock.packages.has(name) && !this.#installed.has(name));
-    const missing = wanted.filter((name) => !lock.packages.has(name));
-    if (inLock.length === 0) return { installed: [], missing, failures: [], ms: 0 };
-    const step = await this.call('install', { packages: inLock });
-    if (step.status === 'Ok') {
-      for (const name of inLock) this.#installed.add(name);
-      this.log(`install ${inLock.join(' ')}: ${step.ms} ms`);
-      return { installed: inLock, missing, failures: [], ms: step.ms };
+    const wanted = [...new Set(names.map(normalizePackageName))].filter((name) => !this.#installed.has(name));
+    const missing = wanted.filter((name) => this.#unavailable.has(name));
+    const fresh = wanted.filter((name) => !this.#unavailable.has(name));
+    if (fresh.length === 0) return { installed: [], missing, failures: [], ms: 0 };
+    const together = await this.call('install', { packages: fresh });
+    if (together.status === 'Ok') {
+      for (const name of fresh) this.#installed.add(name);
+      this.log(`install ${fresh.join(' ')}: ${together.ms} ms`);
+      return { installed: fresh, missing, failures: [], ms: together.ms };
     }
-    return { installed: [], missing, failures: [{ scope: 'Run', where: `install ${inLock.join(' ')}`, message: firstLine(step.text) }], ms: step.ms };
+    this.log(`install ${fresh.join(' ')} failed (${firstLine(together.text)})${fresh.length > 1 ? '; installing one at a time' : ''}`);
+    let ms = together.ms;
+    const installed: string[] = [];
+    const failures: Failure[] = [];
+    for (const name of fresh) {
+      const step = fresh.length === 1 ? together : await this.call('install', { packages: [name] });
+      if (fresh.length > 1) ms += step.ms;
+      if (step.status === 'Ok') {
+        this.#installed.add(name);
+        installed.push(name);
+        continue;
+      }
+      const reason = firstLine(step.text);
+      this.#unavailable.set(name, reason);
+      missing.push(name);
+      if (fresh.length > 1) this.log(`install ${name}: ${reason}`);
+      if (!/has no pure-Python wheel on the package index|the package index has no project called/.test(reason)) failures.push({ scope: 'Run', where: `install ${name}`, message: reason });
+    }
+    return { installed, missing, failures, ms };
+  }
+
+  /**
+   * Installs the checkout as editable, as an agent would with `pip install
+   * -e .`: with its dependencies, and when one of those cannot be installed,
+   * without them. Returns what `install` said of the checkout.
+   */
+  async installCheckout(): Promise<{ readonly line: string; readonly installed: boolean; readonly ms: number }> {
+    if (this.#checkout !== undefined) return { ...this.#checkout, ms: 0 };
+    const own = (text: string): string => text.split('\n').find((line) => line.includes('as editable from')) ?? firstLine(text);
+    const first = await this.call('install', { editable: [REPOSITORY_DIRECTORY] });
+    let ms = first.ms;
+    let step = first;
+    if (first.status !== 'Ok' && !/has no pyproject\.toml|no \[project\] table/.test(first.text)) {
+      this.log(`install -e ${REPOSITORY_DIRECTORY} failed (${firstLine(first.text)}); again without its dependencies`);
+      step = await this.call('install', { editable: [REPOSITORY_DIRECTORY], no_deps: true });
+      ms += step.ms;
+    }
+    this.#checkout = { line: step.status === 'Ok' ? own(step.text) : firstLine(step.text), installed: step.status === 'Ok' };
+    this.log(`install -e ${REPOSITORY_DIRECTORY}: ${this.#checkout.line}`);
+    return { ...this.#checkout, ms };
   }
 
   /** Test files under `paths`, found with the glob tool, relative to the checkout. */
@@ -430,9 +478,9 @@ class Study {
   }
 
   /**
-   * A Python pass as an agent would make it: install what the lock has,
-   * run the tests, and when a module turns out missing that the lock
-   * provides, install it and run again (at most twice).
+   * A Python pass as an agent would make it: install the test requirements
+   * and the checkout, run the tests, and when a module turns out missing,
+   * install what provides it and run again (at most three times).
    */
   async pythonPass(suite: Extract<Suite, { kind: 'Pytest' | 'DjangoRunner' }>, supplied: boolean, extra: readonly string[]): Promise<{ pass: Pass; missingModules: readonly string[] }> {
     const installed: string[] = [];
@@ -447,21 +495,26 @@ class Study {
       installMs += done.ms;
     };
     await installAll([...suite.requirements, ...extra]);
+    const checkout = await this.installCheckout();
+    installMs += checkout.ms;
+    if (checkout.installed) installed.push(`-e ${REPOSITORY_DIRECTORY} (${checkout.line.split(':')[0] ?? ''})`);
+    const providerOf = (module: string): string => this.lockProviderOf(module) ?? distributionOf(module);
     for (let round = 0; ; round += 1) {
       const runsBefore = this.runs;
       const ran = suite.kind === 'Pytest' ? await this.pytestPass(suite, supplied) : await this.djangoPass(suite, supplied);
       const modules = this.missingModules(ran.failures, suite.modules);
-      const providers = modules.map((module) => this.lockProviderOf(module)).filter((name): name is string => name !== undefined && !this.#installed.has(name));
-      if (providers.length > 0 && round < 2) {
-        this.log(`missing modules ${modules.join(' ')}; installing ${providers.join(' ')} from the lock and running again`);
+      const providers = [...new Set(modules.map(providerOf))].filter((name) => !this.#installed.has(name) && !this.#unavailable.has(name));
+      if (providers.length > 0 && round < 3) {
+        this.log(`missing modules ${modules.join(' ')}; installing ${providers.join(' ')} and running again`);
         await installAll(providers);
         continue;
       }
-      for (const module of modules) if (this.lockProviderOf(module) === undefined) missing.add(distributionOf(module));
+      const absent = modules.filter((module) => !this.#installed.has(providerOf(module)));
+      for (const module of absent) missing.add(providerOf(module));
       const install: Install = { installed, missing: [...missing].sort(), ms: installMs };
       return {
         pass: { install, counts: ran.counts, failures: [...installFailures, ...ran.failures], runs: this.runs - runsBefore, ms: ran.ms },
-        missingModules: modules.filter((module) => this.lockProviderOf(module) === undefined),
+        missingModules: absent,
       };
     }
   }
@@ -578,9 +631,9 @@ export function distributionOf(module: string): string {
 function commandOf(suite: Suite, withoutAddopts: boolean): string {
   switch (suite.kind) {
     case 'Pytest':
-      return `install ${suite.requirements.join(' ')}; run_python: sys.path[:0] = ${JSON.stringify(pythonPathOf(suite.pythonPath, false))}; os.chdir('/workspace/repo'); pytest.main(${JSON.stringify([...PYTEST_OPTIONS, ...(withoutAddopts ? PYTEST_WITHOUT_ADDOPTS : []), ...suite.paths])})`;
+      return `install ${suite.requirements.join(' ')}; install -e ${REPOSITORY_DIRECTORY}; run_python: sys.path[:0] = ${JSON.stringify(pythonPathOf(suite.pythonPath, false))}; os.chdir('/workspace/repo'); pytest.main(${JSON.stringify([...PYTEST_OPTIONS, ...(withoutAddopts ? PYTEST_WITHOUT_ADDOPTS : []), ...suite.paths])})`;
     case 'DjangoRunner':
-      return `install ${suite.requirements.join(' ')}; run_python: os.chdir('/workspace/repo/tests'); runtests.py --parallel=1 --noinput <labels>, in chunks of labels`;
+      return `install ${suite.requirements.join(' ')}; install -e ${REPOSITORY_DIRECTORY}; run_python: os.chdir('/workspace/repo/tests'); runtests.py --parallel=1 --noinput <labels>, in chunks of labels`;
     case 'NodeTest':
       return `npm_install directory=repo; run_tests root=repo files=${suite.files.join(' ')}${suite.exclude.length > 0 ? ` (not ${suite.exclude.join(' ')})` : ''}, ten files a call`;
   }
@@ -637,6 +690,12 @@ async function examine(study: Study, repository: Repository, options: StudyOptio
     for (const entry of supply.supplied) have.add(normalizePackageName(entry.split('==')[0] ?? ''));
     for (const name of toSupply) have.add(normalizePackageName(name));
     supplied.push(...supply.supplied);
+    // install has already taken every pure wheel the index has: nothing new to supply means nothing new to run.
+    if (supply.supplied.length === 0 && supply.fromLock.every((name) => fromLock.includes(name))) {
+      native.push(...supply.native.filter((name) => !native.includes(name)));
+      study.log(`what-if round ${round + 1}: nothing to supply that install did not have (no pure wheel: ${supply.native.join(' ') || 'none'})`);
+      break;
+    }
     native.push(...supply.native.filter((name) => !native.includes(name)));
     fromLock = [...fromLock, ...supply.fromLock];
     study.log(`what-if round ${round + 1}: supplied ${supply.supplied.join(' ') || 'nothing'}; from the lock ${supply.fromLock.join(' ') || 'nothing'}; no pure wheel ${supply.native.join(' ') || 'none'}`);
@@ -647,6 +706,7 @@ async function examine(study: Study, repository: Repository, options: StudyOptio
     second = await study.pythonPass(suite, true, fromLock);
     toSupply = second.missingModules.map(distributionOf).filter((name) => !have.has(name));
   }
+  if (second === first) return examined(repository, commandOf(suite, withoutAddopts), bringIn, first.pass, blockers, notRun);
   const whatIf: RepositoryResult['whatIf'] = { kind: 'Run', outcome: outcomeOf(second.pass.counts), blockers: summarise(second.pass.failures, suite.modules), supplied, native, pass: second.pass };
   return examined(repository, commandOf(suite, withoutAddopts), bringIn, first.pass, blockers, whatIf);
 }

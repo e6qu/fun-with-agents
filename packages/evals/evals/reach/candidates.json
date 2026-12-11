@@ -2,28 +2,60 @@
   "revision": 1,
   "candidates": [
     {
+      "name": "pallets/itsdangerous",
+      "remote": "https://github.com/pallets/itsdangerous",
+      "commit": "672971d66a2ef9f85151e53283113f33d642dabd",
+      "command": "install pytest freezegun; install -e repo; run_python: sys.path[:0] = [\"/workspace/repo/src\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"tests\"])",
+      "tests": 297,
+      "ms": 4963
+    },
+    {
+      "name": "python-attrs/attrs",
+      "remote": "https://github.com/python-attrs/attrs",
+      "commit": "d58e3a2c63cb392ffae9503ba49f547a3033a403",
+      "command": "install pytest hypothesis pympler cloudpickle; install -e repo; run_python: sys.path[:0] = [\"/workspace/repo/src\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"tests\"])",
+      "tests": 1433,
+      "ms": 26967
+    },
+    {
       "name": "hukkin/tomli",
       "remote": "https://github.com/hukkin/tomli",
       "commit": "43a86ade8b795c6ef9b4ec53372a607cd1ed426f",
-      "command": "install pytest; run_python: sys.path[:0] = [\"/workspace/repo/src\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"tests\"])",
+      "command": "install pytest; install -e repo; run_python: sys.path[:0] = [\"/workspace/repo/src\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"tests\"])",
       "tests": 18,
-      "ms": 6465
+      "ms": 3663
+    },
+    {
+      "name": "pypa/packaging",
+      "remote": "https://github.com/pypa/packaging",
+      "commit": "7ca67dc89c204fd4773793da8d9cfb38b738ea07",
+      "command": "install pytest pretend tomli-w hypothesis pip; install -e repo; run_python: sys.path[:0] = [\"/workspace/repo/src\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"tests\"])",
+      "tests": 64211,
+      "ms": 75075
+    },
+    {
+      "name": "arrow-py/arrow",
+      "remote": "https://github.com/arrow-py/arrow",
+      "commit": "2224255c4acc594d734cef0bbc83360452a67983",
+      "command": "install pytest python-dateutil tzdata pytz simplejson dateparser pytest-mock; install -e repo; run_python: sys.path[:0] = [\"/workspace/repo\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"-o\",\"addopts=\",\"-o\",\"required_plugins=\",\"tests\"])",
+      "tests": 1902,
+      "ms": 14287
     },
     {
       "name": "simplejson/simplejson",
       "remote": "https://github.com/simplejson/simplejson",
       "commit": "ea9a30222f6747e3c9d93bdd50612c4aeb8e11d4",
-      "command": "install pytest; run_python: sys.path[:0] = [\"/workspace/repo\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"simplejson/tests\"])",
+      "command": "install pytest; install -e repo; run_python: sys.path[:0] = [\"/workspace/repo\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"simplejson/tests\"])",
       "tests": 623,
-      "ms": 8347
+      "ms": 4677
     },
     {
       "name": "msgpack/msgpack-python",
       "remote": "https://github.com/msgpack/msgpack-python",
       "commit": "e3a7160bfa8b91591dd27d7b2fb1301001876360",
-      "command": "install pytest; run_python: sys.path[:0] = [\"/workspace/repo\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"test\"])",
+      "command": "install pytest; install -e repo; run_python: sys.path[:0] = [\"/workspace/repo\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"test\"])",
       "tests": 180,
-      "ms": 9578
+      "ms": 6384
     },
     {
       "name": "uuidjs/uuid",

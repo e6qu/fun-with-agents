@@ -12,6 +12,8 @@ The blockers, by how many repositories each stops something in:
 
 With the missing pure-Python wheels fetched from PyPI by the study (a what-if pass that the agent cannot do), itsdangerous and arrow also run clean and flask goes from blocked to 477 passing tests. That makes 5 clean and 17 partial.
 
+**Update, later on 2026-12-11.** `install` now takes pure-Python wheels from a configured package index through the egress proxy, and `install -e` installs a checkout (a dist-info, a `.pth`, and the version file of setuptools-scm or hatch-vcs). The 31 Python repositories were rerun with the agent's own `install` doing what the what-if pass did: **7 clean (itsdangerous, attrs, tomli, packaging, arrow, simplejson, msgpack-python), 17 partly and 26 blocked across all fifty, with 105,308 Python tests passing, up from 42,590.** No repository is blocked by a missing distribution any more; the what-if pass had nothing left to supply except wheels that have no pure-Python build (watchdog, brotlicffi, greenlet). The tables and `results.json` hold the rerun; the text below describes the first run.
+
 ## What was done
 
 **The repositories** are listed in [`packages/evals/evals/reach/repositories.json`](../packages/evals/evals/reach/repositories.json), each with its full commit id and the command its CI runs. The commits were the default-branch heads on 2026-12-11. There are four groups:

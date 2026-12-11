@@ -16,13 +16,13 @@ export interface BlockerInfo {
 export const BLOCKERS: { readonly [K in BlockerId]: BlockerInfo } = {
   PackageNotInLock: {
     size: 'Medium',
-    what: 'A distribution the tests import is not in the Pyodide lock, and nothing in the sandbox can install another: `install` takes lock names only, `web_fetch` returns no binary bodies, and Python has no network.',
-    fix: 'Let `install` take pure-Python wheels from PyPI through the egress proxy (a `py3-none-any` wheel needs no build), with hashes from the index.',
+    what: 'A distribution the tests import is not installed: it is not in the Pyodide lock, and the package index has no pure-Python wheel of it (or the study asked for it by a name the index does not know).',
+    fix: 'Let `install` also take wheels built for this interpreter (pyemscripten) from the index, as hypothesis publishes; anything else needs a build.',
   },
   PytestPluginMissing: {
     size: 'Medium',
-    what: 'A fixture or command-line option comes from a pytest plugin that is not in the lock.',
-    fix: 'The same as PackageNotInLock: the plugins are pure Python.',
+    what: 'A fixture or command-line option comes from a pytest plugin that is not installed: the test requirements do not name it, or it cannot be installed.',
+    fix: 'Install the plugin; when it has no pure-Python wheel, the same as PackageNotInLock.',
   },
   NeedsCompile: {
     size: 'Large',
@@ -32,12 +32,12 @@ export const BLOCKERS: { readonly [K in BlockerId]: BlockerInfo } = {
   GeneratedVersionFile: {
     size: 'Small',
     what: 'The package imports a version module that its build backend writes (setuptools-scm, hatch-vcs), which a checkout does not have.',
-    fix: 'An agent can write the file; a helper that runs the build hook, or an `install -e` for a checkout, would do it for every repository.',
+    fix: '`install -e` writes it for setuptools-scm, hatch-vcs, pdm and setuptools-git-versioning; for another backend, write the file.',
   },
   NoPackageMetadata: {
     size: 'Small',
     what: 'The code asks importlib.metadata for its own distribution, which a checkout on sys.path does not have.',
-    fix: 'Write a .dist-info for the checkout (an editable install).',
+    fix: '`install -e` for a checkout with a [project] table; one with setup.py only needs it read too.',
   },
   Threads: {
     size: 'Large',
