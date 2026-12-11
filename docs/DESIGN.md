@@ -4645,7 +4645,7 @@ bound secret never appears in a signal.
     as a `Server` span in that trace (since sandbox protocol 2; the process refuses
     any version but its own, now 4).
   - A relay call may carry a `traceparent` header, which the relay allows across
-    origins (since relay protocol 3; now 5), and the relay's own spans continue it.
+    origins (since relay protocol 3; now 6), and the relay's own spans continue it.
 - **The entry points of section 29** (for `fwa rpc`, its pi dialect and `fwa acp`, see
   29.5).
   - `fwa mcp serve` writes each MCP request as a `Server` span of the `server`

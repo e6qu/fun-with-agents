@@ -226,7 +226,7 @@ export async function relayHandler(options: RelayOptions): Promise<(request: Req
         );
       }
 
-      const opening = proxy.open(ask.request, request.signal, onRecord, onSending);
+      const opening = proxy.open(ask.request, request.signal, onRecord, onSending, ask.redirects);
       let stream: Awaited<typeof opening> | undefined = undefined;
       let headSent = false;
       const body = new ReadableStream<Uint8Array>({

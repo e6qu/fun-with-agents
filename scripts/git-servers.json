@@ -1,0 +1,16 @@
+[
+  {
+    "version": "2.43.0",
+    "repository": "https://github.com/git/git.git",
+    "tag": "v2.43.0",
+    "commit": "564d0252ca632e0264ed670534a51d18a689ef5d",
+    "sourceSha256": "09a70adfd93c9896441b8624f98b0ea8b767e3aa2d430b7d83db6df7090d5561"
+  },
+  {
+    "version": "2.56.1",
+    "repository": "https://github.com/git/git.git",
+    "tag": "v2.56.1",
+    "commit": "03b41523c576f26ad34085378717a0c1b287470f",
+    "sourceSha256": "e32100a0d0e3b339a3d2d02021793dba4eac6b72118c92b5f7bcf180b4e6e7c5"
+  }
+]

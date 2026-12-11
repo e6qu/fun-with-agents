@@ -63,6 +63,7 @@ function isRemote(failure: RemoteFailure | RealmFailure): failure is RemoteFailu
     case 'EgressDenied':
     case 'TransportFailed':
     case 'HttpStatus':
+    case 'Redirected':
     case 'ProtocolError':
     case 'RemoteError':
     case 'ResponseTooLarge':

@@ -191,6 +191,50 @@ jobs:
         run: FWA_OTELCOL_CACHE="$RUNNER_TEMP/otelcol" bash scripts/fetch-otelcol.sh
       - run: FWA_OTELCOL_CACHE="$RUNNER_TEMP/otelcol" pnpm run test:otel
 
+  # The git tools against github.com (design 7.5, 24.1): public repositories
+  # fetched as the agent fetches them and compared with real git, a pack over
+  # the limit, a redirect, a missing repository, and pushes GitHub refuses.
+  # Needs no secret. Fails, rather than skips, if github.com is unreachable.
+  git-live:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run test:git-live
+
+  # The git tools against `git http-backend` from each git release pinned in
+  # scripts/git-servers.json, built from source checked against its pins, and
+  # cached until the pins or the build script change. A pack near the limit is
+  # also sent through a throttle, slow enough to show where the tool deadline
+  # ends a fetch.
+  git-server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - id: git-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/git
+          key: git-servers-${{ runner.os }}-${{ hashFiles('scripts/git-servers.json', 'scripts/fetch-git.sh') }}
+      - name: Build the pinned git releases
+        if: steps.git-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends zlib1g-dev
+          FWA_GIT_CACHE="$RUNNER_TEMP/git" bash scripts/fetch-git.sh
+      - run: FWA_GIT_CACHE="$RUNNER_TEMP/git" pnpm run test:git-server
+
   # The wasmtime host (design P5, 7.3): the agent and the realm built as two
   # WebAssembly components and run by the Python host under wasmtime. The
   # component toolchain is installed on its own, from its lock file, and the

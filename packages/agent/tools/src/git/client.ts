@@ -1,8 +1,9 @@
 // The git tools' side of git's smart HTTP protocol. Every request is made
 // with the calling tool's `fetch`, which is the egress proxy's: the proxy
-// decides whether the host and path are allowed, attaches the credential, and
-// follows a redirect only by putting it through the rules again (24.2). This
-// file never sees a credential and refuses a remote that carries one.
+// decides whether the host and path are allowed and attaches the credential.
+// No redirect is followed (7.5): each request asks the proxy for the redirect
+// itself, which is a failure that says where it leads. This file never sees a
+// credential and refuses a remote that carries one.
 //
 // Fetching speaks protocol version 2 and nothing older; pushing speaks the
 // one protocol `git-receive-pack` has. Whatever the remote answers is bounded
@@ -45,7 +46,10 @@ export type RemoteFailure =
   | { readonly kind: 'EgressDenied'; readonly detail: string }
   /** The request was allowed and got no complete answer. */
   | { readonly kind: 'TransportFailed'; readonly detail: string }
-  | { readonly kind: 'HttpStatus'; readonly status: number; readonly request: string }
+  /** `said` is the start of the remote's own text, when its answer is plain text. */
+  | { readonly kind: 'HttpStatus'; readonly status: number; readonly request: string; readonly said: Option<string> }
+  /** The remote answered with a redirect, which is never followed (7.5). `location` is where it leads, resolved. */
+  | { readonly kind: 'Redirected'; readonly status: number; readonly request: string; readonly location: string; readonly repository: Option<string> }
   | { readonly kind: 'ProtocolError'; readonly detail: string }
   /** The remote answered with an error of its own. The text is the remote's. */
   | { readonly kind: 'RemoteError'; readonly message: string }
@@ -60,8 +64,14 @@ export function describeRemoteFailure(failure: RemoteFailure): string {
       return failure.detail;
     case 'TransportFailed':
       return failure.detail;
-    case 'HttpStatus':
-      return `the remote answered ${failure.status} to ${failure.request}${failure.status === 401 || failure.status === 403 ? '; the credential for this host is attached by the egress proxy, from its rules' : ''}`;
+    case 'HttpStatus': {
+      const said = failure.said.kind === 'Some' ? ` (it said: "${failure.said.value}")` : '';
+      const refused = failure.status === 401 || failure.status === 403;
+      // GitHub, among others, answers 401 for a repository it does not show, so that its existence is not told.
+      return `the remote answered ${failure.status} to ${failure.request}${said}${refused ? '. The repository may not exist, or the credential may be missing or wrong: the credential for this host is attached by the egress proxy, from its rules' : ''}`;
+    }
+    case 'Redirected':
+      return `the remote answered ${failure.request} with a redirect (${failure.status}) to ${failure.location}. No redirect is followed${failure.repository.kind === 'Some' ? `: if the repository has moved to ${failure.repository.value}, give that as the remote` : ''}`;
     case 'ProtocolError':
       return failure.detail;
     case 'RemoteError':
@@ -96,23 +106,67 @@ const protocol = (detail: string): RemoteFailure => ({ kind: 'ProtocolError', de
 
 interface Exchange {
   readonly what: string;
-  readonly url: string;
+  readonly remote: GitRemote;
+  /** What follows the repository's URL, such as `/info/refs?service=git-upload-pack`. */
+  readonly suffix: string;
   readonly method: 'GET' | 'POST';
   readonly headers: { readonly [name: string]: string };
   readonly body: Option<Uint8Array>;
   readonly expectType: string;
 }
 
-/** One request and its whole answer. Anything but a 200 of the expected type is a failure; a redirect is never followed here. */
+const REDIRECT_STATUSES: readonly number[] = [301, 302, 303, 307, 308];
+/** How much of a remote's text answer to an error is read, to be shown. */
+const ERROR_TEXT_BYTES = 1024;
+
+/** The start of a plain-text answer, made safe to show; none for any other answer. */
+async function errorText(response: Response): Promise<Option<string>> {
+  const type = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
+  if (type !== 'text/plain' || response.body === null) {
+    await response.body?.cancel();
+    return none;
+  }
+  const reader = response.body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  while (total < ERROR_TEXT_BYTES) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    parts.push(chunk.value);
+    total += chunk.value.length;
+  }
+  await reader.cancel();
+  const text = quoted(new TextDecoder().decode(concatBytes(parts).subarray(0, ERROR_TEXT_BYTES)));
+  return text === '' ? none : some(text);
+}
+
+/** A redirect, as a failure that says where it leads and, when it is the same request elsewhere, where the repository went. */
+async function redirected(response: Response, request: Exchange): Promise<RemoteFailure> {
+  await response.body?.cancel();
+  const url = `${formatRemote(request.remote)}${request.suffix}`;
+  const location = response.headers.get('location') ?? '';
+  let resolved: string;
+  try {
+    resolved = new URL(location, url).href;
+  } catch {
+    resolved = location;
+  }
+  const repository = resolved.endsWith(request.suffix) && resolved.startsWith('https://') ? some(quoted(resolved.slice(0, resolved.length - request.suffix.length))) : none;
+  return { kind: 'Redirected', status: response.status, request: request.what, location: quoted(resolved), repository };
+}
+
+/**
+ * One request and its whole answer. Anything but a 200 of the expected type is
+ * a failure. A redirect is never followed (7.5): the proxy is asked to answer
+ * with it, as fetch's `redirect: 'manual'`, and it is the failure.
+ */
 async function exchange(context: RemoteContext, request: Exchange): Promise<Result<Uint8Array, RemoteFailure>> {
   try {
     const init: RequestInit = { method: request.method, headers: request.headers, signal: context.signal, redirect: 'manual' };
     if (request.body.kind === 'Some') init.body = request.body.value;
-    const response = await context.fetch(request.url, init);
-    if (response.status !== 200) {
-      await response.body?.cancel();
-      return err({ kind: 'HttpStatus', status: response.status, request: request.what });
-    }
+    const response = await context.fetch(`${formatRemote(request.remote)}${request.suffix}`, init);
+    if (REDIRECT_STATUSES.includes(response.status) && response.headers.has('location')) return err(await redirected(response, request));
+    if (response.status !== 200) return err({ kind: 'HttpStatus', status: response.status, request: request.what, said: await errorText(response) });
     const type = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
     if (type !== request.expectType) {
       await response.body?.cancel();
@@ -172,7 +226,8 @@ interface UploadPackCapabilities {
 async function uploadPackCapabilities(context: RemoteContext, remote: GitRemote): Promise<Result<UploadPackCapabilities, RemoteFailure>> {
   const answer = await exchange(context, {
     what: 'the request for its capabilities',
-    url: `${formatRemote(remote)}/info/refs?service=git-upload-pack`,
+    remote,
+    suffix: '/info/refs?service=git-upload-pack',
     method: 'GET',
     headers: VERSION_2,
     body: none,
@@ -226,7 +281,8 @@ function command(name: string, capabilities: UploadPackCapabilities, argumentLin
 function uploadPack(context: RemoteContext, remote: GitRemote, what: string, body: Uint8Array): Promise<Result<Uint8Array, RemoteFailure>> {
   return exchange(context, {
     what,
-    url: `${formatRemote(remote)}/git-upload-pack`,
+    remote,
+    suffix: '/git-upload-pack',
     method: 'POST',
     headers: { ...VERSION_2, 'content-type': 'application/x-git-upload-pack-request', accept: 'application/x-git-upload-pack-result' },
     body: some(body),
@@ -318,7 +374,8 @@ export interface ReceivePackState {
 export async function receivePackState(context: RemoteContext, remote: GitRemote, branch: string): Promise<Result<ReceivePackState, RemoteFailure>> {
   const answer = await exchange(context, {
     what: 'the request for its branches',
-    url: `${formatRemote(remote)}/info/refs?service=git-receive-pack`,
+    remote,
+    suffix: '/info/refs?service=git-receive-pack',
     method: 'GET',
     headers: {},
     body: none,
@@ -378,7 +435,8 @@ export async function sendPack(context: RemoteContext, remote: GitRemote, state:
   const body = concatBytes([pktData(utf8Encode(`${old} ${update.commit} ${ref}\0${capabilities}`)), PKT_FLUSH, update.pack]);
   const answer = await exchange(context, {
     what: 'the push',
-    url: `${formatRemote(remote)}/git-receive-pack`,
+    remote,
+    suffix: '/git-receive-pack',
     method: 'POST',
     headers: { 'content-type': 'application/x-git-receive-pack-request', accept: 'application/x-git-receive-pack-result' },
     body: some(body),

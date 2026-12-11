@@ -419,7 +419,9 @@ already describes is not repeated.
 - **A token handed out works for its hour wherever the agent puts it**; the scan refuses it in a
   request elsewhere only in the forms it knows (24.3).
 - **Egress hooks (26.3, M7)** judge each request as its caller made it; a redirect re-enters the
-  rules, not the hooks, and in `relay` mode the relay follows redirects unseen. Model and judge
+  rules, not the hooks, and in `relay` mode the relay follows redirects unseen. A caller that asks
+  fetch for `redirect: 'manual'` or `'error'` gets the redirect, or the error, and nothing is
+  followed (relay protocol 6). Model and judge
   calls are not exempt; filter a hook by host to skip them.
 
 ### Hooks
@@ -613,6 +615,45 @@ four-core machine (2026-12-11). No budget is exceeded.
 - **Large packs**: under the shipped limits (a 10 MB pack, 60 s per tool call), an 8.4 MB pack of
   incompressible files is fetched in about 3 s and 2.3 MB pushed back in under 1 s, on Node and
   Deno, from a remote in the same process (`evals/test/git.test.ts`).
+- **No redirect is followed, as 7.5 says.** The git tools asked fetch for `redirect: 'manual'`, but
+  the egress proxy's fetch followed every redirect under the rules, so a moved repository's GET was
+  followed and its POST then failed with a 403 that blamed the credential (seen at
+  `www.github.com`). The proxy's fetch now honours the mode it is given (`manual` answers with the
+  redirect, `error` fails on one, as WHATWG fetch; relay protocol 6 carries it), and a redirect is a
+  `Redirected` failure that names where it leads and, when it is the same repository moved, says
+  to give that as the remote. An HTTP failure also quotes up to 1 KB of a plain-text answer
+  (GitHub's "Invalid username or token...") and, for 401 and 403, says the repository may not exist
+  or the credential may be missing or wrong (`egress/test/fetch.test.ts`, `relay.test.ts`,
+  `tools/test/git-client.test.ts`). The evaluation harness's relay (`protected/harness/live.ts`)
+  also asks for `manual`, so a redirect of a model call there is now passed back, not followed.
+- **github.com** (`pnpm run test:git-live`, no secret, CI job `git-live`): through the real egress
+  proxy and the runtime's fetch, a 322-byte (octocat/Hello-World), a 1.5 MB (jquery 3.7.1, 296
+  files) and an 8.4 MB pack (git v2.20.0, 3,522 files and a submodule) are fetched in about 0.3,
+  1.5 and 9 s; jquery 3.7.0 and then 3.7.1 into one session with a depth of 3. Each directory
+  holds exactly the files real git fetches of the same commit, after `git fsck --strict`: git
+  builds the commit's own tree id from the files' modes and blob ids. git v2.47.0 (12 MB) fails
+  with `ResponseTooLarge` and writes nothing. A missing repository is GitHub's 401; `www.github.com`
+  is a `Redirected` failure, though the rules allow github.com. A push with no credential is refused
+  (401 from GitHub, or 403 from a proxy in front of the machine); a wrong credential, attached by
+  the proxy, is GitHub's 401 to the push and to a fetch, quoted, and neither it nor its Basic
+  form is in the log, the model's requests, the notices or any file of the session.
+- **Real git servers** (`pnpm run test:git-server`, CI job `git-server`): `git http-backend` of git
+  2.43.0 (Ubuntu 24.04's) and 2.56.1 (the newest release), built by `scripts/fetch-git.sh` from
+  source pinned by commit and by the SHA-256 of its files, behind a small web server with Basic
+  credentials. On both: a fetch in version 2 and two pushes in the original protocol, the second
+  moving the branch the first created, which the server's `git fsck --strict` passes; a fetch of
+  the pushed branch two deep and of an annotated tag. A server answering in version 0 (the front
+  drops `Git-Protocol`) is a `ProtocolError`; a wrong and a missing credential are the server's
+  401, quoted; a push with no user is http-backend's own 403; a 301 of every request and a 307 of
+  only the POST are `Redirected` failures. Protocol version 1 is not tested: the client speaks 2
+  to fetch, and receive-pack has no other. This is a suite of its own, not part of `pnpm run
+  test`, since it needs the two builds (about 8 minutes each to make).
+- **Slow network** (same suite): a 9.3 MB pack through a throttle of 100 ms each way and 500 kB/s
+  (4 Mbit/s) is fetched in 23 to 26 s. At 125 kB/s (1 Mbit/s) it would take about 75 s: the 60 s
+  deadline ends the call after about 7.2 MB, the transfer stops with it, and nothing is written. So a
+  pack at the 10 MB limit needs about 170 kB/s (1.4 Mbit/s) sustained. git_fetch changes the
+  workspace, so a call cut short is reported as "outcome unknown" (23.2), which does not say that
+  the deadline ended it.
 
 ### Browser host
 
@@ -861,8 +902,11 @@ Decided where the owner did not answer; each is easy to change.
   under load. Our MCP client has called the reference server only on loopback, and has not set up a
   new session after a 404 from a real server: the 2025 release answers a forgotten session with
   400. See [INTEROP.md](INTEROP.md) per client.
-- **Git**: a real hosting service (redirects, wrong credentials, size limits, servers other than
-  git 2.43); packs near the limit over a slow network.
+- **Git**: hosting services other than GitHub (GitLab, Bitbucket, Gitea), and a real push accepted
+  by one (only refusals were tried, with no secret); git servers other than 2.43.0 and 2.56.1, or
+  behind a web server other than the test's (Apache, nginx); a GitHub repository moved by a rename,
+  which GitHub serves in place rather than redirecting; a slow network other than the test's
+  throttle (loss, jitter, a slow start).
 - **Observability**: a Collector other than 0.166.0, or on a system other than Linux, or one
   exporting to a backend (the test exports to files); a file deleted past `maxFiles` before the
   Collector read it, whose lines are lost (the test keeps every file); two files whose first

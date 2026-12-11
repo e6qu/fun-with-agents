@@ -264,6 +264,31 @@ test('redirects are followed by the proxy, hop by hop, each recorded', async () 
   assert.equal(looping.fake.sent.length, 3);
 });
 
+test("E3: a fetch that asks for redirect: 'manual' is answered with the redirect itself, redacted; 'error' fails on one; neither follows it", async () => {
+  const respond = (sent: TransportRequest): Reply =>
+    sent.url === 'https://docs.example.com/a' ? { status: 301, headers: [{ name: 'location', value: `https://api.github.com/b?key=${MODEL_KEY}` }], body: 'moved' } : { status: 200, body: 'landed' };
+  const manual = harness(respond);
+  const response = await manual.fetch('https://docs.example.com/a', { redirect: 'manual' });
+  assert.equal(response.status, 301);
+  assert.equal(response.headers.get('location'), 'https://api.github.com/b?key=[REDACTED:model-key]');
+  assert.equal(await response.text(), 'moved');
+  assert.deepEqual(manual.fake.sent.map((sent) => sent.url), ['https://docs.example.com/a']);
+  assert.deepEqual(manual.records.map((record) => [record.host, record.disposition.kind === 'Sent' ? record.disposition.status : 0]), [['docs.example.com', 301]]);
+
+  const error = harness(respond);
+  await assert.rejects(error.fetch('https://docs.example.com/a', { redirect: 'error' }), (cause: unknown) => {
+    assert.ok(cause instanceof EgressTransportError);
+    assert.equal(cause.detail, 'the answer is a redirect (301), and the request asked for none to be followed');
+    return true;
+  });
+  assert.deepEqual(error.fake.sent.map((sent) => sent.url), ['https://docs.example.com/a']);
+  assert.deepEqual(error.records.map((record) => [record.host, record.disposition.kind === 'Sent' ? record.disposition.status : 0]), [['docs.example.com', 301]]);
+
+  // A redirect status with no Location is an answer under every mode.
+  const nowhere = harness(() => ({ status: 302, body: 'stay' }));
+  assert.equal((await nowhere.fetch('https://docs.example.com/a')).status, 302);
+});
+
 test('budgets apply to the fetch like to any request', async () => {
   const h = harness(() => ({ status: 200, body: 'ok' }), {
     budgets: { perSession: budget(100, 1_000_000, 50), perRole: [{ role: CODER, budget: budget(2, 1_000_000, 50) }] },
