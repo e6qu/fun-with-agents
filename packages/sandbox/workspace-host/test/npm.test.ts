@@ -186,6 +186,30 @@ test('7.6: install overwrites only what an install placed; a replaced package ta
   assert.deepEqual((await survey(w)).installed, []);
 });
 
+test('7.6: a bundling package is placed with its bundle, whose packages its record names; nothing is written over them', async () => {
+  const w = workspace();
+  const bundler: FixturePackage = {
+    name: 'bundler',
+    version: '1.0.0',
+    files: {
+      'index.js': 'module.exports = 1;',
+      'node_modules/inner/package.json': '{"name":"inner","version":"1.0.0"}',
+      'node_modules/inner/node_modules/deeper/package.json': '{"name":"deeper","version":"1.0.0"}',
+      'node_modules/@scope/shared/package.json': '{"name":"@scope/shared","version":"1.0.0"}',
+      'node_modules/.cache/notes.txt': 'not a package',
+    },
+  };
+  const placed = await place(w, bundler, 'node_modules/bundler');
+  assert.equal(placed.kind, 'Placed', JSON.stringify(placed));
+  if (placed.kind !== 'Placed') return;
+  assert.deepEqual(placed.record.bundled, ['node_modules/bundler/node_modules/@scope/shared', 'node_modules/bundler/node_modules/inner']);
+  assert.deepEqual((await survey(w)).installed.map((r) => r.bundled), [placed.record.bundled]);
+  // The realm never writes over the bundle: the tool does not ask it to, and were it asked, it refuses.
+  const over = await place(w, { name: 'inner', version: '1.1.0' }, 'node_modules/bundler/node_modules/inner');
+  assert.deepEqual(over, { kind: 'NpmFailed', failure: { kind: 'NotPlacedHere', path: '/app/node_modules/bundler/node_modules/inner' } });
+  assert.equal(readText(w.view, '/app/node_modules/bundler/node_modules/inner/package.json'), '{"name":"inner","version":"1.0.0"}');
+});
+
 test('7.6: a record whose package was removed by other means is given back as stale; a remembered plan is kept and read back', async () => {
   const w = workspace();
   assert.equal((await place(w, A, 'node_modules/a')).kind, 'Placed');

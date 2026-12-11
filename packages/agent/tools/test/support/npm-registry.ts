@@ -20,6 +20,8 @@ export interface FixturePackage {
   readonly optionalDependencies?: { readonly [name: string]: string };
   readonly peerDependencies?: { readonly [name: string]: string };
   readonly peerDependenciesMeta?: { readonly [name: string]: { readonly optional?: boolean } };
+  /** The packages its tarball brings under `node_modules`; their files go in `files`. */
+  readonly bundleDependencies?: readonly string[];
   readonly scripts?: { readonly [name: string]: string };
   readonly bin?: string | { readonly [name: string]: string };
   readonly gypfile?: boolean;
@@ -164,6 +166,7 @@ export function standInRegistry(host: string, packages: readonly FixturePackage[
         ...(pkg.optionalDependencies === undefined ? {} : { optionalDependencies: pkg.optionalDependencies }),
         ...(pkg.peerDependencies === undefined ? {} : { peerDependencies: pkg.peerDependencies }),
         ...(pkg.peerDependenciesMeta === undefined ? {} : { peerDependenciesMeta: pkg.peerDependenciesMeta }),
+        ...(pkg.bundleDependencies === undefined ? {} : { bundleDependencies: pkg.bundleDependencies }),
         ...(pkg.bin === undefined ? {} : { bin: pkg.bin }),
         ...(pkg.os === undefined ? {} : { os: pkg.os }),
         ...(pkg.cpu === undefined ? {} : { cpu: pkg.cpu }),

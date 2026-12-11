@@ -14,8 +14,8 @@
 import { WorkspacePath, err, mayRead, mayReplaceTree, ok, textPayload } from '@fwa/core';
 import type { Denial, Result, ToolRunOutcome } from '@fwa/core';
 import { fields, string } from '@fwa/codec';
-import { changesFor, describeNpmRealmFailure, describePlanFailure, planFromLock, planKey, readLock, readManifest, resolveTree } from '@fwa/npm';
-import type { Known, Manifest, NpmRealmFailure, NpmReply, NpmRequest, PackageRecord, Placement, Plan, PlanFailure, Skip } from '@fwa/npm';
+import { bundleHolding, bundlesOf, changesFor, describeNpmRealmFailure, describePlanFailure, isWithin, planFromLock, planKey, readLock, readManifest, resolveTree } from '@fwa/npm';
+import type { Bundle, Known, Manifest, NpmRealmFailure, NpmReply, NpmRequest, PackageRecord, Placement, Plan, PlanFailure, Provided, Skip } from '@fwa/npm';
 import { agentTool, describe } from '../registry/definition.ts';
 import type { AgentTool, CallContext } from '../registry/definition.ts';
 import { DownloadBudget, describeRegistryFailure, fetchPackument, fetchTarball } from './registry.ts';
@@ -140,12 +140,17 @@ interface Placed {
   readonly records: PackageRecord[];
   /** Links and special files that tarballs held, which were not written. */
   readonly skipped: string[];
+  /** Planned packages a bundling package placed now already brought in its tarball: not fetched, and not placed over. */
+  readonly provided: Provided[];
 }
 
 /**
  * Fetches the tarballs, several at a time, and places them in order, so a
  * package's folder is in place before anything nested in it. Stops at the
- * first failure; what was placed by then stays, each package whole.
+ * first failure; what was placed by then stays, each package whole. A
+ * bundling package's tarball brings packages the plan may also have at those
+ * places, which can be known only once it is unpacked: those are left as the
+ * bundle has them, as npm leaves them, and what the bundle lacks is placed.
  */
 async function placeAll(
   host: NpmHost,
@@ -154,8 +159,10 @@ async function placeAll(
   directory: WorkspacePath,
   placements: readonly Placement[],
   unpackedLeft: number,
+  inPlace: readonly Bundle[],
   done: Placed,
 ): Promise<Result<void, Failure>> {
+  const bundles: Bundle[] = [...inPlace];
   // The downloads under way, by index; each is let go once placed, so no more than a few tarballs are held at once.
   const downloads = new Map<number, Promise<Settled<Result<Uint8Array, RegistryFailure>>>>();
   let started = 0;
@@ -163,12 +170,21 @@ async function placeAll(
   for (let index = 0; index < placements.length; index++) {
     for (; started < Math.min(placements.length, index + CONCURRENCY); started++) {
       const ahead = placements[started];
-      if (ahead !== undefined) downloads.set(started, settle(fetchTarball(context, ahead.tarball, ahead.name, ahead.version, ahead.integrity)));
+      if (ahead === undefined) break;
+      // What is nested in a package not yet placed waits for it: that package's bundle may hold the place.
+      if (placements.slice(index, started).some((outer) => isWithin(ahead.location, outer.location))) break;
+      if (bundleHolding(ahead.location, bundles).kind === 'None') downloads.set(started, settle(fetchTarball(context, ahead.tarball, ahead.name, ahead.version, ahead.integrity)));
     }
     const placement = placements[index];
     const download = downloads.get(index);
     downloads.delete(index);
-    if (placement === undefined || download === undefined) break;
+    if (placement === undefined) break;
+    const holding = bundleHolding(placement.location, bundles);
+    if (holding.kind === 'Some') {
+      done.provided.push({ location: placement.location, bundler: holding.value.bundler });
+      continue;
+    }
+    if (download === undefined) throw new Error(`npm: no download was started for ${placement.location}`);
     const tarball = unwrap(await download);
     if (!tarball.ok) return err({ from: 'Registry', failure: tarball.error });
     const reply = await host.npm.realm({
@@ -182,6 +198,7 @@ async function placeAll(
     if (reply.kind !== 'Placed') return unexpected(reply);
     left -= reply.record.bytes;
     done.records.push(reply.record);
+    bundles.push(...bundlesOf(reply.record));
     for (const path of reply.skipped) done.skipped.push(`${placement.location}/${path}`);
   }
   return ok(undefined);
@@ -232,6 +249,8 @@ interface Summary {
   readonly plan: Plan;
   readonly manifest: Manifest;
   readonly kept: readonly PackageRecord[];
+  /** Planned packages that bundles already in place brought. */
+  readonly provided: readonly Provided[];
   readonly removed: number;
   readonly placed: Placed;
   readonly budget: DownloadBudget;
@@ -258,6 +277,12 @@ function summary(s: Summary): string {
   if (platform.length > 0) {
     lines.push(
       `Left out, as npm leaves them out on another platform: ${count(platform.length, 'optional package', 'optional packages')} built for particular systems, such as native binaries, which the sandbox cannot run${forPlatform > 0 ? `, and ${count(forPlatform, 'package', 'packages')} only they need` : ''}: ${listed(platform, 5)}.`,
+    );
+  }
+  const provided = [...s.provided, ...s.placed.provided];
+  if (provided.length > 0) {
+    lines.push(
+      `Kept as the tarballs of ${listed(provided.map((p) => folderName(p.bundler)), 5)} bundle them, as npm keeps them, in place of what was resolved for the same ${provided.length === 1 ? 'place' : 'places'}: ${listed(provided.map((p) => p.location), 10)}.`,
     );
   }
   const other = s.plan.skipped.filter((skip) => skip.kind !== 'PlatformOptional' && skip.kind !== 'OnlyForSkipped');
@@ -349,13 +374,13 @@ const npmInstall = agentTool<InstallInput, NpmHost>(
       if (removed.kind !== 'Removed') return unexpected(removed);
     }
     const keptBytes = changes.kept.reduce((sum, record) => sum + record.bytes, 0);
-    const placed: Placed = { records: [], skipped: [] };
-    const outcome = await placeAll(host, call, context, directory, changes.placements, settings.maxUnpackedBytes - keptBytes, placed);
+    const placed: Placed = { records: [], skipped: [], provided: [] };
+    const outcome = await placeAll(host, call, context, directory, changes.placements, settings.maxUnpackedBytes - keptBytes, changes.kept.flatMap(bundlesOf), placed);
     if (!outcome.ok) {
       const progress = ` ${placed.records.length} of ${changes.placements.length} packages were placed before it stopped, each whole; calling npm_install again continues from there`;
       return failed(outcome.error, progress);
     }
-    return { kind: 'Succeeded', content: textPayload(summary({ directory, from, plan, manifest: manifest.value, kept: changes.kept, removed: survey.stale.length + changes.removals.length, placed, budget })) };
+    return { kind: 'Succeeded', content: textPayload(summary({ directory, from, plan, manifest: manifest.value, kept: changes.kept, provided: changes.provided, removed: survey.stale.length + changes.removals.length, placed, budget })) };
   },
 );
 

@@ -1066,6 +1066,13 @@ are the pure package `npm`.
     in decides which version takes the higher place, and is followed: shallowest first,
     then by place. A peer goes beside the package that needs it; a bundled dependency
     comes in its package's tarball and is not looked for.
+  - *Bundles.* A package with `bundleDependencies` brings them in its tarball, with what
+    they need, under its own `node_modules`, and what its tarball holds there is known
+    only once it is unpacked. As npm does (arborist unpacks such a package first and
+    keeps its bundle in place of what it resolved), a package the plan puts at or inside
+    a place the bundle filled is left as the bundle has it, neither fetched nor placed,
+    and said; one the bundle lacks is placed as resolved. What is nested in a package
+    is fetched only once that package is in place.
   - The tree resolved without a lock is kept beside the records (below), with a hash of
     the registry and the dependency lists it came from. An install from the same lists
     places that tree without asking the registry again, as npm would from the lock it
@@ -1097,7 +1104,7 @@ are the pure package `npm`.
   when a read-only zone could lie under the directory's `node_modules`, or the role may
   not read its `package.json` or lock.
 - **Records.** What was placed (name, version, integrity, where it was fetched from,
-  files, bytes, scripts, executables) is recorded under `/.agent/npm/<hash of the
+  files, bytes, scripts, executables, the packages its bundle brought) is recorded under `/.agent/npm/<hash of the
   directory>/`, one file per package, not in `node_modules`, where programs that list it
   would find it. The next install keeps what is in place as the plan wants it, takes out
   what the plan no longer has, and places the rest; an install that stopped part of the

@@ -2,6 +2,8 @@
 // about each package once it is in place: whether its install scripts, which
 // are never run, matter.
 
+import { none, some } from '@fwa/core';
+import type { Option } from '@fwa/core';
 import type { Manifest } from '../manifest/model.ts';
 import type { PackageRecord, ScriptNeed } from '../model/model.ts';
 import type { Placement } from '../plan/plan.ts';
@@ -14,6 +16,37 @@ export interface Changes {
   readonly removals: readonly string[];
   /** In the order to place them: shallowest first. */
   readonly placements: readonly Placement[];
+  /** What the plan has where a package in place brought one in its bundle: the bundle's is kept, as npm keeps it. */
+  readonly provided: readonly Provided[];
+}
+
+/** A package a bundling package's tarball brought, at a location the plan has a package for. */
+export interface Provided {
+  readonly location: string;
+  /** The location of the package whose tarball brought it. */
+  readonly bundler: string;
+}
+
+/** A location a package's tarball filled from its bundle. */
+export interface Bundle {
+  readonly location: string;
+  readonly bundler: string;
+}
+
+export function bundlesOf(record: PackageRecord): readonly Bundle[] {
+  return record.bundled.map((location) => ({ location, bundler: record.location }));
+}
+
+/**
+ * The bundle that already holds a location, if any. npm unpacks a package
+ * that bundles dependencies before what is nested in it, and keeps what its
+ * tarball brought in place of what it resolved for the same place
+ * (arborist's reify, `loadBundlesAndUpdateTrees`); what the bundle lacks is
+ * placed as resolved. Nothing goes at or inside a bundled package.
+ */
+export function bundleHolding(location: string, bundles: readonly Bundle[]): Option<Bundle> {
+  const found = bundles.find((bundle) => isWithin(location, bundle.location));
+  return found === undefined ? none : some(found);
 }
 
 /** The work that brings what is installed to what the plan wants. */
@@ -22,14 +55,23 @@ export function changesFor(plan: readonly Placement[], installed: readonly Packa
   const replaced = new Set<string>();
   const kept: PackageRecord[] = [];
   const placements: Placement[] = [];
+  const provided: Provided[] = [];
+  const bundles: Bundle[] = [];
   const sorted = [...plan].sort((a, b) => compareLocations(a.location, b.location));
   for (const wanted of sorted) {
     const record = have.get(wanted.location);
     const same = record !== undefined && record.name === wanted.name && record.version === wanted.version && record.integrity === wanted.integrity;
     // A package placed again is unpacked into an empty place, so what is nested in it is placed again too.
     const inReplaced = [...replaced].some((outer) => isWithin(wanted.location, outer));
+    // Shallowest first, so a bundling package kept in place is seen before what is nested in it.
+    const holding = inReplaced ? none : bundleHolding(wanted.location, bundles);
+    if (holding.kind === 'Some') {
+      provided.push({ location: wanted.location, bundler: holding.value.bundler });
+      continue;
+    }
     if (same && !inReplaced) {
       kept.push(record);
+      bundles.push(...bundlesOf(record));
       continue;
     }
     placements.push(wanted);
@@ -42,7 +84,7 @@ export function changesFor(plan: readonly Placement[], installed: readonly Packa
     .sort(compareLocations);
   const removals: string[] = [];
   for (const location of stale) if (!removals.some((outer) => isWithin(location, outer))) removals.push(location);
-  return { kept, removals, placements };
+  return { kept, removals, placements, provided };
 }
 
 const INSTALL_SCRIPTS: readonly string[] = ['preinstall', 'install', 'postinstall'];

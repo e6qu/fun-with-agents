@@ -319,6 +319,78 @@ test('7.6: with a lock, the lock decides versions and places, as npm wrote it; a
   }
 });
 
+/**
+ * `bundler` bundles `inner`, and its tarball brings `shared` too, which
+ * `inner` needs. `bundler` also needs `shared` and `lone` itself, at versions
+ * the project's own are not, so both are resolved to places inside it: the
+ * bundle holds one of them, at an older version than the registry's newest.
+ * tap 16 is such a package (its bundle holds glob and minimatch).
+ */
+const BUNDLING: readonly FixturePackage[] = [
+  pkg('bundler', '1.0.0', { inner: '^1.0.0', shared: '^1.0.0', lone: '^1.0.0' }, {
+    bundleDependencies: ['inner'],
+    files: {
+      'node_modules/inner/package.json': JSON.stringify({ name: 'inner', version: '1.0.0', dependencies: { shared: '^1.0.0' } }),
+      'node_modules/inner/index.js': index('inner', '1.0.0', ['shared']),
+      'node_modules/shared/package.json': JSON.stringify({ name: 'shared', version: '1.0.0' }),
+      'node_modules/shared/index.js': index('shared', '1.0.0', []),
+    },
+  }),
+  pkg('inner', '1.0.0', { shared: '^1.0.0' }),
+  pkg('inner', '2.0.0'),
+  pkg('shared', '1.0.0'),
+  pkg('shared', '1.1.0'),
+  pkg('shared', '2.0.0'),
+  pkg('lone', '1.0.0'),
+  pkg('lone', '2.0.0'),
+];
+
+const BUNDLING_PROJECT = { name: 'app', version: '1.0.0', dependencies: { bundler: '^1.0.0', inner: '^2.0.0', shared: '^2.0.0', lone: '^2.0.0' } };
+
+test('7.6: a bundling package brings its bundle, kept as npm keeps it over what was resolved for the same place; what the bundle lacks is placed', async () => {
+  const registry = standInRegistry(HOST, BUNDLING);
+  const scripted = scriptedProvider('anthropic', [
+    reply(call('m1', 'make_dir', { path: 'app' }), call('w1', 'write_file', { path: 'app/package.json', content: JSON.stringify(BUNDLING_PROJECT, null, 2) })),
+    reply(call('n1', 'npm_install', { directory: 'app' })),
+    reply(call('n2', 'npm_install', { directory: 'app' })),
+    reply(say('Installed.')),
+  ]);
+  const opened = await open(tempDirectory('npm-bundled'), npmConfig(), scripted.provider, registry.fetch, KEYS);
+  try {
+    opened.session.send('Install the dependencies.', 'Next');
+    assert.deepEqual((await settled(opened, 120_000)).phase, COMPLETED);
+    const kept = /Kept as the tarballs of bundler bundle them, as npm keeps them, in place of what was resolved for the same place: node_modules\/bundler\/node_modules\/shared\./;
+    const first = results(scripted, 2).at(-1) ?? '';
+    assert.match(first, /^Ok: Installed .*: 5 packages in [^\n]*\n5 placed now, 0 already in place/);
+    assert.match(first, kept);
+    const second = results(scripted, 3).at(-1) ?? '';
+    assert.match(second, /: 5 packages in [^\n]*\n0 placed now, 5 already in place; 0 bytes fetched\./);
+    assert.match(second, kept);
+    // The bundled place's resolved version (shared 1.1.0) is never fetched, nor is the bundled dependency.
+    const tarballs = registry.requests.filter((url) => url.endsWith('.tgz'));
+    assert.deepEqual(tarballs.map((url) => url.slice(url.lastIndexOf('/') + 1)).sort(), ['bundler-1.0.0.tgz', 'inner-2.0.0.tgz', 'lone-1.0.0.tgz', 'lone-2.0.0.tgz', 'shared-2.0.0.tgz']);
+
+    const ours = await workspaceLayout(opened, '/workspace/app');
+    assert.deepEqual(
+      ours.layout,
+      new Map([
+        ['node_modules/bundler', '1.0.0'],
+        ['node_modules/bundler/node_modules/inner', '1.0.0'],
+        ['node_modules/bundler/node_modules/lone', '1.0.0'],
+        ['node_modules/bundler/node_modules/shared', '1.0.0'],
+        ['node_modules/inner', '2.0.0'],
+        ['node_modules/lone', '2.0.0'],
+        ['node_modules/shared', '2.0.0'],
+      ]),
+    );
+    checkWithNode(ours.copy, ['bundler', 'inner', 'shared', 'lone']);
+    const real = await npmLayout(registry, BUNDLING_PROJECT);
+    if (real !== undefined) assert.deepEqual(ours.layout, real.layout, 'real npm lays out the same tree');
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
 test('7.6: a tarball that does not match its integrity is refused and nothing of it is written; the rest stays whole, and a rerun continues', async () => {
   const tampered = standInRegistry(HOST, PACKAGES, { tampered: ['scripted'] });
   const project = { name: 'app', version: '1.0.0', dependencies: { a: '^1.0.0', scripted: '1.0.0' } };

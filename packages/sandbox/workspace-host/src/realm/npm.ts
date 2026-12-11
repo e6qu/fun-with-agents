@@ -307,6 +307,7 @@ function write(fs: NpmFs, layer: LayerId, source: PackageSource, target: Workspa
     bytes,
     scripts: scriptNeed(own, contents.files.some((file) => file.path === 'binding.gyp')),
     bin: own === undefined ? [] : own.bin,
+    bundled: bundledLocations(location, contents),
   };
   const records = recordsOf(directory);
   if (records === undefined) return undo({ kind: 'BadLocation', location });
@@ -319,6 +320,23 @@ function write(fs: NpmFs, layer: LayerId, source: PackageSource, target: Workspa
   fs.commit();
 
   return { kind: 'Placed', record, skipped: contents.skipped };
+}
+
+/**
+ * The packages a tarball holds in its own `node_modules`: each folder there
+ * with a `package.json`, as npm finds a bundle once it is unpacked. What is
+ * nested in them comes with them.
+ */
+function bundledLocations(location: string, contents: TarContents): readonly string[] {
+  const out = new Set<string>();
+  for (const file of contents.files) {
+    const match = /^node_modules\/((?:@[^/]+\/)?[^/]+)\/package\.json$/.exec(file.path);
+    const folder = match?.[1];
+    if (folder === undefined) continue;
+    const at = `${location}/node_modules/${folder}`;
+    if (locationParts(at).kind === 'Some') out.add(at);
+  }
+  return [...out].sort();
 }
 
 function decodeUtf8(bytes: Uint8Array): string | undefined {

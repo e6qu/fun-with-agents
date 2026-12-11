@@ -24,7 +24,7 @@ const scriptNeed: Codec<ScriptNeed> = tagged<ScriptNeed, 'kind'>('kind', {
   Scripts: { names: list(string) },
 });
 
-export const packageRecordCodec: Codec<PackageRecord> = fields<PackageRecord>({ ...sourceFields, files: integer, bytes: integer, scripts: scriptNeed, bin: list(string) });
+export const packageRecordCodec: Codec<PackageRecord> = fields<PackageRecord>({ ...sourceFields, files: integer, bytes: integer, scripts: scriptNeed, bin: list(string), bundled: list(string) });
 
 const placement: Codec<Placement> = fields<Placement>({ location: string, name: string, version: string, tarball: string, integrity: string, hasInstallScript: boolean, platformSpecific: boolean });
 

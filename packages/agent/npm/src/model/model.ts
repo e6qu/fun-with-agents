@@ -35,6 +35,12 @@ export interface PackageRecord extends PackageSource {
   readonly scripts: ScriptNeed;
   /** The executables its `package.json` declares, which were not linked into `node_modules/.bin`. */
   readonly bin: readonly string[];
+  /**
+   * The locations of the packages its tarball brought in its own `node_modules`
+   * (its bundled dependencies and what they need), in place with it. Nothing
+   * is placed at or inside them: as npm does, the bundle's copy is the one kept.
+   */
+  readonly bundled: readonly string[];
 }
 
 export interface FoundLock {

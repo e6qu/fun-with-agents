@@ -7,6 +7,8 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { none, some } from '@fwa/core';
 import {
+  bundleHolding,
+  bundlesOf,
   changesFor,
   npmReplyCodec,
   npmRequestCodec,
@@ -353,8 +355,8 @@ test('7.6: a lock that disagrees with package.json, links folders, is of version
 
 // --- what an install changes -------------------------------------------------------------
 
-function recordOf(location: string, name: string, version: string): PackageRecord {
-  return { directory: '/app' as PackageRecord['directory'], location, name, version, integrity: `sha512-${name}${version}`, source: `${REGISTRY}${name}`, files: 1, bytes: 1, scripts: { kind: 'None' }, bin: [] };
+function recordOf(location: string, name: string, version: string, bundled: readonly string[] = []): PackageRecord {
+  return { directory: '/app' as PackageRecord['directory'], location, name, version, integrity: `sha512-${name}${version}`, source: `${REGISTRY}${name}`, files: 1, bytes: 1, scripts: { kind: 'None' }, bin: [], bundled };
 }
 
 test('7.6: an install keeps what is in place as the plan wants it, takes out what it no longer wants, and places again what is nested in a replaced package', () => {
@@ -373,6 +375,41 @@ test('7.6: an install keeps what is in place as the plan wants it, takes out wha
   assert.deepEqual(changes.kept.map((r) => r.location), ['node_modules/c']);
   assert.deepEqual(changes.removals, ['node_modules/a', 'node_modules/gone']);
   assert.deepEqual(changes.placements.map((p) => p.location), ['node_modules/a', 'node_modules/a/node_modules/c']);
+});
+
+test('7.6: what a bundling package in place brought is kept, as npm keeps it: nothing the plan has at or inside it is placed; what the bundle lacks is', () => {
+  // `bundler` bundles `inner`, whose `shared` its tarball brings too. It also needs `shared` and `lone` itself, at
+  // versions the project's own are not, so both are planned inside it; the bundle has a `shared` and no `lone`.
+  const plan = resolved(
+    manifest({ dependencies: { bundler: '1.0.0', shared: '2.0.0', lone: '2.0.0' } }),
+    registryOf(
+      ['bundler', packument('bundler', { '1.0.0': { dependencies: { inner: '1.0.0', shared: '^1.0.0', lone: '^1.0.0' }, bundleDependencies: ['inner'] } })],
+      ['shared', packument('shared', { '1.0.0': {}, '1.1.0': { dependencies: { deep: '1.0.0' } }, '2.0.0': {} })],
+      ['deep', packument('deep', { '1.0.0': {} })],
+      ['lone', packument('lone', { '1.0.0': {}, '2.0.0': {} })],
+    ),
+  );
+  assert.deepEqual(layout(plan), {
+    'node_modules/bundler': '1.0.0',
+    'node_modules/deep': '1.0.0',
+    'node_modules/lone': '2.0.0',
+    'node_modules/shared': '2.0.0',
+    'node_modules/bundler/node_modules/lone': '1.0.0',
+    'node_modules/bundler/node_modules/shared': '1.1.0',
+  });
+  const bundler = recordOf('node_modules/bundler', 'bundler', '1.0.0', ['node_modules/bundler/node_modules/inner', 'node_modules/bundler/node_modules/shared']);
+  const kept = changesFor(plan.placements, [bundler]);
+  assert.deepEqual(kept.kept.map((r) => r.location), ['node_modules/bundler']);
+  assert.deepEqual(kept.provided, [{ location: 'node_modules/bundler/node_modules/shared', bundler: 'node_modules/bundler' }]);
+  assert.deepEqual(kept.placements.map((p) => p.location), ['node_modules/deep', 'node_modules/lone', 'node_modules/shared', 'node_modules/bundler/node_modules/lone']);
+  assert.deepEqual(kept.removals, []);
+  // A bundling package placed again brings its bundle again; until then nothing is taken to be there.
+  const replaced = changesFor(plan.placements, [{ ...bundler, version: '0.9.0' }]);
+  assert.deepEqual(replaced.provided, []);
+  assert.deepEqual(replaced.removals, ['node_modules/bundler']);
+  assert.ok(replaced.placements.some((p) => p.location === 'node_modules/bundler/node_modules/shared'));
+  assert.deepEqual(bundleHolding('node_modules/bundler/node_modules/shared/node_modules/x', bundlesOf(bundler)), some({ location: 'node_modules/bundler/node_modules/shared', bundler: 'node_modules/bundler' }));
+  assert.deepEqual(bundleHolding('node_modules/bundler/node_modules/sharedx', bundlesOf(bundler)), none);
 });
 
 test('7.6: install scripts are classified: a binding.gyp, gypfile or a native build tool means a native addon', () => {
