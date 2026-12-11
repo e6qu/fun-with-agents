@@ -28,6 +28,7 @@
         "run_tests",
         "typecheck",
         "install",
+        "npm_install",
         "git_fetch",
         "git_push",
         "web_fetch",
@@ -138,6 +139,7 @@
         "run_tests",
         "typecheck",
         "install",
+        "npm_install",
         "todo"
       ],
       "paths": [
@@ -440,6 +442,13 @@
       "email": "agent@fwa.invalid"
     }
   },
+  "npm": {
+    "kind": "Registry",
+    "url": "https://registry.npmjs.org/",
+    "maxPackages": 2500,
+    "maxDownloadBytes": 300000000,
+    "maxUnpackedBytes": 1500000000
+  },
   "hooks": [],
   "hooksFile": {
     "kind": "None"
@@ -473,6 +482,18 @@
           "GET"
         ],
         "pathPrefix": "/pyodide/v314.0.8/full/"
+      },
+      {
+        "id": "npm-registry",
+        "roles": [
+          "lead",
+          "implementer"
+        ],
+        "host": "registry.npmjs.org",
+        "methods": [
+          "GET"
+        ],
+        "pathPrefix": "/"
       }
     ],
     "bindings": [
@@ -510,7 +531,7 @@
     "credentials": [],
     "budgets": {
       "perSession": {
-        "requests": 2000,
+        "requests": 6000,
         "bytes": 500000000,
         "spend": 50000000
       },
@@ -518,7 +539,7 @@
         {
           "role": "lead",
           "budget": {
-            "requests": 2000,
+            "requests": 6000,
             "bytes": 500000000,
             "spend": 50000000
           }
@@ -526,7 +547,7 @@
         {
           "role": "implementer",
           "budget": {
-            "requests": 2000,
+            "requests": 6000,
             "bytes": 500000000,
             "spend": 50000000
           }
@@ -534,7 +555,7 @@
         {
           "role": "reviewer",
           "budget": {
-            "requests": 2000,
+            "requests": 6000,
             "bytes": 500000000,
             "spend": 50000000
           }
@@ -542,7 +563,7 @@
         {
           "role": "reader",
           "budget": {
-            "requests": 2000,
+            "requests": 6000,
             "bytes": 500000000,
             "spend": 50000000
           }
@@ -550,7 +571,7 @@
         {
           "role": "searcher",
           "budget": {
-            "requests": 2000,
+            "requests": 6000,
             "bytes": 500000000,
             "spend": 50000000
           }
@@ -558,7 +579,7 @@
         {
           "role": "test-runner",
           "budget": {
-            "requests": 2000,
+            "requests": 6000,
             "bytes": 500000000,
             "spend": 50000000
           }

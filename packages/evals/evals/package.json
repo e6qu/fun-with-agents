@@ -26,7 +26,8 @@
     "@fwa/facts": "workspace:*",
     "@fwa/wasm-tools": "workspace:*",
     "@fwa/codemode": "workspace:*",
-    "@fwa/python": "workspace:*"
+    "@fwa/python": "workspace:*",
+    "@fwa/npm": "workspace:*"
   },
   "devDependencies": {
     "@fwa/design": "workspace:*",

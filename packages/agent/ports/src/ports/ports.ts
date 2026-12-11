@@ -38,6 +38,7 @@ import type {
   WheelUnpackReply,
 } from '@fwa/core';
 import type { GitReply, GitRequest } from '@fwa/git';
+import type { NpmReply, NpmRequest } from '@fwa/npm';
 
 // --- Store ----------------------------------------------------------------------
 
@@ -199,6 +200,8 @@ export interface Workspace {
   readonly installWheel: (request: WheelInstallRequest) => Promise<WheelUnpackReply>;
   /** The file side of the git tools: unpacks a fetched pack, or builds the commit a push sends (24.1). */
   readonly git: (request: GitRequest) => Promise<GitReply>;
+  /** The file side of `npm_install`: reads what a project holds, and places or removes one package (7.6). */
+  readonly npm: (request: NpmRequest) => Promise<NpmReply>;
 }
 
 export interface WheelInstallRequest {

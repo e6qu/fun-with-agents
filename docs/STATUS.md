@@ -43,6 +43,7 @@ there.
 | WASI tools (D5): `awk`, `diff`, `sqlite3`. Node, Deno, Chromium | Pinned in `sandbox/wasm-tools/pins.json`, rebuilt bit for bit by `build/wasi/build.sh`, hashes checked in CI and at realm start ([details](#wasi-tools)) |
 | Python packages: `install` from the pinned Pyodide lock file. Node, Deno, Chromium | End to end with numpy, scipy's `scipy.linalg.solve`, and libopenblas through `ctypes` ([details](#python-and-wheels)) |
 | Git over HTTPS (7.5): `git_fetch`, `git_push` | Against the system's `git upload-pack` and `receive-pack` under the real proxy, checked with `git fsck`; `BranchNotCreatedHere` (L1) in `evals/test/git.test.ts`; the agent process killed once the remote has served a push or a fetch, on Node and Deno, in `evals/test/git-kill.test.ts` |
+| npm packages (7.6): `npm_install` from `package.json` and `package-lock.json`. Node, Deno, Chromium | A stand-in registry behind the real proxy in `evals/test/npm-install.test.ts` (Node and Deno) and `host-browser/test-browser/npm.test.ts`; semver against node-semver and the layout rules in `npm/test`; placing, undoing and records in `workspace-host/test/npm.test.ts`; registry.npmjs.org in `pnpm run test:npm-live` ([details](#npm-packages)) |
 | Named sandboxes (28, D49): `fwa sandbox create`, `start`, `stop`, `status`, `list`, `verify`; `--sandbox --sandboxes` on every session command. Node and Deno | `evals/test/sandbox-shared.test.ts` (two and four sessions at once, a rewind announced, hard kills, a SIGKILLed sandbox restarted, the refusals), `test-node/sandbox-socket.test.ts` (C1), `test-node/cli-sandbox.test.ts`, `test-deno/sandbox-cli.test.ts` |
 | `fwa sandbox verify` (30.7). Node and Deno | Each check passes only on the permission model's refusal; with the confinement weakened, the checks it no longer holds fail (`test-node/sandbox-verify.test.ts`) |
 | Local checkout and rewind (30.1, 30.4, PJ1, PJ6): `fwa import`, `diff`, `export`, `turns`, `rewind`, also in a named sandbox and over the channel. Node and Deno | `evals/test/checkout.test.ts`, `test-node/cli-project.test.ts`: an import against `git ls-files`, `git apply` of an exported patch with a binary file, SIGKILL at each step of a rewind and an import |
@@ -270,7 +271,7 @@ Each milestone's exit criterion is in DESIGN 14.
 
 | # | State |
 |---|---|
-| M0 | Repo and CI in place (eleven jobs on every push and pull request: check, deno, cloudflare, evaluation, browser, browser-engines, a11y, otel, git-live, git-server, wasmtime). Exit not met: V1, V2 and V10 hold in local workerd only, V3 not in WebKit or Safari, V6 and V11 in part, V12 on Node alone |
+| M0 | Repo and CI in place (twelve jobs on every push and pull request: check, deno, cloudflare, evaluation, browser, browser-engines, a11y, otel, git-live, npm-live, git-server, wasmtime). Exit not met: V1, V2 and V10 hold in local workerd only, V3 not in WebKit or Safari, V6 and V11 in part, V12 on Node alone |
 | M1 | Met with a scripted model on Node and in Chromium, Firefox and WebKit. **Not done:** live models on both providers; Safari itself |
 | M2 | Met on Node and Chromium; WASI tools and shared-library wheels also on Deno. Cloudflare (local): compiled packages bundled at build, numpy used; platform limits untested |
 | M3 | Built on Node. **Not done:** prompt-cache measurements; the with/without-facts comparison run beyond scripted replies and one live run per task |
@@ -829,6 +830,45 @@ Still unknown:
   workspace, so a call cut short is reported as "outcome unknown" (23.2), which does not say that
   the deadline ended it.
 
+### npm packages
+
+- **The layout is npm's on the trees compared.** Without a lock, the trees resolved for chalk
+  (448 places, counting the optional packages for other systems, which are laid out and then left
+  out) and date-fns (131) were the same, place for place and version for version, as the
+  `package-lock.json` npm 11.21.3 writes for the same `package.json`. prettier's (1,182 places in
+  npm's lock) differs only in `@emnapi`: npm puts `@emnapi/core` and `@emnapi/runtime`
+  2.0.0-beta.3 at the top and nests alpha.6 under `@oxc-parser/binding-wasm32-wasip1`; we put
+  alpha.6 at the top and nest 1.11.3 under `@napi-rs/wasm-runtime`, with `@emnapi/wasi-threads`. npm, on meeting a peer that
+  the version already in place does not satisfy, can move that version down to make room; we
+  nest the peer instead. Both trees satisfy every range. These packages are WebAssembly builds of
+  native addons, of no use in the sandbox either way.
+- **Large trees**, measured against registry.npmjs.org through the egress proxy on the Node host,
+  four shared cores:
+
+  | Project | Source | Packages | Files | Unpacked | Fetched | Requests | Time |
+  |---|---|---|---|---|---|---|---|
+  | prettier | resolved (923 packuments) | 1,034 | 31,205 | 305.7 MB | 204.3 MB | 1,957 | 25.9 s, two installs |
+  | immer | resolved (912 packuments) | 1,227 | 25,076 | 302.8 MB | 141.9 MB | 2,139 | 29.8 s, two installs |
+  | dayjs | `package-lock.json` | 1,801 | 34,058 | 243 MB | 55.4 MB | | 26 s |
+  | ramda | `package-lock.json` | 970 | | 100.3 MB | | | 11.7 s |
+  | js-yaml | `package-lock.json` | 395 | 9,240 | 95.8 MB | 19.9 MB | | 7 to 8 s |
+
+  The second install of the same lists fetched nothing and placed nothing. prettier left out 130
+  optional packages for other systems and 2 that only they need, named `@parcel/watcher` as a
+  native addon and esbuild and puppeteer as having install scripts. The agent process peaked at
+  657 MB on prettier and 1.65 GB on immer: the packuments are held until the tree is resolved,
+  and a popular package's packument is megabytes of JSON (typescript's is 8.8 MB).
+- **Eight downloads at a time**, with no setting for it; prettier's install took 29 s of the 60 s
+  tool deadline in the reach study, and a slower link could take longer.
+- **The tree resolved without a lock is remembered** under `/.agent/npm/`, so a second install
+  needs no packument; it is dropped when the registry or any dependency list changes. npm would
+  write `package-lock.json`; we do not write into the project.
+- **No `.bin` links**, no `npm run`, no `npx`: the shell runs no program by name (7.4). The result
+  names the packages that declare executables.
+- **`run_tests` does not resolve `node_modules`.** It imports relative paths and `@fwa/*` only,
+  so the installed packages are not yet usable by tests (see the
+  [report](../reports/How%20much%20real%20code%20the%20sandbox%20can%20work%20on.md)).
+
 ### Browser host
 
 - **The demo has one origin, so its sandbox is an opaque frame** (departs from S3 and section 11):
@@ -1080,6 +1120,10 @@ Decided where the owner did not answer; each is easy to change.
   behind a web server other than the test's (Apache, nginx); a GitHub repository moved by a rename,
   which GitHub serves in place rather than redirecting; a slow network other than the test's
   throttle (loss, jitter, a slow start).
+- **npm**: registries other than registry.npmjs.org (a private one, Verdaccio, GitHub Packages)
+  and one that needs a credential; a lock written by npm 6 or older (version 1, refused), by
+  pnpm or by yarn (not read); the layout compared with npm's on more than three trees; large
+  installs on Deno and in the browser (their tests use the stand-in registry); a slow network.
 - **Observability**: a Collector other than 0.166.0, or on a system other than Linux, or one
   exporting to a backend (the test exports to files); a file deleted past `maxFiles` before the
   Collector read it, whose lines are lost (the test keeps every file); two files whose first

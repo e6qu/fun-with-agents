@@ -411,6 +411,7 @@ export const ALL_TOOLS = [
   'run_tests',
   'typecheck',
   'install',
+  'npm_install',
   'git_fetch',
   'git_push',
   'web_fetch',
@@ -542,7 +543,7 @@ function catalogue(options: ExampleOptions): object[] {
   const leadPaths = options.selfImprovement === 'propose' ? [...paths, { prefix: PROPOSALS_DIRECTORY, access: 'ReadWrite' }] : paths;
   return [
     { ...role('lead', 'lead', 'You are a careful software engineer. Work in small verified steps. Plan, edit code and give the final answer yourself; hand reading, searching and test running to other roles when that saves effort. For work of several parts, write a plan with the plan tool: keep the parts that need your judgement, and delegate a part to the role that fits it when it can be done in a smaller context.', [...options.tools, ...improving]), paths: leadPaths },
-    role('implementer', 'lead', 'Make the one bounded code change your brief describes, inside its write scope, and verify it.', [...READ_ONLY, 'write_file', 'edit_file', 'apply_patch', 'make_dir', 'remove', 'move', 'run_code', 'run_python', 'shell', 'run_command', 'run_tests', 'typecheck', 'install', 'todo']),
+    role('implementer', 'lead', 'Make the one bounded code change your brief describes, inside its write scope, and verify it.', [...READ_ONLY, 'write_file', 'edit_file', 'apply_patch', 'make_dir', 'remove', 'move', 'run_code', 'run_python', 'shell', 'run_command', 'run_tests', 'typecheck', 'install', 'npm_install', 'todo']),
     role('reviewer', 'lead', 'Review the change described in your brief with fresh eyes. Report findings with a severity; do not fix them.', READ_ONLY),
     role('reader', 'economy', 'Read what your brief names and report exactly what it asks for. Quote; do not guess.', READ_ONLY),
     role('searcher', 'economy', 'Locate the code or facts your brief asks for. Report paths and line numbers.', READ_ONLY),
@@ -717,6 +718,8 @@ export function exampleConfig(options: ExampleOptions): string {
       pythonWheels: { baseUrl: 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/' },
       // No rule below allows a git remote: an operator adds one per host and repository path.
       git: { maxPackBytes: 10_000_000, fetchDepth: 1, maxDeltaDepth: 50, maxUnpackedBytes: 200_000_000, identity: { name: 'fwa agent', email: 'agent@fwa.invalid' } },
+      // npm's public registry; the rule `npm-registry` below lets the roles that install reach it (7.6).
+      npm: { kind: 'Registry', url: 'https://registry.npmjs.org/', maxPackages: 2500, maxDownloadBytes: 300_000_000, maxUnpackedBytes: 1_500_000_000 },
       hooks: [
         ...options.hooks.map((hook) => ({ kind: 'Program', ...hook, filter: { tools: anyScope, roles: anyScope, hosts: anyScope } })),
         ...(decisions.kind === 'On'
@@ -749,6 +752,7 @@ export function exampleConfig(options: ExampleOptions): string {
         rules: [
           { id: 'model', roles: agentRoles, host, methods: ['POST'], pathPrefix: path },
           { id: 'python-wheels', roles: ['lead', 'implementer'], host: 'cdn.jsdelivr.net', methods: ['GET'], pathPrefix: '/pyodide/v314.0.8/full/' },
+          { id: 'npm-registry', roles: ['lead', 'implementer'], host: 'registry.npmjs.org', methods: ['GET'], pathPrefix: '/' },
           // X6: a record leaves to this one address and no other.
           ...(mode === 'off' ? [] : [{ id: 'record-destination', roles: [RECORD_FILER_ROLE], host: EXAMPLE_DESTINATION.host, methods: ['POST'], pathExact: EXAMPLE_DESTINATION.path }]),
           ...(mode === 'propose' ? repositoryRules(options.evaluator) : []),
@@ -765,9 +769,10 @@ export function exampleConfig(options: ExampleOptions): string {
         ],
         // Credentials the proxy mints itself (24.3): none in the examples; USAGE shows one.
         credentials: [],
+        // Room for an npm install of a large tree, one request a package and one a packument: prettier's is about 2000 (7.6).
         budgets: {
-          perSession: { requests: 2000, bytes: 500_000_000, spend: 50_000_000 },
-          perRole: [...agentRoles, ...sendingRoles].map((role) => ({ role, budget: { requests: 2000, bytes: 500_000_000, spend: 50_000_000 } })),
+          perSession: { requests: 6000, bytes: 500_000_000, spend: 50_000_000 },
+          perRole: [...agentRoles, ...sendingRoles].map((role) => ({ role, budget: { requests: 6000, bytes: 500_000_000, spend: 50_000_000 } })),
         },
         maxRedirects: 3,
         // Room for the largest wheel a test installs: scipy's is 14 MB.

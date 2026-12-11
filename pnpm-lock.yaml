@@ -80,6 +80,15 @@ importers:
         specifier: workspace:*
         version: link:../core
 
+  packages/agent/npm:
+    dependencies:
+      '@fwa/codec':
+        specifier: workspace:*
+        version: link:../codec
+      '@fwa/core':
+        specifier: workspace:*
+        version: link:../core
+
   packages/agent/ports:
     dependencies:
       '@fwa/codec':
@@ -91,6 +100,9 @@ importers:
       '@fwa/git':
         specifier: workspace:*
         version: link:../git
+      '@fwa/npm':
+        specifier: workspace:*
+        version: link:../npm
 
   packages/agent/runtime:
     dependencies:
@@ -109,6 +121,9 @@ importers:
       '@fwa/git':
         specifier: workspace:*
         version: link:../git
+      '@fwa/npm':
+        specifier: workspace:*
+        version: link:../npm
       '@fwa/ports':
         specifier: workspace:*
         version: link:../ports
@@ -151,6 +166,9 @@ importers:
       '@fwa/git':
         specifier: workspace:*
         version: link:../git
+      '@fwa/npm':
+        specifier: workspace:*
+        version: link:../npm
 
   packages/egress/egress:
     dependencies:
@@ -184,6 +202,9 @@ importers:
       '@fwa/host-node':
         specifier: workspace:*
         version: link:../../hosts/host-node
+      '@fwa/npm':
+        specifier: workspace:*
+        version: link:../../agent/npm
       '@fwa/ports':
         specifier: workspace:*
         version: link:../../agent/ports
@@ -534,6 +555,9 @@ importers:
       '@fwa/git':
         specifier: workspace:*
         version: link:../../agent/git
+      '@fwa/npm':
+        specifier: workspace:*
+        version: link:../../agent/npm
       '@fwa/ports':
         specifier: workspace:*
         version: link:../../agent/ports

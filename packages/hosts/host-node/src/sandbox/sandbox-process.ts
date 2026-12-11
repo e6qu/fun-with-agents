@@ -470,6 +470,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
         return;
       case 'InstallWheel':
       case 'Git':
+      case 'Npm':
       case 'MountOverlays':
         forward(realm, { connection, member, id, body, trace }, 'Other', plain);
         return;

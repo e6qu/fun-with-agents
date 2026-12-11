@@ -18,6 +18,7 @@
     "test:wasmtime": "node scripts/with-temp.ts node --test --test-concurrency=1 \"packages/hosts/host-wasmtime/test-wasmtime/*.test.ts\"",
     "test:otel": "node scripts/with-temp.ts node --test --test-concurrency=1 \"packages/*/*/test-otel/*.test.ts\"",
     "test:git-live": "node scripts/with-temp.ts node --use-env-proxy --test --test-concurrency=1 \"packages/*/*/test-git-live/*.test.ts\"",
+    "test:npm-live": "node scripts/with-temp.ts node --use-env-proxy --test --test-concurrency=1 \"packages/*/*/test-npm-live/*.test.ts\"",
     "test:git-server": "node scripts/with-temp.ts node --test --test-concurrency=1 \"packages/*/*/test-git-server/*.test.ts\"",
     "test:a11y": "node scripts/with-temp.ts node --test --test-concurrency=1 \"packages/*/*/test-a11y/*.test.ts\"",
     "storybook:build": "pnpm --filter @fwa/design run storybook:build",

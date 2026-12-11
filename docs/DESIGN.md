@@ -469,6 +469,7 @@ flowchart TB
 | `codemode` | Pure: stub generation, discovery index |
 | `ports` | The port interfaces (5.2) as types, and the protocol of the workspace channel with its codecs |
 | `git` | Pure: git object formats, pack reading and writing, wire framing and the push decision (7.5) |
+| `npm` | Pure: semver ranges, `package.json`, lock files and packuments, the `node_modules` layout, tarball reading, and the messages to the realm (7.6) |
 | `self` | Pure: self-manifest, bug records, redaction rules, claims audit, review findings |
 | `egress` | Pure: rule matching, redaction, secret scanning. Its network client and secret access are imperative shell |
 | `facts` | Pure: node kinds, triples, vocabulary, pattern matching, path search, map view. Its storage and the indexers are imperative shell |
@@ -1000,6 +1001,84 @@ configuration and credential helpers, around the egress proxy (section 24). Like
   can allow fetching and deny pushing, but cannot protect one branch, which is in the
   request body; that needs the hosting service or the token's scope.
 
+### 7.6 npm packages
+
+`npm_install` puts a project's npm dependencies into its `node_modules`. It extends the
+`install` of 7.2 to npm and has the same two sides, and like the git tools (7.5) it uses
+no npm binary and no npm library: those would open their own connections, read the
+machine's `.npmrc` and run install scripts. The parts that are plain computation
+(versions and ranges, `package.json`, lock files and packuments, the layout, tarballs)
+are the pure package `npm`.
+
+- **What is installed.** The `dependencies`, `devDependencies` and
+  `optionalDependencies` of the directory's `package.json`, as `npm install` installs
+  them, with the peers npm 7 and later installs.
+  - *With a lock* (`npm-shrinkwrap.json`, else `package-lock.json`, versions 2 and 3):
+    the lock decides each package's place, version and integrity. A lock written for
+    other dependencies than `package.json` lists is refused as stale, as are entries
+    that link to the project's own folders (npm workspaces, `file:`), and a version 1
+    lock.
+  - *Without one:* ranges are resolved against the registry's packuments with the
+    package's own semver matcher, and the tree is laid out as npm lays it out: each
+    package as high in `node_modules` as it can go, nested under the package that needs
+    it only where another version holds the higher place. The order npm places packages
+    in decides which version takes the higher place, and is followed: shallowest first,
+    then by place. A peer goes beside the package that needs it; a bundled dependency
+    comes in its package's tarball and is not looked for.
+  - The tree resolved without a lock is kept beside the records (below), with a hash of
+    the registry and the dependency lists it came from. An install from the same lists
+    places that tree without asking the registry again, as npm would from the lock it
+    writes.
+- **Left out, and said.** Optional packages built for other systems (`os`, `cpu`) are
+  laid out, so the tree is npm's, then left out with what only they need: they are
+  native binaries the sandbox cannot run. Dependencies from git, a file or a URL are
+  left out by name. Executables are not linked into `node_modules/.bin`, since the shell
+  runs no program by name (7.4); the result names the packages that declare some.
+- **No install script ever runs.** A package with a `binding.gyp`, `gypfile`, or an
+  install script that runs `node-gyp`, `prebuild-install` or the like builds or fetches a
+  native addon; the result names it as not usable. One with other install scripts is
+  named as perhaps working without them.
+- **Agent side.** The registry is `npm.url` in the configuration; there is no default,
+  and with `npm` set to `Off` the tool is refused with a typed denial. Every packument
+  and tarball is fetched from that registry, whatever registry a lock names, with the
+  egress proxy's fetch for the calling role, so the egress rules decide whether the role
+  may install and every request is recorded (24.5). Tarballs are fetched eight at a
+  time and checked against the lock's or packument's integrity, the strongest digest it
+  gives (SHA-512 normally, a SHA-1 `shasum` for old packages).
+- **Workspace side.** The realm checks each tarball again, decompresses it and reads it
+  as npm does: the first part of every path dropped, links and special files left out
+  and named, and a name that would leave the package's folder a failure. Each package
+  is one filesystem transaction: after a kill it is absent or whole. A package placed
+  again replaces what an earlier install put there, with everything nested in it;
+  something at that place that no install put there is not touched, and the install
+  fails.
+- **Read-only zones (18.4, 30.1).** The install is refused before anything is fetched
+  when a read-only zone could lie under the directory's `node_modules`, or the role may
+  not read its `package.json` or lock.
+- **Records.** What was placed (name, version, integrity, where it was fetched from,
+  files, bytes, scripts, executables) is recorded under `/.agent/npm/<hash of the
+  directory>/`, one file per package, not in `node_modules`, where programs that list it
+  would find it. The next install keeps what is in place as the plan wants it, takes out
+  what the plan no longer has, and places the rest; an install that stopped part of the
+  way through continues from there.
+- **Limits.** `npm.maxPackages` (packages one install may place), `npm.maxDownloadBytes`
+  (all packuments and tarballs together) and `npm.maxUnpackedBytes` (the files of
+  `node_modules`, counted from what is already there) each end an install with a typed
+  failure saying how far it got; every file is also within the filesystem's
+  `maxFileBytes`, and the whole install within the tool deadline. A large install makes
+  one request a package and one a packument, so the role's egress request budget must
+  have room for it (about 2,000 for prettier's 1,034 packages).
+- **What the egress rules can express.** A rule sees method and path: `GET /<name>` for
+  a packument (a scope's slash is not encoded, since the proxy refuses an encoded
+  slash) and `GET /<name>/-/<file>.tgz` for a tarball. Rules can allow the registry or
+  some scopes of it, not some versions.
+- **Secrets in responses.** The proxy redacts a secret's value wherever a response holds
+  it (24.3); a packument is a large text, so a secret whose value is a common word would
+  corrupt it. Secrets are long random values in practice.
+- **Not built.** npm workspaces, `file:` and git dependencies, the `.bin` links,
+  `overrides`, and the resolution of `node_modules` by the test runner, which imports
+  only relative paths and `@fwa/*`.
+
 ## 8. Agent core and its imperative shell
 
 ### 8.1 Events
@@ -1389,7 +1468,9 @@ of the agent's reach.
 - **Tools:** calling style per tool source; shell on or off*; tool-output offload size;
   code-mode limits on host calls, wall time and output*; the `https://` directory Python
   wheels are downloaded from*, which an egress rule must also allow; image types and sizes;
-  the limits of `typecheck` and `diff`; the git tools' limits and commit identity (7.5).
+  the limits of `typecheck` and `diff`; the git tools' limits and commit identity (7.5);
+  the npm registry (an `https://` URL an egress rule must also allow) and the limits of
+  `npm_install`*, or `Off` (7.6).
 - **Policy*:** the role catalogue with tiers; allow rules per role for tools and paths;
   hooks, each a program or a question to the decision model.
 - **Decision models*:** `decisions`, `Off` or `On` with one or more named services
@@ -3160,7 +3241,7 @@ result hash) and tests:
 **Egress hooks (H5) for every request an agent's work sends.** `web_fetch` and a
 program's `fetch` are effects of their own, and the core runs `BeforeEgress` and
 `AfterEgress` around them through its gate. Every other request leaves inside an effect
-the shell performs (`git_fetch`, `git_push`, `install`, an MCP tool, a model call, a
+the shell performs (`git_fetch`, `git_push`, `install`, `npm_install`, an MCP tool, a model call, a
 judge), so the egress the session gives such an effect runs the hooks for each request;
 a hook is a pure function of its event (H2), so the decision is the one the core would
 make.
@@ -3182,8 +3263,8 @@ make.
   calls.
 - **A denial** is an egress denial, `HookDenied`, naming the hook and its reason,
   recorded as an `egress_request` that was not sent (24.5).
-  - The tool reports it as it reports a rule's denial: `git_fetch`, `git_push` and
-    `install` as an error naming the hook, an MCP tool as a denial. A refused model
+  - The tool reports it as it reports a rule's denial: `git_fetch`, `git_push`,
+    `install` and `npm_install` as an error naming the hook, an MCP tool as a denial. A refused model
     call fails, and its turn with it (A8).
   - A hook that fails before a request counts as `Deny`; one that fails after a
     request stops the agent with `Stopped(HookFailed)` (H4).
@@ -4261,7 +4342,7 @@ its own. `run --events jsonl` has `run`'s signals.
   - **`ReadOnly`.** For its roles, every write, rename, removal or mode change of a
     matching path by any tool or program is refused, as in 18.4, naming the path and the
     setting and saying to put the change in the final answer as a suggested diff.
-    `git_fetch` and `git_push` are refused as in 7.5.
+    `git_fetch` and `git_push` are refused as in 7.5, `npm_install` as in 7.6.
   - **`Hidden`.** The roles must be `All`. `fwa import` leaves a matching file out and
     lists it on standard error, so the agent never sees it. `fwa export --to` never
     reads, writes or compares it, `--patch` leaves it out; both list what they left out.

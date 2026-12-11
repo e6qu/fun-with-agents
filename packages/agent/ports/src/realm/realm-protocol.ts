@@ -5,6 +5,8 @@
 import type { ExecRequest, ExecutionId, Option, FileChange, FsReply, FsRequest, HostCallResult, LayerId, Payload, ProcessEnd, Sha256, WheelTarget, WheelUnpackReply, WorkspacePath } from '@fwa/core';
 import { gitReplyCodec, gitRequestCodec } from '@fwa/git';
 import type { GitReply, GitRequest } from '@fwa/git';
+import { npmReplyCodec, npmRequestCodec } from '@fwa/npm';
+import type { NpmReply, NpmRequest } from '@fwa/npm';
 import { fields, integer, list, oneOf, optional, payload, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 
@@ -44,6 +46,8 @@ export type RealmRequestBody =
   | { readonly kind: 'InstallWheel'; readonly layer: LayerId; readonly fileName: string; readonly sha256: Sha256; readonly target: WheelTarget; readonly wheel: Payload }
   /** The file side of the git tools: unpack a fetched pack, or build the commit a push sends (24.1). */
   | { readonly kind: 'Git'; readonly request: GitRequest }
+  /** The file side of `npm_install`: what a project holds, and placing or removing one package (7.6). */
+  | { readonly kind: 'Npm'; readonly request: NpmRequest }
   /**
    * The three requests that replace what the base layer holds at its read-only
    * mounts (design 16, X2). Sent by the host when it opens a session, never for
@@ -93,6 +97,7 @@ export type RealmMessageBody =
   | { readonly kind: 'Overlays'; readonly paths: readonly WorkspacePath[] }
   | { readonly kind: 'WheelDone'; readonly reply: WheelUnpackReply }
   | { readonly kind: 'GitDone'; readonly reply: GitReply }
+  | { readonly kind: 'NpmDone'; readonly reply: NpmReply }
   /** The realm could not do what was asked, or refused to start. */
   | { readonly kind: 'Fault'; readonly detail: string };
 
@@ -112,6 +117,7 @@ export const realmRequest: Codec<RealmRequest> = fields<RealmRequest>({
     Kill: { execution: wire.effectId },
     InstallWheel: { layer: wire.layerId, fileName: string, sha256: wire.sha256, target: oneOf(['SitePackages', 'DynamicLibraries']), wheel: payload },
     Git: { request: gitRequestCodec },
+    Npm: { request: npmRequestCodec },
     StageMounts: { mounts: list(fields<MountPlan>({ path: wire.workspacePath, directories: list(wire.workspacePath) })) },
     StageFiles: { pieces: list(fields<MountPiece>({ path: wire.workspacePath, offset: integer, content: payload, end: oneOf(['More', 'Last']) })) },
     CommitMounts: {},
@@ -139,6 +145,7 @@ export const realmMessage: Codec<RealmMessage> = fields<RealmMessage>({
     Overlays: { paths: list(wire.workspacePath) },
     WheelDone: { reply: tagged<WheelUnpackReply, 'kind'>('kind', { Installed: { files: integer, bytes: integer }, AlreadyInstalled: {}, InstallFailed: { detail: string } }) },
     GitDone: { reply: gitReplyCodec },
+    NpmDone: { reply: npmReplyCodec },
     Fault: { detail: string },
   }),
 });

@@ -11,6 +11,7 @@
     "@fwa/core": "workspace:*",
     "@fwa/codec": "workspace:*",
     "@fwa/git": "workspace:*",
+    "@fwa/npm": "workspace:*",
     "@fwa/ports": "workspace:*",
     "@fwa/egress": "workspace:*",
     "@fwa/tools": "workspace:*",

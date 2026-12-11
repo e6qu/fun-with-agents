@@ -39,6 +39,7 @@ function endsDelivery(body: RealmMessageBody): boolean {
     case 'Overlays':
     case 'WheelDone':
     case 'GitDone':
+    case 'NpmDone':
     case 'Fault':
     case 'HostCall':
       return true;

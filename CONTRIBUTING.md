@@ -15,6 +15,7 @@
 | OpenTelemetry Collector | 0.166.0, the contrib build for Linux x86-64, pinned with its hashes in `scripts/otelcol.json` | `test:otel`; `fetch-otelcol.sh` fetches it |
 | git servers | 2.43.0 and 2.56.1, built from source pinned by commit and by the SHA-256 of its files in `scripts/git-servers.json`; the build needs a C compiler, make and the zlib headers (`zlib1g-dev`) | `test:git-server`; `fetch-git.sh` builds them |
 | Network access to github.com | | `test:git-live` |
+| Network access to registry.npmjs.org | | `test:npm-live` |
 
 ```bash
 pnpm install
@@ -73,7 +74,8 @@ Packages are grouped by component (D53): `packages/agent/*`, `packages/sandbox/*
 package, `src/` holds `index.ts` and one directory per concern; a new file never goes directly under
 `src/`. Tests are beside `src/`: `test/` runs on Node; `test-node`, `test-deno`, `test-browser`,
 `test-workerd`, `test-wasmtime`, `test-otel` (the OpenTelemetry Collector), `test-git-live`
-(github.com), `test-git-server` (the pinned git builds) and `test-a11y` each need what their name says.
+(github.com), `test-npm-live` (registry.npmjs.org), `test-git-server` (the pinned git builds) and
+`test-a11y` each need what their name says.
 
 | Package | Directories of `src/` |
 |---|---|
@@ -82,7 +84,8 @@ package, `src/` holds `index.ts` and one directory per concern; a new file never
 | `codemode` | `stubs` (the typed `.d.ts` stubs), `prelude` (the `tools` object a program is given) |
 | `ports` | `ports` (the port interfaces), `realm` (the workspace channel's messages and their codecs) |
 | `runtime` | `session`, `client`, `realm`, `config`, `store`, `improve`, `evaluation`, `decisions`, `project`, `terminal`, `observability`, `conformance` (a suite for each port that has one) |
-| `git`; `tools`; `ext` | `objects`, `pack`, `wire` (pkt-line), `model`; `registry`, `workspace`, `agents`, `facts`, `git`; `extensions`, `hooks`, `mcp` |
+| `git`; `tools`; `ext` | `objects`, `pack`, `wire` (pkt-line), `model`; `registry`, `workspace`, `agents`, `facts`, `git`, `npm`; `extensions`, `hooks`, `mcp` |
+| `npm` | `semver`, `tar`, `manifest` (`package.json`, lock files, packuments), `layout` (places and tarball URLs), `plan` (the tree, from a lock or resolved), `install` (what an install changes), `model` (what crosses to the realm) |
 | `self`; `facts` | `manifest`, `protected-paths`, `proposal`, `review`; `pure`, `indexers`, `store` |
 | `workspace-core`; `workspace-host` | `paths`, `content`, `layers`, `shell`; `fs`, `shell`, `realm` |
 | `python`; `wasm-tools`; `egress` | `runtime`, `install`; `quickjs`, `plugin`, `wasi`, `wasm-api`; `pure`, `proxy`, `relay`, `edge` |
@@ -116,6 +119,7 @@ that imports `node:` anything needs an entry of its own, out of reach of the bun
 | `pnpm run test:wasmtime` | The wasmtime host's components under the Python host | `wasmtime` |
 | `pnpm run test:otel` | A real OpenTelemetry Collector reads the signal files of `fwa run`, also while they are rotated | `otel` |
 | `pnpm run test:git-live` | The git tools against github.com: public repositories fetched and compared with real git, a pack over the limit, a redirect, a missing repository, and pushes GitHub refuses. Needs no secret, and fails, not skips, without the network | `git-live` |
+| `pnpm run test:npm-live` | `npm_install` against registry.npmjs.org, under the shipped configuration and its egress rule: a pinned project, a scoped package among it, resolved and placed. Needs no secret, and fails, not skips, without the network | `npm-live` |
 | `pnpm run test:git-server` | The git tools against `git http-backend` of each pinned git release: fetch, push, protocol version 0, wrong and missing credentials, redirects, and a pack near the limit over a throttled connection (about 2 minutes) | `git-server` (the builds are cached) |
 
 `pnpm run check` runs the first three. `node scripts/with-temp.ts node --test <file>` runs one test

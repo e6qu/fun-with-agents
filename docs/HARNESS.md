@@ -46,7 +46,7 @@ flowchart TB
 
 | Component (`packages/`) | Packages | What it is |
 |---|---|---|
-| `agent/` | `core`, `codec`, `ports`, `git`, `runtime`, `tools`, `ext`, `codemode`, `self`, `facts` | The pure core, the codecs, the port interfaces, the imperative shell every host shares, the tools, hooks and MCP client, code mode, the self-manifest and the fact graph |
+| `agent/` | `core`, `codec`, `ports`, `git`, `npm`, `runtime`, `tools`, `ext`, `codemode`, `self`, `facts` | The pure core, the codecs, the port interfaces, the imperative shell every host shares, the tools, hooks and MCP client, code mode, the self-manifest and the fact graph |
 | `sandbox/` | `workspace-core`, `workspace-host`, `python`, `wasm-tools` | The filesystem on SQLite (pure planning and the code that runs it), Pyodide, QuickJS and the WASI tools |
 | `egress/` | `egress` | The egress proxy: a library, the relay for browsers, and the reverse proxy for other agents |
 | `providers/` | `provider-anthropic`, `provider-openai` | The two model adapters, each on its vendor's official SDK |

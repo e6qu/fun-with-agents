@@ -15,6 +15,7 @@ import { ProcessRunner } from './process-runner.ts';
 import type { ProcessRunnerOptions } from './process-runner.ts';
 import { unpackWheel } from './wheels.ts';
 import { handleGit } from './git.ts';
+import { handleNpm } from './npm.ts';
 import type { WorkspaceFs } from '../fs/workspace-fs.ts';
 
 export interface RealmServeOptions {
@@ -169,6 +170,18 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
           send(request.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the git request failed' });
           options.end();
         }
+        return;
+      case 'Npm':
+        // In a turn of its own: placing a package waits on the decompressor before its files are written, and
+        // no program may run on the half-written layer then. A refusal is a reply; an exception is a bug, and
+        // may have left part of a package written and not committed. Crash-only (K1), as for git.
+        runner.inTurn(() => handleNpm(fs, body.request)).then(
+          (reply) => send(request.id, { kind: 'NpmDone', reply }),
+          (cause: unknown) => {
+            send(request.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the npm request failed' });
+            options.end();
+          },
+        );
         return;
       // The host's own requests (design 16, X2). One that cannot be done throws, which is answered as a fault.
       case 'StageMounts':

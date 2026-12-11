@@ -79,7 +79,7 @@ import type { EgressProxy } from '@fwa/egress';
 import { coreFaultRecord, evaluationFailureRecord, reportedBug, reportedImprovement, selfRecordCodec } from '@fwa/self';
 import type { AutomaticLimit, EvaluationFailureSummary, Reproduction, SelfRecord, SourceEntry } from '@fwa/self';
 import { renderFsReplyForCode, renderFsReplyForModel, renderProcessForModel, renderResponseForCode, renderResponseForModel } from '@fwa/tools';
-import type { CallContext, DiffHost, FactsPort, GitHost, IndexHost, IndexerRun, InstallHost, ParseContext, ToolHost, ToolRegistry, TypecheckHost } from '@fwa/tools';
+import type { CallContext, DiffHost, FactsPort, GitHost, IndexHost, IndexerRun, InstallHost, NpmHost, ParseContext, ToolHost, ToolRegistry, TypecheckHost } from '@fwa/tools';
 import { factErrorCodec, queryOutputCodec } from '@fwa/facts/pure';
 import { actorSpec } from './actor-spec.ts';
 import { chooseModel, modelOffer } from './model-choice.ts';
@@ -126,6 +126,7 @@ export type SessionToolHost = ToolHost &
   TypecheckHost &
   InstallHost &
   GitHost &
+  NpmHost &
   ImproveHost &
   DiffHost & {
     readonly workspace: Workspace;
@@ -1944,6 +1945,10 @@ export class Session {
       git: {
         settings: { ...config.git, maxFileBytes: config.filesystem.maxFileBytes },
         realm: (request) => this.deps.workspace.git(request),
+      },
+      npm: {
+        settings: config.npm.kind === 'Off' ? config.npm : { ...config.npm, maxFileBytes: config.filesystem.maxFileBytes },
+        realm: (request) => this.deps.workspace.npm(request),
       },
       sandbox: {
         access: (agent) => programAccess(this.agent(agent).parameters),

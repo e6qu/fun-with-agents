@@ -91,6 +91,36 @@ fwa export --patch changes.patch --config examples/config.claude.json --dir ./se
 fwa export --to ~/code/app --config examples/config.claude.json --dir ./session
 ```
 
+### npm packages
+
+`npm_install` puts a directory's npm dependencies into its `node_modules`, from its lock file if it
+has one, else resolved against the registry as `npm install` would (section 7.6). No install script
+runs and nothing is linked into `node_modules/.bin`; the result names the packages that need a
+native build, which cannot be used here. The registry is configuration, and nothing has a default:
+
+```json
+"npm": { "kind": "Registry", "url": "https://registry.npmjs.org/",
+         "maxPackages": 2500, "maxDownloadBytes": 300000000, "maxUnpackedBytes": 1500000000 }
+```
+
+- `url` is an `https://` address ending in `/`. Every packument and tarball is fetched from it, even
+  when a lock names another registry; the lock's integrity still decides what is accepted.
+- `maxPackages` is the most packages one install may place, `maxDownloadBytes` what all its
+  downloads together may come to, and `maxUnpackedBytes` the size of the files of `node_modules`.
+  Each ends an install with a failure that says how far it got; calling it again continues.
+- An egress rule must let the role reach the registry. The examples have one, for `lead` and
+  `implementer`:
+
+  ```json
+  { "id": "npm-registry", "roles": ["lead", "implementer"], "host": "registry.npmjs.org",
+    "methods": ["GET"], "pathPrefix": "/" }
+  ```
+
+- Each package is one request and each packument another, and both count against the egress
+  budgets: the examples allow 6,000 requests a session, and a project as large as prettier's makes
+  about 2,000. A private registry's token is a secret bound to its host, like any other.
+- `"npm": { "kind": "Off" }` refuses the tool with a denial that says no registry is configured.
+
 ### Protected paths
 
 `project.protectedPaths` lists the files the agent may not change or see; nothing else is protected.

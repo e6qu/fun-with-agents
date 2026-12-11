@@ -315,6 +315,25 @@ export interface GitConfig {
   readonly identity: CommitIdentity;
 }
 
+/**
+ * Whether `npm_install` may run, and under what limits (7.6). Which hosts it
+ * reaches is not here: the registry's host must also be allowed by the
+ * egress rules for the roles that install. Off, the tool refuses.
+ */
+export type NpmConfig =
+  | { readonly kind: 'Off' }
+  | {
+      readonly kind: 'Registry';
+      /** The registry's address, `https://…/`: packuments are fetched at `<url><name>`, tarballs at `<url><name>/-/<file>.tgz`. */
+      readonly url: string;
+      /** The most packages one install may place, counting those already in place. */
+      readonly maxPackages: Count;
+      /** The most bytes one install may fetch, packuments and tarballs together. */
+      readonly maxDownloadBytes: Count;
+      /** The most bytes the installed packages' files may hold in all. */
+      readonly maxUnpackedBytes: Count;
+    };
+
 // The configuration is made of sections (29.2), each the settings of one part.
 // A part that is used alone is given a file with only its own sections and
 // refuses any other: `fwa sandbox create` the realm settings, `fwa relay` the
@@ -343,6 +362,8 @@ export interface PolicySettings {
   readonly pythonWheels: { readonly baseUrl: string };
   /** The limits and the commit identity of the tools that fetch and push git repositories (24.1). */
   readonly git: GitConfig;
+  /** The registry `npm_install` fetches from, and its limits (7.6). */
+  readonly npm: NpmConfig;
   /** Each a sealed function, a question to the decision service or a command run in the realm (26.3, 26.4, 27.4). */
   readonly hooks: readonly HookConfig[];
   /** A file of command hooks in another harness's form, read once at start and added after `hooks` (26.4). */
@@ -792,6 +813,10 @@ const policyFields: FieldCodecs<PolicySettings> = {
   userShell: oneOf(['on', 'off']),
   pythonWheels: fields({ baseUrl: string }),
   git: fields<GitConfig>({ maxPackBytes: wire.count, fetchDepth: wire.count, maxDeltaDepth: wire.count, maxUnpackedBytes: wire.count, identity: identityCodec }),
+  npm: tagged<NpmConfig, 'kind'>('kind', {
+    Off: {},
+    Registry: { url: string, maxPackages: wire.count, maxDownloadBytes: wire.count, maxUnpackedBytes: wire.count },
+  }),
   hooks: list(hookConfig),
   hooksFile: hooksFileSetting,
   decisions: decisionsCodec(httpsUrlText),
@@ -1172,6 +1197,10 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   if (limits.maxPackBytes > config.egress.maxResponseBytes) problems.push(`git.maxPackBytes (${limits.maxPackBytes}) may not exceed egress.maxResponseBytes (${config.egress.maxResponseBytes})`);
   const identity = identityProblem(limits.identity);
   if (identity.kind === 'Some') problems.push(`git.identity: ${identity.value}`);
+  if (config.npm.kind === 'Registry') {
+    if (!/^https:\/\/[^/?#@]+\/([^?#]*\/)?$/.test(config.npm.url)) problems.push('npm.url must be an https:// address that ends with "/" and has no query or user name');
+    if (config.npm.maxPackages < 1 || config.npm.maxDownloadBytes < 1 || config.npm.maxUnpackedBytes < 1) problems.push('npm: every limit must be at least 1');
+  }
   problems.push(...checkExtensions(config, manifest));
   problems.push(...checkBrowserSettings(config));
   problems.push(...checkEgressSettings(config));
