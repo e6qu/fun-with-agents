@@ -93,3 +93,17 @@ test('30.2: what is outside the supported part of YAML is refused with its line,
   assert.equal(refused('---\nmap:\n  a:\n    b: c\n---'), 'line 3: expected an indented line "key: value"');
   assert.equal(refused('---\nfolded: >\n---'), 'line 2: expected indented lines after a block scalar');
 });
+
+test('30.2: front matter of many keys is read in time linear in its size, and a key written twice is still refused', () => {
+  // Found by fuzzing: each key was looked for among all the keys before it, so 60,000 keys took three seconds.
+  const keys = Array.from({ length: 200_000 }, (_, at) => `k${at}: v`);
+  const nested = Array.from({ length: 200_000 }, (_, at) => `  k${at}: v`);
+  const started = performance.now();
+  const parsed = parseFrontMatter(`---\n${keys.join('\n')}\nmap:\n${nested.join('\n')}\n---\nbody`);
+  assert.ok(performance.now() - started < 5000);
+  assert.equal(parsed.ok && parsed.value.kind === 'FrontMatter' && parsed.value.matter.entries.length, 200_001);
+  const twice = parseFrontMatter(`---\n${keys.join('\n')}\nk7: again\n---\n`);
+  assert.equal(twice.ok ? 'parsed' : twice.error.expected, 'each key once; "k7" is written again');
+  const twiceInMap = parseFrontMatter(`---\nmap:\n${nested.join('\n')}\n  k9: again\n---\n`);
+  assert.equal(twiceInMap.ok ? 'parsed' : twiceInMap.error.expected, 'each key once; "k9" is written again');
+});
