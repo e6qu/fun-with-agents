@@ -6,6 +6,7 @@
 //   verify    proves every chosen task: the reference solves it, and the starting state fails it
 //   estimate  prints what a live run would cost, and whether the budget allows it
 //   live      prints the estimate, refuses a run over the budget, then runs (or, with --dry-run, plays scripted replies)
+//   baseline  runs another agent on the same tasks, with the same caps and graders (baseline.ts)
 //   report    prints the report of one or more result logs, by task and by arm
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -29,6 +30,7 @@ import {
   withinBudget,
 } from '../pure/index.ts';
 import type { Arm, ArmSet, Estimate, PlannedRuns, ResultRecord } from '../pure/index.ts';
+import { baselineCommand } from './baseline.ts';
 import type { CommandHost } from './cli.ts';
 import { EXIT } from './cli.ts';
 import { chosenTasks, codingDirectory, codingSuite, loadCodingBench, makeSnapshot } from './coding.ts';
@@ -302,11 +304,13 @@ export async function benchMain(argv: readonly string[], command: CommandHost): 
       return estimateCommand(rest, command);
     case 'verify':
       return verify(rest, command);
+    case 'baseline':
+      return baselineCommand(rest, command);
     case 'snapshot':
       return snapshotCommand(rest, command);
     case 'report':
       return reportCommand(rest, command);
     default:
-      throw new Error('usage: <live | estimate | verify | snapshot | report> <options>; see docs/USAGE.md, "The coding benchmark"');
+      throw new Error('usage: <live | estimate | verify | baseline | snapshot | report> <options>; see docs/USAGE.md, "The coding benchmark"');
   }
 }

@@ -376,6 +376,105 @@ fwa sessions fork work try-other --dir ./sessions
 
 `mcp serve`, `egress serve`, `rpc`, `acp`, `sessions` and `relay` run on Node only.
 
+## The coding benchmark
+
+Thirteen coding tasks on pinned commits of three real Python repositories (more-itertools,
+simplejson, tomli), nine development and four held-out. Each task is a bug to fix (an upstream fix
+commit reverted), a small feature or function to write from its docstring with its tests hidden, or
+a refactor. Each is graded in the sandbox by its hidden tests, the repository's whole suite, and a
+check that the repository's own tests were left alone. The tasks, and how they were made and
+proved, are in [`packages/evals/evals/protected/README.md`](../packages/evals/evals/protected/README.md#the-coding-benchmark).
+
+The live run, with Claude Haiku 5.5, three runs of each task:
+
+```bash
+ANTHROPIC_API_KEY=... pnpm run bench:live --config examples/config.haiku.json \
+  --set all --tasks all --arm baseline --runs 3 \
+  --results bench-haiku.jsonl --work /tmp/bench-haiku --isolation none
+```
+
+It prints the estimate first and runs only when the estimate is within the configuration's budget:
+
+```
+Estimate for 39 run(s) on anthropic/claude-haiku-5-5, at the prices in the configuration:
+  ...
+Expected: $0.94 (943500 micro-dollars, 30600000 tokens).
+Ceiling, every run at its cap: $117.00. The evaluation's budget, evaluation.spendBudget: $20.00; the run stops there.
+OK: the estimate is within the budget ($0.94 of $20.00).
+```
+
+- **What it costs.** About $0.94 at the estimate. The estimate is the number of tasks × runs × arms
+  × the tokens each task expects (`expected` in its `task.json`) × the model's prices in the
+  configuration. The expected tokens are a guess, not a measurement: 20,000 to 25,000 input, 8,000
+  to 15,000 output, and 600,000 to 900,000 read from the cache, for a run of about twenty turns.
+  What is enforced is the caps. Each run may spend at most $3.00 (the task's `limits.spend`, or the
+  configuration's `bounds.spendPerSession` when that is lower) and may use at most 3,000,000 tokens
+  and 20 minutes. The whole run stops at `evaluation.spendBudget`, $20.00 in the example. So
+  **the most it can cost is $20.00**.
+- **A larger model.** With `examples/config.claude.json` (Claude Opus 5.5), three runs are estimated
+  at $32.52, over the $20.00 budget, so the command refuses to start and exits with 2. One run
+  (`--runs 1`) is $10.84 and starts. To run three, copy the configuration and raise
+  `evaluation.spendBudget`, for example to `40000000` ($40).
+- **What it produces.** Each run adds one record to `--results`: the task, arm, outcome, the checks
+  that failed, tokens, money, time and tool calls. The work directory holds each run's session.
+  Last, it prints a report by task (solved n of 3 for each arm, and the checks that failed) and by
+  arm (solved, money, tokens and tool calls per solved task). Why a held-out task failed stays in
+  the result log. The command exits with 0 when every run was made, and with 1 when the budget
+  stopped it.
+- `--arm` takes the names of arms in `protected/arms.json`, comma separated. Each arm multiplies
+  the estimate, and an arm that does not apply to Python tasks is refused. `baseline` is the one
+  tried with the benchmark. The decision arms (`decisions-off`, `decisions-shadow`,
+  `decisions-act`) apply too, and need a configuration with a decision service, such as
+  `examples/config.decisions.json`.
+
+Without a key, the same command with `--dry-run` proves the pipeline. The scripted model applies
+the reference fix to every other task and changes nothing in the rest, and the run fails unless
+each is graded as its script says:
+
+```bash
+pnpm run bench:live --config examples/config.haiku.json --set all --tasks all --arm baseline \
+  --runs 1 --results /tmp/dry.jsonl --work /tmp/dry-work --isolation none --dry-run
+```
+
+The other commands:
+
+```bash
+pnpm run bench estimate --config <file> --set all --tasks all --arm baseline --runs 3
+pnpm run bench verify --config examples/config.haiku.json --set all --tasks all --out <empty directory>
+pnpm run bench report --results bench-haiku.jsonl,bench-claude-code.jsonl
+pnpm run bench snapshot --repository all
+```
+
+- `estimate` prints the estimate and exits with 2 when it is over the budget.
+- `verify` proves each task in the sandbox: the reference must pass every check, and the starting
+  state must fail the task's own check. On four cores it takes about 10 minutes for all thirteen.
+- `snapshot` downloads each repository at its pinned commit from codeload.github.com again, and
+  rewrites its snapshot.
+
+### Another agent on the same tasks
+
+`bench baseline` runs another agent, such as Claude Code, on the same tasks, with the same caps and
+the same graders. Its records go in a result log of the same format, under the arm
+`agent-<name>`, so that `bench report` compares the two:
+
+```bash
+ANTHROPIC_API_KEY=... pnpm run bench baseline --config examples/config.haiku.json \
+  --agent packages/evals/evals/protected/coding/agents/claude-code.json \
+  --set all --tasks all --runs 3 --results bench-claude-code.jsonl --work /tmp/bench-claude-code
+```
+
+- The agent's model calls go through `fwa egress serve`, which holds the key, refuses a call over
+  the run's spending cap and counts every call. The record's tokens and money come from that count.
+- The agent's tools are the served role's, through `fwa mcp serve`, in a session whose `/workspace`
+  is the task's starting state. The graders run on that session.
+- The agent is given `PATH` and the variables its definition lists, and nothing else. It is killed
+  when it outlives the task's time, or when its calls use more than the task's tokens.
+- A definition (`agents/claude-code.json`) names the command, its arguments and its environment,
+  with placeholders the runner fills: `{prompt}`, `{mcpConfig}`, `{egressUrl}`, `{egressToken}`,
+  `{model}`, `{home}` and `{task}`. It must turn off the agent's own tools, as the Claude Code one
+  does, so that it works only through the served ones. Its role's model is the one it is priced at
+  and told to use.
+
 ## Reading what it did
 
 Every process (a session, a server, a named sandbox, a relay) writes logs, traces and metrics as

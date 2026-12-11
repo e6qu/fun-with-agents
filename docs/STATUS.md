@@ -210,6 +210,30 @@ capped at $3 in all and $0.50 per session.
 - The clean runs are listed as benchmark candidates in `packages/evals/evals/reach/candidates.json`.
 - One run per repository, on the Node host only.
 
+### The coding benchmark, ready for its first live run, 2026-12-11
+
+Thirteen coding tasks (nine development, four held-out) on pinned commits of more-itertools,
+simplejson and tomli. There are eight upstream bug fixes and two upstream features reverted, two
+functions to write from their docstrings with their tests hidden, and one refactor. Each is graded in the sandbox by its hidden tests, the
+repository's whole suite, and a check that the tests were not edited. `docs/USAGE.md` ("The coding
+benchmark") has the one command to run with a key, and the protected README has the task list.
+
+- **Verified:** `bench verify` ran every task in the sandbox with the scripted model. Every reference
+  passed every check, and every starting state failed its hidden tests (or, for the refactor, its
+  structural check). That took 9 minutes on four shared cores.
+- **The dry run** (`bench:live ... --dry-run`) runs the owner's command with the scripted model, gate
+  included. The model applies the reference to every other task, and the run fails unless each is
+  graded so. `test-node/coding-bench.test.ts` runs it on two tasks in CI.
+- **Another agent on the same tasks** (`bench baseline`, an example definition for Claude Code): the
+  runner, the egress proxy's charges, the grading and the shared report are tested with a stand-in
+  agent and a stand-in vendor. Claude Code itself has not been run on the tasks.
+- **The estimate before a live run:** three runs of each task are $0.94 on Claude Haiku 5.5 and $32.52
+  on Claude Opus 5.5. The Opus run is over the example's $20 budget and is refused. The expected
+  usage per task is a guess. The caps hold: $3.00, 3,000,000 tokens and 20 minutes a run, and
+  `evaluation.spendBudget` in all.
+- **What it needs:** an `ANTHROPIC_API_KEY`, and the owner's approval of the new files under
+  `packages/evals/` (all protected).
+
 ## Review
 
 Faults fixed from the independent review of the core and runtime, and from [the security
