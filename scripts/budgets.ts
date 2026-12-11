@@ -42,6 +42,7 @@ import { fields, integer, list, number, parseJson, string } from '../packages/ag
 import type { Codec } from '../packages/agent/codec/src/index.ts';
 import { ENTRIES, buildBrowserHost } from '../packages/hosts/host-browser/src/node/build.ts';
 import { NO_REMOTE_CODE, nodeToolRegistry } from '../packages/hosts/host-node/src/index.ts';
+import { sandboxPaths } from '../packages/hosts/host-node/src/sandbox/sandbox-protocol.ts';
 import { PYODIDE_PINS } from '../packages/sandbox/python/src/install/install.ts';
 import { describeConfigError, parseConfig, parseRealmSettings, parseRelaySettings } from '../packages/agent/runtime/src/index.ts';
 import { AGENT_BUNDLE, CORE_BUNDLE, measureBundle } from './measure-bundles.ts';
@@ -58,6 +59,10 @@ const baselineFile = join(repository, 'scripts/budgets-baseline.json');
 // measured it.
 
 const PAGE_CACHE_LIMIT_BYTES = 8 * 1024 * 1024;
+/** The browser host's realm Worker script, gzipped (3.8, added 2026-12-11). */
+const REALM_SCRIPT_LIMIT_BYTES = 2_500_000;
+/** A named sandbox's process with four sessions joined, on Node or Deno (3.8, added 2026-12-11). */
+const SANDBOX_HEAP_LIMIT_BYTES = 32 * 1024 * 1024;
 const RECOVERY_LIMIT_MS = 1000;
 const RECOVERY_EVENTS = 10_000;
 /** How many times recovery and the calibration are timed, in turn. The smallest of each is used. */
@@ -152,10 +157,18 @@ function denoExecutable(): string {
  * repository and the session, write the session, start Deno for the realm and
  * the version-control tool for the identity, and nothing else.
  */
-function probeCommand(runtime: Runtime, directory: string, args: readonly string[], heap: boolean): Command {
+function probeCommand(runtime: Runtime, directory: string, args: readonly string[], heap: boolean, net: readonly string[] = []): Command {
   if (runtime === 'node') return { command: process.execPath, args: ['--no-warnings', ...(heap ? ['--expose-gc'] : []), probe, 'node', ...args] };
   const deno = denoExecutable();
-  const permissions = ['--no-prompt', ...NO_REMOTE_CODE, `--allow-read=${repository},${directory}`, `--allow-write=${directory}`, `--allow-run=${deno},git`, '--allow-env=NODE_V8_COVERAGE'];
+  const permissions = [
+    '--no-prompt',
+    ...NO_REMOTE_CODE,
+    `--allow-read=${repository},${directory}`,
+    `--allow-write=${directory}`,
+    `--allow-run=${deno},git`,
+    '--allow-env=NODE_V8_COVERAGE',
+    ...(net.length > 0 ? [`--allow-net=${net.join(',')}`, '--allow-sys=uid'] : []),
+  ];
   return { command: deno, args: ['run', ...(heap ? ['--v8-flags=--expose-gc'] : []), ...permissions, probe, 'deno', ...args] };
 }
 
@@ -250,6 +263,12 @@ const browserRecovered = fields<{ readyMs: number; sinceWorkerStartMs: number; e
   seq: integer,
   phase: string,
 });
+const sandboxHeapMeasured = fields<{ aloneHeapBytes: number; joinedHeapBytes: number; sessions: number; runtime: string }>({
+  aloneHeapBytes: integer,
+  joinedHeapBytes: integer,
+  sessions: integer,
+  runtime: string,
+});
 const heapMeasured = fields<{ loadedHeapBytes: number; readyHeapBytes: number; runtime: string }>({ loadedHeapBytes: integer, readyHeapBytes: integer, runtime: string });
 const browserHeapMeasured = fields<{ usedBytes: number; embedderBytes: number; backingStoreBytes: number; browser: string }>({
   usedBytes: integer,
@@ -333,7 +352,9 @@ async function bundleLines(): Promise<Line[]> {
     ]),
     measuredLine('Agent Worker script, browser host (gzipped)', browserAgent, AGENT_BUNDLE.budgetBytes, kb, [
       `The script the browser host's server builds for the agent's Worker; ${kb(browser.agent.length)} as served, which is not minified and not compressed by that server.`,
-      `The realm Worker's script is ${kb(browserRealm)} gzipped, ${kb(browser.realm.length)} as served; 3.8 has no budget for it outside Cloudflare.`,
+    ]),
+    measuredLine('Realm Worker script, browser host (gzipped)', browserRealm, REALM_SCRIPT_LIMIT_BYTES, kb, [
+      `The script the browser host's server builds for the realm's Worker on the sandbox origin; ${kb(browser.realm.length)} as served, not minified. Pyodide and the packages it installs are fetched apart from it and are not in the figure.`,
     ]),
     measuredLine('Agent Worker script, Cloudflare host (gzipped)', cloudflare.agentScript.gzipped, AGENT_BUNDLE.budgetBytes, kb, [
       `The agent's Worker's script as the Cloudflare host builds it, with the vendors' SDKs, minified: ${kb(cloudflare.agentScript.bytes)}.`,
@@ -509,6 +530,28 @@ async function measureBrowserHeap(): Promise<Heap> {
   };
 }
 
+/** A named sandbox's process: the median of three, each sandbox new and in a directory of its own. */
+async function sandboxHeapLine(runtime: Runtime): Promise<Line> {
+  const runs = [];
+  for (let run = 0; run < 3; run++) {
+    const directory = mkdtempSync(join(tmpdir(), 'fwa-budget-sandbox-'));
+    try {
+      const [port] = await freePorts();
+      const socket = sandboxPaths(join(directory, 'sandboxes'), 'budget').socket;
+      runs.push(runProbe(sandboxHeapMeasured, probeCommand(runtime, directory, ['sandbox-heap', directory, String(port)], false, [`unix:${socket}`, `127.0.0.1:${port}`])));
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+  const first = runs[0];
+  if (first === undefined) throw new Error('no sandbox heap was measured');
+  const joined = median(runs.map((run) => run.joinedHeapBytes));
+  return measuredLine(`Named sandbox process heap, ${runtime === 'node' ? 'Node' : 'Deno'}`, joined, SANDBOX_HEAP_LIMIT_BYTES, mib, [
+    `${first.runtime}; the V8 heap in use of the sandbox's process, started as \`fwa sandbox start\` starts it with its inspector open, with ${first.sessions} sessions joined and nothing asked of them yet, read with the inspector protocol after forced collections; the median of 3 (${runs.map((run) => mib(run.joinedHeapBytes)).join(', ')}). Before any session joins: ${mib(median(runs.map((run) => run.aloneHeapBytes)))}.`,
+    'The realm is a process of its own and is not in this figure.',
+  ]);
+}
+
 const major = (version: string): string => version.split('.')[0] ?? version;
 
 interface HeapBaseline {
@@ -594,6 +637,8 @@ async function main(): Promise<number> {
       (({ browser, readyBytes, tolerancePercent }) => ({ version: browser, readyBytes, tolerancePercent, loadedBytes: undefined }))(browserBaselineFor(baseline, heaps.browser.version)),
       heaps.browser,
     ),
+    await sandboxHeapLine('node'),
+    await sandboxHeapLine('deno'),
     ...unmeasuredLines(),
   );
   print(lines);

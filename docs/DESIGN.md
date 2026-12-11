@@ -174,9 +174,11 @@ from the milestone that delivers the component it measures.
 |---|---|
 | Core bundle, browser | 150 KB gzipped or less |
 | Agent Worker script | 1 MB compressed or less |
+| Realm Worker script, browser host (without Pyodide and its packages, which are fetched apart) | 2.5 MB compressed or less |
 | Workspace code on Cloudflare (shell, filesystem, QuickJS, Pyodide, declared packages) | 10 MB compressed or less |
 | Agent Durable Object steady heap | 64 MB or less of the 128 MB isolate limit |
 | Workspace isolate heap, including the running process | 112 MB or less |
+| Named sandbox process heap (section 28), four sessions joined, its realm not counted | 32 MB or less |
 | Filesystem page cache | 8 MB |
 | Startup heap before first request | Measured per commit; regression fails the build |
 | Recovery, from start to ready | 1 second or less for a session of 10,000 events |

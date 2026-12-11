@@ -821,7 +821,8 @@ Decided where the owner did not answer; each is easy to change.
 - `fwa sandbox verify` on macOS; a realm that could reach the network failing the network checks.
 - macOS and Windows: the socket path limit is Linux's 107 bytes; macOS allows 103.
 - Fairness under load (four sessions at once are tested, not timed); two builds in one sandbox; a
-  notice delivered twice after a crash; the sandbox process's heap (no budget covers it). Sessions
+  notice delivered twice after a crash; the sandbox process's heap while programs run (its budget
+  is measured idle, with four sessions joined). Sessions
   in a workspace served by `fwa serve --sessions --sandboxes` are opened and chatted with in a
   browser (`evals/test-browser/sessions-workspace.test.ts`).
 
@@ -864,8 +865,8 @@ limits only the platform applies, are later work.
   header, and that OpenAI accepts one at all.
 - A relay on another machine behind TLS.
 - Eviction: whether a browser keeps the storage the page asked it to keep.
-- The realm's script, 6.5 MB as served, has no budget; heap and recovery are measured in Chromium
-  for the agent's Worker only.
+- Heap and recovery are measured in Chromium for the agent's Worker only, not for the realm's
+  (whose script has a size budget, [3.8](#budgets)).
 - A `/self` replacement by another build.
 
 ### The site and the demo
@@ -889,9 +890,7 @@ limits only the platform applies, are later work.
 1. **The repository's test suites in `/self`** (17.2 builds it from `src` only): adding the pure
    suites would take about 470 KB and 46 files, and would let the agent run them on its checkout
    (V11).
-2. **Budgets 3.8 does not set**: the browser realm's script (6.5 MB as served, printed by
-   `pnpm run budgets`) and a named sandbox process's heap. Each would need a limit to check against.
-3. **Open security findings that need the owner**: W4's rest (a fresh user per side and per
+2. **Open security findings that need the owner**: W4's rest (a fresh user per side and per
    evaluation), W7 (a ruleset requiring the protected-path workflow), and a limit on the HTTP
    routes' connections (C1.2).
 
