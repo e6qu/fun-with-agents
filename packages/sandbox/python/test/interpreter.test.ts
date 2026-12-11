@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { countingSyncFs, createDiskSyncFs } from './support/disk-syncfs.ts';
 import { emptyTrees, run, temporaryDirectory, text } from './support/harness.ts';
 import { PYODIDE_MARKERS } from '../src/index.ts';
+import { describeThrown } from '../src/runtime/describe.ts';
 
 test('hello world: stdout is captured and the program exits with 0', async (t) => {
   const trees = emptyTrees(t);
@@ -206,4 +207,22 @@ test('S10: the marker environment install evaluates requirements in is the one t
   assert.deepEqual(result.end, { kind: 'Exited', code: 0 }, text(result.stderr));
   const reported: unknown = JSON.parse(text(result.stdout));
   assert.deepEqual(reported, { ...PYODIDE_MARKERS });
+});
+
+test('a crash is reported with what was thrown, also when that is not an Error, as Emscripten file system errors are not', () => {
+  // The shape of Emscripten's FS.ErrnoError: a class of its own with a name and an errno.
+  class ErrnoError {
+    readonly name = 'ErrnoError';
+    readonly errno: number;
+    constructor(errno: number) {
+      this.errno = errno;
+    }
+  }
+  assert.equal(describeThrown(new ErrnoError(44)), 'ErrnoError {name: ErrnoError, errno: 44}');
+  assert.equal(describeThrown({ status: 7, nested: { a: 1 } }), 'an object {status: 7, nested: an object}');
+  assert.equal(describeThrown({}), 'an object with no fields');
+  assert.equal(describeThrown(new RangeError('too far')), 'RangeError: too far');
+  assert.equal(describeThrown('text'), 'text');
+  assert.equal(describeThrown(Object.create(null)), 'an object with no fields');
+  assert.equal(describeThrown('x'.repeat(3000)).length, 2001);
 });
