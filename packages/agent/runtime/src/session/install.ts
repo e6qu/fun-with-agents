@@ -439,6 +439,16 @@ export function createWheelInstaller(options: WheelInstallerOptions): PackageIns
 
     const lockSource = (entry: LockPackage): PackageSource => ({ kind: 'Lock', url: `${baseUrl}${entry.fileName}` });
 
+    /** Why a host that compiles no WebAssembly at run time cannot install this wheel, if it cannot (7.2, V10). */
+    const notBundled = (key: string, fileName: string, target: LockPackage['target']): string | undefined => {
+      const compiled = options.compiled;
+      if (compiled.kind !== 'Bundled') return undefined;
+      if (target === 'DynamicLibraries') return `package_not_bundled: ${key} is a shared library, and on this host a library must be built into the deployment; packages that need it cannot be installed`;
+      if (!isCompiledWheel(fileName) || compiled.wheels.some((wheel) => wheel.fileName === fileName)) return undefined;
+      const built = compiled.wheels.length === 0 ? 'none' : compiled.wheels.map((wheel) => `${wheel.name} ${wheel.version}`).join(', ');
+      return `package_not_bundled: ${key} is a compiled package, and on this host a compiled package must be built into the deployment, which it was not (it has: ${built})`;
+    };
+
     const choose = async (wanted: Wanted): Promise<Result<Planned, string>> => {
       const { requirement, by } = wanted;
       const requiredBy = by === undefined ? 'the request' : by;
@@ -498,6 +508,9 @@ export function createWheelInstaller(options: WheelInstallerOptions): PackageIns
       if (entry !== undefined) {
         const lockVersion = parseVersion(entry.version);
         if (lockVersion.ok && satisfies(requirement.specifiers, lockVersion.value, true)) {
+          // Refused before it is fetched: the host could not load it.
+          const refusal = notBundled(requirement.key, entry.fileName, entry.target);
+          if (refusal !== undefined) return err(refusal);
           const wheel = await download(entry.name, `${baseUrl}${entry.fileName}`, entry.sha256, 'the lock file', fetch);
           if (!wheel.ok) return wheel;
           // A shared library's archive has no metadata, and the lock file's list of what a package needs stands where its wheel has none.
@@ -618,17 +631,9 @@ export function createWheelInstaller(options: WheelInstallerOptions): PackageIns
     for (const key of order) visit(key);
 
     // Refused before anything is unpacked: a package is installed whole or not at all.
-    const compiled = options.compiled;
-    if (compiled.kind === 'Bundled') {
-      const fresh = sorted.filter((planned) => planned.wheel.kind === 'Some');
-      // Such a host compiles no WebAssembly at run time, so a shared library cannot be loaded from a wheel (7.2, V10).
-      const library = fresh.find((planned) => planned.target === 'DynamicLibraries');
-      if (library !== undefined) return err(`package_not_bundled: ${library.key} is a shared library, and on this host a library must be built into the deployment; packages that need it cannot be installed`);
-      const missing = fresh.find((planned) => isCompiledWheel(planned.fileName) && !compiled.wheels.some((wheel) => wheel.fileName === planned.fileName));
-      if (missing !== undefined) {
-        const built = compiled.wheels.length === 0 ? 'none' : compiled.wheels.map((wheel) => `${wheel.name} ${wheel.version}`).join(', ');
-        return err(`package_not_bundled: ${missing.key} is a compiled package, and on this host a compiled package must be built into the deployment, which it was not (it has: ${built})`);
-      }
+    for (const planned of sorted) {
+      const refusal = planned.wheel.kind === 'Some' ? notBundled(planned.key, planned.fileName, planned.target) : undefined;
+      if (refusal !== undefined) return err(refusal);
     }
 
     const reports: InstalledPackage[] = [];
