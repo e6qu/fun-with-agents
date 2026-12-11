@@ -48,7 +48,7 @@ test('the agent on Deno is given only its files, its secrets\' variables, its eg
     `--allow-write=${directory},${join(directory, 'signals')}`,
     `--allow-run=${host.binary},git`,
     '--allow-env=ANTHROPIC_API_KEY,NODE_V8_COVERAGE',
-    '--allow-net=api.anthropic.com:443,cdn.jsdelivr.net:443',
+    '--allow-net=api.anthropic.com:443,cdn.jsdelivr.net:443,pypi.org:443,files.pythonhosted.org:443',
   ]);
   // The images a command line names are read; a configured turn-end notifier is started (PJ3, 30.3).
   const config = parseConfig(readFileSync(configFile, 'utf8'), nodeToolRegistry().descriptors);
