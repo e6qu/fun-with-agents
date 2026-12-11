@@ -5,7 +5,8 @@
 // from the nearest package.json's `imports`, `@fwa/<name>` of the checkout, the
 // package's own name (a self-reference), or a package found in node_modules
 // from the importing file up to the root. A package's `exports` is followed
-// with the conditions node, import or require, module-sync and default; without
+// with the conditions node, import or require, module-sync and default, after
+// those the nearest tsconfig.json lists as customConditions; without
 // it, its `main`, then its index. A path is tried as it is, then a `.js` path as
 // its `.ts` source, then with each extension, then as a directory: its
 // package.json `main`, then its index.
@@ -30,7 +31,8 @@ export const LOADER: string = String.raw`function (sandbox) {
 
   var listings = {};
   var packages = {};
-  sandbox.fileChanged = function () { listings = {}; packages = {}; };
+  var customConditions = {};
+  sandbox.fileChanged = function () { listings = {}; packages = {}; customConditions = {}; };
 
   function listing(dir) {
     if (hasOwn(listings, dir)) return listings[dir];
@@ -109,10 +111,16 @@ export const LOADER: string = String.raw`function (sandbox) {
     for (var e = 0; e < EXTENSIONS.length; e++) if (kindOf(dir + '/index' + EXTENSIONS[e]) === 'File') return dir + '/index' + EXTENSIONS[e];
     return undefined;
   }
+  // Why a directory has no module to load: its main names a file that is not there (often one a build writes), or it has none.
+  function noEntry(dir) {
+    var json = packageJson(dir);
+    if (json !== null && typeof json.main === 'string' && json.main !== '') return 'its package.json main ' + pathModule.resolve(dir, json.main) + ' is not there, and it has no index file';
+    return 'it has no package.json main and no index file';
+  }
   function resolvePath(path) {
     var found = asFile(path) || asDirectory(path);
     if (found !== undefined) return found;
-    if (kindOf(path) === 'Directory') throw notFound(path, 'it is a directory with no package.json main and no index file');
+    if (kindOf(path) === 'Directory') throw notFound(path, 'it is a directory: ' + noEntry(path));
     throw notFound(path, 'it is not there' + (pathModule.extname(path) === '' ? ' (nor with ' + EXTENSIONS.join(', ') + ', nor as a directory)' : ''));
   }
 
@@ -177,7 +185,7 @@ export const LOADER: string = String.raw`function (sandbox) {
     if (json.exports !== undefined && json.exports !== null) return viaExports(dir, json.exports, subpath, conditions, specifier, from);
     if (subpath !== '.') return resolvePath(pathModule.resolve(dir, subpath));
     var found = asDirectory(dir);
-    if (found === undefined) throw notFound(dir, 'the package has no main and no index file');
+    if (found === undefined) throw notFound(dir, 'the package: ' + noEntry(dir));
     return found;
   }
   function splitBare(specifier) {
@@ -187,6 +195,37 @@ export const LOADER: string = String.raw`function (sandbox) {
     return { name: parts.slice(0, count).join('/'), subpath: parts.length > count ? './' + parts.slice(count).join('/') : '.' };
   }
 
+  // The conditions of the nearest tsconfig.json's customConditions (following a relative
+  // extends), which a repository sets to have its own packages resolve to their source, as
+  // its test runner's configuration does.
+  function tsconfigConditions(file, depth) {
+    var parsed = ts.parseConfigFileTextToJson(file, readText(file));
+    if (parsed.error !== undefined) throw sandbox.coded(Error, 'ERR_INVALID_TSCONFIG', 'cannot read ' + file + ': ' + ts.flattenDiagnosticMessageText(parsed.error.messageText, ' '));
+    var config = parsed.config || {};
+    var options = config.compilerOptions || {};
+    if (Array.isArray(options.customConditions)) return options.customConditions.filter(function (name) { return typeof name === 'string'; });
+    var base = config['extends'];
+    if (typeof base === 'string' && (base.charAt(0) === '.' || base.charAt(0) === '/') && depth < 8) {
+      var next = pathModule.resolve(pathModule.dirname(file), base);
+      if (pathModule.extname(next) !== '.json') next += '.json';
+      if (kindOf(next) === 'File') return tsconfigConditions(next, depth + 1);
+    }
+    return [];
+  }
+  function conditionsFor(from) {
+    var dir = pathModule.dirname(from);
+    if (hasOwn(customConditions, dir)) return customConditions[dir];
+    var found = [];
+    for (var at = dir; ; at = pathModule.dirname(at)) {
+      if (pathModule.basename(at) === 'node_modules') break;
+      var file = at === '/' ? '/tsconfig.json' : at + '/tsconfig.json';
+      if (kindOf(file) === 'File') { found = tsconfigConditions(file, 0); break; }
+      if (at === '/') break;
+    }
+    customConditions[dir] = found;
+    return found;
+  }
+
   // What a specifier names, from the file from, imported (mode 'import') or required: a built-in, an interface, or a file.
   function resolve(specifier, from, mode, root) {
     if (typeof specifier !== 'string' || specifier === '') throw sandbox.typeError('ERR_INVALID_ARG_VALUE', 'The argument "id" must be a non-empty string. Received ' + sandbox.describeType(specifier));
@@ -194,7 +233,7 @@ export const LOADER: string = String.raw`function (sandbox) {
     if (builtin !== undefined) return { kind: 'builtin', name: builtin };
     if (specifier.indexOf('node:') === 0) throw sandbox.coded(Error, 'ERR_UNKNOWN_BUILTIN_MODULE', 'cannot import "' + specifier + '": Node has no such built-in module');
     if (sandbox.interfaceNames().indexOf(specifier) >= 0) return { kind: 'interface', name: specifier };
-    var conditions = CONDITIONS[mode];
+    var conditions = conditionsFor(from).concat(CONDITIONS[mode]);
     if (specifier.indexOf('file:') === 0) return { kind: 'file', path: resolvePath(sandbox.builtin('url').fileURLToPath(specifier)) };
     if (specifier.charAt(0) === '/') return { kind: 'file', path: resolvePath(pathModule.normalize(specifier)) };
     if (specifier === '.' || specifier === '..' || specifier.slice(0, 2) === './' || specifier.slice(0, 3) === '../') {

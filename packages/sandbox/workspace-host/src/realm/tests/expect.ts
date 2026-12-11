@@ -288,6 +288,22 @@ export const EXPECT: string = String.raw`function (sandbox) {
         return wanted + (thrown.threw ? 'Received ' + (this.promise === 'rejects' ? 'rejection' : 'error') + ': ' + show(thrown.value) : 'Received function did not throw');
       } };
     },
+    toMatchInlineSnapshot: function (received, properties, snapshot) {
+      if (typeof properties === 'string' && snapshot === undefined) { snapshot = properties; properties = undefined; }
+      if (properties !== undefined) throw sandbox.notInSandbox('expect(...).toMatchInlineSnapshot() with property matchers', 'it is not yet in the sandbox');
+      if (typeof snapshot !== 'string') throw sandbox.notInSandbox('expect(...).toMatchInlineSnapshot() without its snapshot', 'writing a snapshot into the test file needs a runner that writes files, which the sandbox\'s does not');
+      var result = sandbox.snapshotMatches([received], snapshot);
+      return { pass: result.pass, message: function () { return 'Snapshot:\n' + result.wanted + '\n\nReceived:\n' + result.printed; } };
+    },
+    toThrowErrorMatchingInlineSnapshot: function (received, snapshot) {
+      if (typeof snapshot !== 'string') throw sandbox.notInSandbox('expect(...).toThrowErrorMatchingInlineSnapshot() without its snapshot', 'writing a snapshot into the test file needs a runner that writes files, which the sandbox\'s does not');
+      var thrown = thrownBy(received, this.promise);
+      if (!thrown.threw) return { pass: false, message: function () { return 'Received function did not throw'; } };
+      var error = thrown.value;
+      // vitest prints the error, jest its message.
+      var result = sandbox.snapshotMatches(error !== null && typeof error === 'object' && 'message' in error ? [error, error.message] : [error], snapshot);
+      return { pass: result.pass, message: function () { return 'Snapshot:\n' + result.wanted + '\n\nReceived:\n' + result.printed; } };
+    },
     toHaveBeenCalled: function (received) {
       needMock(received, 'toHaveBeenCalled');
       return { pass: calls(received).length > 0, message: function () { return 'Expected number of calls: ' + (this.isNot ? '0' : '>= 1') + '\nReceived number of calls: ' + calls(received).length; } };
@@ -360,7 +376,7 @@ export const EXPECT: string = String.raw`function (sandbox) {
     nthReturnedWith: 'toHaveNthReturnedWith', toBeCalledOnce: 'toHaveBeenCalledOnce',
   };
   Object.keys(ALIASES).forEach(function (alias) { matchers[alias] = matchers[ALIASES[alias]]; });
-  var NO_SNAPSHOTS = ['toMatchSnapshot', 'toMatchInlineSnapshot', 'toThrowErrorMatchingSnapshot', 'toThrowErrorMatchingInlineSnapshot', 'toMatchFileSnapshot'];
+  var NO_SNAPSHOTS = ['toMatchSnapshot', 'toThrowErrorMatchingSnapshot', 'toMatchFileSnapshot'];
   var CHAI = ['to', 'be', 'been', 'is', 'that', 'which', 'and', 'has', 'have', 'with', 'at', 'of', 'same', 'but', 'does', 'still', 'also', 'deep', 'should'];
 
   // --- expect(received) ---------------------------------------------------------------------
@@ -411,7 +427,7 @@ export const EXPECT: string = String.raw`function (sandbox) {
         });
       };
     });
-    NO_SNAPSHOTS.forEach(function (name) { target[name] = sandbox.unavailable('expect(...).' + name + '()', 'the sandbox keeps no snapshot files, and does not write into the test file'); });
+    NO_SNAPSHOTS.forEach(function (name) { target[name] = sandbox.unavailable('expect(...).' + name + '()', 'the sandbox keeps no snapshot files'); });
     CHAI.forEach(function (word) {
       Object.defineProperty(target, word, { get: function () { throw sandbox.notInSandbox('chai\'s chain expect(...).' + word, 'the sandbox\'s expect has jest\'s matchers only; import chai from node_modules for its assertions'); } });
     });

@@ -111,10 +111,47 @@ const FILES: Record<string, string> = {
     "t.test('tap match', async (t) => { t.match({ a: 'xyz', b: 2 }, { a: /y/ }); t.strictSame([1], [1]); t.throws(() => { throw new Error('x'); }); });",
     "t.equal(1, 2, 'top level fails');",
   ),
+  '/repo/plans.test.js': lines(
+    "const t = require('tap');",
+    't.plan(2);',
+    "t.test('subtests count toward a plan', (t) => { t.plan(2); t.test('one', (t) => { t.pass(); t.end(); }); t.test('two', (t) => { t.pass(); t.end(); }); });",
+    "t.ok(true);",
+  ),
+  '/repo/snap.test.js': lines(
+    "test('inline snapshots', () => {",
+    "  expect({ b: [1, 'two'], a: new Map([[1, { c: null }]]) }).toMatchInlineSnapshot(`",
+    '    {',
+    '      "a": Map {',
+    '        1 => {',
+    '          "c": null,',
+    '        },',
+    '      },',
+    '      "b": [',
+    '        1,',
+    '        "two",',
+    '      ],',
+    '    }',
+    '  `);',
+    "  expect('plain').toMatchInlineSnapshot(`\"plain\"`);",
+    "  expect(() => { throw new Error('boom'); }).toThrowErrorMatchingInlineSnapshot(`\"boom\"`);",
+    "  expect(() => { throw new TypeError('bang'); }).toThrowErrorMatchingInlineSnapshot(`[TypeError: bang]`);",
+    '});',
+    "test('the older format, with its prototypes', () => {",
+    '  expect([{ x: undefined }]).toMatchInlineSnapshot(`',
+    '    Array [',
+    '      Object {',
+    '        "x": undefined,',
+    '      },',
+    '    ]',
+    '  `);',
+    '});',
+    "test('a snapshot that differs fails', () => { expect(2).toMatchInlineSnapshot('3'); });",
+    "test('a snapshot file is not kept', () => { expect(1).toMatchSnapshot(); });",
+  ),
   '/repo/later.test.js': "test('globals are back for the next file', () => { expect(globalThis.fromMocha).toBeUndefined(); expect(typeof describe).toBe('function'); });\n",
 };
 
-const ORDER = ['/repo/jest.test.js', '/repo/only.test.js', '/repo/globals.test.ts', '/repo/vite/sum.test.ts', '/repo/mocha.test.js', '/repo/tape.test.js', '/repo/tap.test.js', '/repo/later.test.js'];
+const ORDER = ['/repo/jest.test.js', '/repo/only.test.js', '/repo/globals.test.ts', '/repo/vite/sum.test.ts', '/repo/mocha.test.js', '/repo/tape.test.js', '/repo/tap.test.js', '/repo/plans.test.js', '/repo/snap.test.js', '/repo/later.test.js'];
 
 const ran = runTestsInEngine(memoryFs(FILES), '/repo', ORDER);
 
@@ -179,6 +216,20 @@ test("tape and tap count their assertions into a test each, a subtest's into its
   const tap = await outcomes('/repo/tap.test.js');
   assert.equal(tap.get('tap match')?.outcome, 'Passed');
   assert.equal(tap.get('top-level assertions')?.outcome, 'Failed');
+  // A subtest is one assertion toward its parent's plan, and a test at the top level toward the file's.
+  expectOutcomes(await outcomes('/repo/plans.test.js'), { 'subtests count toward a plan': 'Passed', 'top-level assertions': 'Passed' });
+});
+
+test('inline snapshots compare in both formats; snapshot files are not kept', async () => {
+  const found = await outcomes('/repo/snap.test.js');
+  expectOutcomes(found, {
+    'inline snapshots': 'Passed',
+    'the older format, with its prototypes': 'Passed',
+    'a snapshot that differs fails': 'Failed',
+    'a snapshot file is not kept': 'Failed',
+  });
+  assert.match(found.get('a snapshot that differs fails')?.message ?? '', /toMatchInlineSnapshot/);
+  assert.match(found.get('a snapshot file is not kept')?.message ?? '', /keeps no snapshot files/);
 });
 
 test('a global one file sets is gone in the next, and the interface globals are there again', async () => {

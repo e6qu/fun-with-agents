@@ -116,6 +116,14 @@ const FILES: Record<string, string> = {
     "test('a function the sandbox lacks throws saying so', () => { assert.throws(() => fs.watch('/repo'), /not available in the sandbox/); });",
     "test('process.exit fails the test that calls it', () => { process.exit(3); });",
     "test('the next test still runs', () => {});",
+    "test('Error.captureStackTrace, and process.argv can be set', () => {",
+    "  class Coded extends Error { constructor(message: string) { super(message); Error.captureStackTrace(this, this.constructor); } }",
+    "  assert.match(new Coded('x').stack ?? '', /^Error: x/);",
+    '  const hold = process.argv;',
+    "  process.argv = ['node', 'script.js', 'user'];",
+    "  assert.deepEqual(process.argv.slice(2), ['user']);",
+    '  process.argv = hold;',
+    '});',
   ),
   '/repo/refused.test.ts': "import { spawn } from 'node:child_process';\nimport { test } from 'node:test';\ntest('never', () => { void spawn; });\n",
   '/repo/refused-net.test.mjs': "import 'node:http';\n",
@@ -165,6 +173,20 @@ const FILES: Record<string, string> = {
     '});',
     "describe('a failing hook', () => { before(() => { throw new Error('hook broke'); }); it('inside', () => {}); });",
   ),
+  '/repo/cond/tsconfig.base.json': JSON.stringify({ compilerOptions: { customConditions: ['source'] } }),
+  '/repo/cond/tsconfig.json': '// a comment, as tsconfig allows\n{ "extends": "./tsconfig.base.json" }\n',
+  '/repo/cond/package.json': JSON.stringify({ name: 'cond-pkg', exports: { '.': { source: './src/index.ts', default: './dist/index.js' } } }),
+  '/repo/cond/src/index.ts': "export const from = 'source';\n",
+  '/repo/node_modules/built/package.json': JSON.stringify({ name: 'built', main: 'dist/built.js' }),
+  '/repo/cond/cond.test.ts': lines(
+    "import assert from 'node:assert/strict';",
+    "import { createRequire } from 'node:module';",
+    "import { test } from 'node:test';",
+    "import { from } from 'cond-pkg';",
+    "const require = createRequire(import.meta.url);",
+    "test('the conditions tsconfig names pick the export', () => { assert.equal(from, 'source'); });",
+    "test('a package whose main is not built says so', () => { assert.throws(() => require('built'), /main \\/repo\\/node_modules\\/built\\/dist\\/built\\.js is not there/); });",
+  ),
   '/repo/clean.test.ts': "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\ntest('a global one file set is gone in the next', () => { assert.equal((globalThis as Record<string, unknown>).leaked, undefined); });\n",
 };
 
@@ -176,6 +198,7 @@ const ORDER = [
   '/repo/refused-net.test.mjs',
   '/repo/timers.test.ts',
   '/repo/hooks.test.ts',
+  '/repo/cond/cond.test.ts',
   '/repo/clean.test.ts',
 ];
 
@@ -218,6 +241,7 @@ test('the built-in modules work on the workspace, and process.exit fails only th
       ['a function the sandbox lacks throws saying so', 'Passed'],
       ['process.exit fails the test that calls it', 'Failed'],
       ['the next test still runs', 'Passed'],
+      ['Error.captureStackTrace, and process.argv can be set', 'Passed'],
     ],
   );
   assert.match(found[3]?.[2] ?? '', /process\.exit\(3\) was called/);
@@ -256,6 +280,12 @@ test("node:test's hooks run in order, a context has its own, and a failing hook 
   }
   assert.equal(byName.get('a failing hook > inside')?.outcome, 'Failed');
   assert.match(byName.get('a failing hook > inside')?.message ?? '', /hook broke/);
+});
+
+test("tsconfig's customConditions choose among a package's exports, and an unbuilt main is named", async () => {
+  const found = await outcomes('/repo/cond/cond.test.ts');
+  passedAll(found);
+  assert.equal(found.length, 2);
 });
 
 test('a global set by one file is gone in the next', async () => {

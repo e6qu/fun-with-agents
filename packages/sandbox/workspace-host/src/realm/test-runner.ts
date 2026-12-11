@@ -35,6 +35,7 @@ import { NODE_QUERYSTRING, NODE_URL } from './tests/node-url.ts';
 import { NODE_UTIL } from './tests/node-util.ts';
 import { NODE_TEST, RUNNER } from './tests/runner.ts';
 import { SANDBOX_CORE } from './tests/sandbox-core.ts';
+import { SNAPSHOT } from './tests/snapshot.ts';
 import { TAPE } from './tests/tape.ts';
 
 /** Bumped when what the runner reports changes. */
@@ -99,6 +100,7 @@ ${refusals()}
 
   sandbox.tests = (${RUNNER})(sandbox);
   var mocks = (${MOCKS})(sandbox);
+  (${SNAPSHOT})(sandbox);
   (${EXPECT})(sandbox);
   (${INTERFACES})(sandbox, mocks);
   (${TAPE})(sandbox);

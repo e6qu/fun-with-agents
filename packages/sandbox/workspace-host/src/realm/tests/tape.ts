@@ -185,10 +185,15 @@ export const TAPE: string = String.raw`function (sandbox) {
     t.teardown = function (fn) { state.teardowns.push(fn); };
     t.timeoutAfter = function (ms) { var g = guardOf(); if (g !== null) g.setTimeout(ms); };
     t.setTimeout = t.timeoutAfter;
+    // A subtest is one assertion of its parent, toward its plan: in tape when it is
+    // added, since it runs after its parent ends; in tap when it ends.
     t.test = function (subName, options, fn) {
       var sub = normalise(subName, options, fn);
-      if (style === 'tape') { state.subtests.push(sub); return undefined; }
-      var promise = state.runSub(sub);
+      if (style === 'tape') { state.subtests.push(sub); state.count += 1; return undefined; }
+      var promise = state.runSub(sub).then(function () {
+        state.count += 1;
+        if (state.plan !== undefined && state.count === state.plan && !state.ended) state.finish();
+      });
       state.waitingSubtests.push(promise);
       return promise;
     };
@@ -259,7 +264,7 @@ export const TAPE: string = String.raw`function (sandbox) {
       var failures = [];
       var counted = { failures: failures, count: 0, plan: undefined, ended: false, subtests: [], teardowns: [], waitingSubtests: [], finish: function () {}, runSub: null };
       var t = makeT('tap', 'tap', counted, function () { return null; });
-      rootState = { file: sandbox.file, t: t };
+      rootState = { file: sandbox.file, t: t, counted: counted };
       tests.addTest('tape', 'top-level assertions', function () {}, { run: function () {
         if (counted.plan !== undefined && counted.count !== counted.plan) failures.push('plan != count: expected ' + counted.plan + ' assertions, got ' + counted.count);
         return failures.length === 0 ? undefined : Promise.reject(new Error(failures.length + ' assertion' + (failures.length === 1 ? '' : 's') + ' failed: ' + failures.join('\n')));
@@ -271,7 +276,11 @@ export const TAPE: string = String.raw`function (sandbox) {
       if (typeof proto[key] !== 'function') return;
       root[key] = function () { var t = rootT(); return t[key].apply(t, arguments); };
     });
-    root.test = test;
+    // A test added at the top level is an assertion toward the top level's plan, once there is one.
+    root.test = function () {
+      if (rootState !== null && rootState.file === sandbox.file) rootState.counted.count += 1;
+      return test.apply(this, arguments);
+    };
     root.only = register('tap', { only: true });
     root.skip = register('tap', { skip: true });
     root.todo = register('tap', { todo: true });

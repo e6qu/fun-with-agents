@@ -46,7 +46,7 @@ export const NODE_PROCESS: string = String.raw`function (require, sandbox) {
   process.features = { inspector: false, ipv6: false, tls: false, typescript: false };
   process.config = { variables: {} };
   process.env = {};
-  Object.defineProperty(process, 'argv', { get: function () { return sandbox.argv; }, enumerable: true, configurable: true });
+  Object.defineProperty(process, 'argv', { get: function () { return sandbox.argv; }, set: function (value) { sandbox.argv = value; }, enumerable: true, configurable: true });
   Object.defineProperty(process, 'argv0', { value: 'node', enumerable: true });
   process.cwd = function () { return sandbox.cwd(); };
   process.chdir = sandbox.unavailable('process.chdir', 'the working directory of a test run is where it was run from');

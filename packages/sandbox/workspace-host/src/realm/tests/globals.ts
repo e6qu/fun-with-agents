@@ -152,7 +152,18 @@ export const GLOBALS: string = String.raw`function (sandbox) {
   }
   function value(name, v) { Object.defineProperty(globalThis, name, { configurable: true, enumerable: false, writable: true, value: v }); }
 
+  // V8's Error.captureStackTrace, which much of npm calls in its error classes: here it
+  // gives the object the engine's stack of the call, under its own first line.
+  function captureStackTrace(target) {
+    if (target === null || (typeof target !== 'object' && typeof target !== 'function')) throw new TypeError('Error.captureStackTrace: the target must be an object');
+    var trace = String(new Error().stack || '').split('\n').slice(1).join('\n');
+    var head = target instanceof Error ? Error.prototype.toString.call(target) : 'Error';
+    Object.defineProperty(target, 'stack', { configurable: true, writable: true, enumerable: false, value: head + (trace === '' ? '' : '\n' + trace) });
+  }
+
   function install() {
+    if (typeof Error.captureStackTrace !== 'function') Object.defineProperty(Error, 'captureStackTrace', { configurable: true, writable: true, enumerable: false, value: captureStackTrace });
+    if (Error.stackTraceLimit === undefined) Error.stackTraceLimit = 10;
     value('global', globalThis);
     value('setTimeout', sandbox.timers.setTimeout);
     value('setInterval', sandbox.timers.setInterval);
