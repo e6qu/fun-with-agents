@@ -231,6 +231,9 @@ export const INTERFACES: string = String.raw`function (sandbox, mocks) {
     return { restore: function () { Object.defineProperty(object, key, before); }, replaceValue: function (next) { object[key] = next; } };
   };
   jest.getSeed = function () { return 0; };
+  // The names jest.fn() had before jest 26, which suites pinned to an older jest still call.
+  jest.genMockFunction = function (implementation) { return mocks.fn(implementation, 'jest.fn()'); };
+  jest.genMockFn = jest.genMockFunction;
 
   var vi = mockApi('vi.fn()');
   vi.hoisted = function (factory) { return factory(); };

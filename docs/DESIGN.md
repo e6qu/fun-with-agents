@@ -1075,9 +1075,8 @@ are the pure package `npm`.
 - **Secrets in responses.** The proxy redacts a secret's value wherever a response holds
   it (24.3); a packument is a large text, so a secret whose value is a common word would
   corrupt it. Secrets are long random values in practice.
-- **Not built.** npm workspaces, `file:` and git dependencies, the `.bin` links,
-  `overrides`, and the resolution of `node_modules` by the test runner, which imports
-  only relative paths and `@fwa/*`.
+- **Not built.** npm workspaces, `file:` and git dependencies, the `.bin` links and
+  `overrides`. The test runner finds what is installed by Node's resolution (18.3 step 5).
 
 ## 8. Agent core and its imperative shell
 
@@ -1988,9 +1987,10 @@ As built:
     `mock.method`); mocha's, jest's and vitest's (globals, and the `vitest`,
     `@jest/globals` and `mocha` modules: `describe`/`it`/`test` with `skip`, `only`,
     `todo`, `each`, the hooks, `expect` with its matchers, `resolves`/`rejects` and
-    asymmetric matchers, `jest.fn`/`vi.fn`/`spyOn`); and `tape` and `tap`, each test's
-    assertions counted into one result. jest's interface is chosen unless the nearest
-    `package.json` lists vitest and neither jest nor mocha. Inline snapshots are compared
+    asymmetric matchers, `jest.fn` (and its old name `genMockFunction`), `vi.fn` and
+    `spyOn`); and `tape` and `tap`, each test's assertions counted into one result.
+    jest's interface is chosen unless the nearest `package.json` lists vitest and neither
+    jest nor mocha. Inline snapshots are compared
     in vitest's format and jest's older one. Snapshot files, fake timers, module mocks and
     `test.extend` fixtures say they are not available.
   - A suite whose body is async is built before the file's tests run, so its tests stay
