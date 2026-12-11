@@ -13,8 +13,11 @@ import { compileQuickJsNow } from '@fwa/wasm-tools';
 import { PATHS } from '../../src/messages/messages.ts';
 import { hookWorker } from '../../src/web/agent-hooks.ts';
 
-/** Where a hook is run: on the hook Worker, in place, on the stand-in that sticks, or on a Worker given bytes that are not QuickJS. */
-export type HookPlace = 'worker' | 'here' | 'stuck' | 'broken';
+/**
+ * Where a hook is run: on the hook Worker, in place, on the stand-in that sticks, on the stand-in whose first
+ * Worker never says it is ready, or on a Worker given bytes that are not QuickJS.
+ */
+export type HookPlace = 'worker' | 'here' | 'stuck' | 'never-ready' | 'broken';
 
 /** A hook's answer, with a rewrite's arguments as text, and when it came. */
 export interface TimedAnswer {
@@ -31,7 +34,17 @@ export interface HookWorkerTests {
    * Returns their answers and when the timer fired.
    */
   readonly together: (place: HookPlace, asked: readonly (readonly [string, string, number])[], timerMs: number) => Promise<{ readonly answers: TimedAnswer[]; readonly timerAt: number }>;
+  /**
+   * After a tenth of a second for ticks already sent to arrive, how many ticks of the never-ready stand-in's first
+   * Worker had been heard, and how many more are heard in the next `ms`: none once it has been ended.
+   */
+  readonly neverReadyTicks: (ms: number) => Promise<{ readonly before: number; readonly during: number }>;
 }
+
+/** The channel the never-ready stand-in ticks on (`stand-in-hook-worker.ts`), listened to from the start. */
+const NEVER_READY_TICKS = 'fwa-hook-worker-never-ready';
+let neverReadyTicksHeard = 0;
+new BroadcastChannel(NEVER_READY_TICKS).addEventListener('message', () => (neverReadyTicksHeard += 1));
 
 const SOURCES = [
   { name: 'no-rm', source: 'return /rm -rf/.test(event.invocation.program.command) ? { kind: "Deny", reason: "destructive command" } : { kind: "Allow" };' },
@@ -85,6 +98,8 @@ function hooksOn(place: HookPlace): Promise<Hooks> {
           return hooksOnThisThread(compileQuickJsNow(wasm))(sources);
         case 'stuck':
           return hookWorker({ script: `${PATHS.hookWorker}?stand-in=stuck`, quickjsWasm: wasm, ...limits }).runner(sources, GRACE_MS);
+        case 'never-ready':
+          return hookWorker({ script: `${PATHS.hookWorker}?stand-in=never-ready`, quickjsWasm: wasm, ...limits }).runner(sources, GRACE_MS);
         case 'broken':
           // The real hook Worker, given four bytes that are not WebAssembly: it fails as it compiles them.
           return hookWorker({ script: PATHS.hookWorker, quickjsWasm: new Uint8Array([1, 2, 3, 4]), ...limits }).runner(sources, GRACE_MS);
@@ -111,6 +126,12 @@ const tests: HookWorkerTests = {
     const answers = asked.map(([hook, command, deadlineMs]) => hooks.run(name(hook), event(command), deadlineMs).then((answer) => ({ answer: shown(answer), at: Date.now() - started })));
     const timerAt = await new Promise<number>((done) => setTimeout(() => done(Date.now() - started), timerMs));
     return { answers: await Promise.all(answers), timerAt };
+  },
+  neverReadyTicks: async (ms) => {
+    await new Promise((done) => setTimeout(done, 100));
+    const before = neverReadyTicksHeard;
+    await new Promise((done) => setTimeout(done, ms));
+    return { before, during: neverReadyTicksHeard - before };
   },
 };
 

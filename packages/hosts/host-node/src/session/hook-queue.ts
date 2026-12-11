@@ -9,8 +9,10 @@
 // `processKillGraceMs` after it (the thread is stuck in something the check
 // does not reach), the thread is ended, the hook answers that it timed out,
 // and the next hook starts a new thread, as a workspace process is ended past a
-// program's limit (S6). A thread that fails answers each hook waiting for it
-// with the reason, and the next hook starts a new one.
+// program's limit (S6). A thread that has not said it is ready (it is stuck
+// compiling QuickJS, say) by the same time after the first waiting hook came
+// to the head of the queue is ended the same way. A thread that fails answers
+// each hook waiting for it with the reason, and the next hook starts a new one.
 
 import { none, some } from '@fwa/core';
 import type { HookName, Option, ProgramHookAnswer } from '@fwa/core';
@@ -71,10 +73,19 @@ interface Waiting {
   readonly answer: (answer: ProgramHookAnswer) => void;
 }
 
+/** A hook and the timer that ends its thread if no answer, or no `Ready`, comes in time. */
+interface Watched {
+  readonly waiting: Waiting;
+  readonly watchdog: ReturnType<typeof setTimeout>;
+}
+
 interface Running {
   readonly thread: HookThreadHandle;
   ready: boolean;
-  current: Option<{ readonly waiting: Waiting; readonly watchdog: ReturnType<typeof setTimeout> }>;
+  /** Before `Ready`: the hook at the head of the queue, which the thread has until its deadline and grace to become ready for. */
+  starting: Option<Watched>;
+  /** After `Ready`: the hook the thread is running. */
+  current: Option<Watched>;
 }
 
 export class HookQueue {
@@ -127,6 +138,8 @@ export class HookQueue {
         if (running.kind === 'None') return;
         if (message.kind === 'Ready') {
           running.value.ready = true;
+          if (running.value.starting.kind === 'Some') clearTimeout(running.value.starting.value.watchdog);
+          running.value.starting = none;
         } else if (running.value.current.kind === 'Some' && running.value.current.value.waiting.message.id === message.id) {
           clearTimeout(running.value.current.value.watchdog);
           const { waiting } = running.value.current.value;
@@ -143,7 +156,7 @@ export class HookQueue {
         void running.value.thread.terminate();
       },
     });
-    const running: Running = { thread, ready: false, current: none };
+    const running: Running = { thread, ready: false, starting: none, current: none };
     started = some(running);
     this.running = some(running);
     thread.waiting(false);
@@ -158,20 +171,38 @@ export class HookQueue {
     }
     const running = this.thread();
     running.thread.waiting(true);
-    if (!running.ready || running.current.kind === 'Some') return;
+    if (!running.ready) {
+      // The first hook to wait for a thread that is not ready gives it as long as it would give the thread to answer.
+      const head = this.queue[0];
+      if (running.starting.kind === 'Some' || head === undefined) return;
+      running.starting = some({ waiting: head, watchdog: this.watchdog(running, head) });
+      return;
+    }
+    if (running.current.kind === 'Some') return;
     const waiting = this.queue.shift();
     if (waiting === undefined) return;
-    const watchdog = setTimeout(() => {
+    running.current = some({ waiting, watchdog: this.watchdog(running, waiting) });
+    running.thread.send(waiting.message);
+  }
+
+  /**
+   * Ends `running` once `waiting`'s deadline and grace have passed, unless
+   * the thread has answered it, or become ready for it, by then. The hook is
+   * answered as one that ran out of time, and the next one starts a new thread.
+   */
+  private watchdog(running: Running, waiting: Waiting): ReturnType<typeof setTimeout> {
+    return setTimeout(() => {
       if (this.running.kind === 'None' || this.running.value !== running) return;
-      // The hook's own check did not stop it: the thread goes, and the hook is answered as one that ran out of time.
+      // The hook's own check did not stop it, or the thread never said it was ready: the thread goes.
       running.current = none;
+      running.starting = none;
       this.running = none;
+      const queued = this.queue.indexOf(waiting);
+      if (queued !== -1) this.queue.splice(queued, 1);
       void running.thread.terminate();
       waiting.answer({ kind: 'TimedOut' });
       this.next();
     }, waiting.message.deadlineMs + waiting.graceMs);
-    running.current = some({ waiting, watchdog });
-    running.thread.send(waiting.message);
   }
 
   /** The thread is gone: what it was running and what waited for it are answered that they could not run. */
@@ -179,6 +210,7 @@ export class HookQueue {
     const running = this.running;
     this.running = none;
     const answers: Waiting[] = [];
+    if (running.kind === 'Some' && running.value.starting.kind === 'Some') clearTimeout(running.value.starting.value.watchdog);
     if (running.kind === 'Some' && running.value.current.kind === 'Some') {
       clearTimeout(running.value.current.value.watchdog);
       answers.push(running.value.current.value.waiting);

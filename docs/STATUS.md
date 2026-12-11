@@ -428,19 +428,24 @@ already describes is not repeated.
   asked for, so one that runs to its deadline holds no Ctrl-C and no other session's turn; a hook
   still waits for the hook before it, so on `serve` one session's slow hook can delay another's by up
   to `deadlines.runHook`. A thread with no answer `processKillGraceMs` past a hook's deadline is
-  ended and replaced. `test/hook-thread.test.ts` (Node and Deno), `test-node/cli-session.test.ts`,
+  ended and replaced; so is one that has not said it is ready (it is stuck compiling QuickJS, say)
+  `processKillGraceMs` past the deadline of the first hook waiting for it, counted from when that
+  hook came to the head of the queue, and that hook times out. `test/hook-thread.test.ts` (Node and
+  Deno; the readiness case fails with the check taken out), `test-node/cli-session.test.ts`,
   `test-node/cli-interop.test.ts`.
 - **In the browser, program hooks run on a Worker of their own** (H3), which the agent's Worker
   starts and hands QuickJS's bytes to compile there. Hooks run one at a time in the order asked for,
   with the same queue as the Node thread (`host-node/src/session/hook-queue.ts`); a hook Worker with
-  no answer `processKillGraceMs` past a hook's deadline is ended, the hook times out and the next
-  hook gets a new Worker; a hook Worker that fails answers each waiting hook with the reason.
-  `host-browser/test-browser/hook-worker.test.ts` checks, in Chromium, that the hook Worker's answers
-  equal those of hooks run in place, that a timer in the agent's Worker fires on time while a hook
-  loops, that a stuck hook Worker is ended and replaced, that a Worker which cannot compile QuickJS
-  answers each waiting hook with the reason, and that the page's reads are answered quickly while a
-  configured hook loops to its deadline. With the hooks run in place again, all but the first of
-  these fail. `conformance.test.ts` runs the hooks suite on the hook Worker too.
+  no answer, or not yet ready, `processKillGraceMs` past a hook's deadline is ended, the hook times
+  out and the next hook gets a new Worker; a hook Worker that fails answers each waiting hook with
+  the reason. `host-browser/test-browser/hook-worker.test.ts` checks, in Chromium, that the hook
+  Worker's answers equal those of hooks run in place, that a timer in the agent's Worker fires on
+  time while a hook loops, that a stuck hook Worker is ended and replaced, that one which never says
+  it is ready is ended (it stops ticking on a broadcast channel) and replaced, that a Worker which
+  cannot compile QuickJS answers each waiting hook with the reason, and that the page's reads are
+  answered quickly while a configured hook loops to its deadline. With the hooks run in place again,
+  all but the first of these fail; with the readiness check taken out, the never-ready case fails.
+  `conformance.test.ts` runs the hooks suite on the hook Worker too.
 - **On Cloudflare, a program hook runs on the agent's thread**: while one runs, a request to the
   Durable Object waits for it, up to `deadlines.runHook`. A Durable Object has no thread to give
   them.
