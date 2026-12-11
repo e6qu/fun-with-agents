@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./assemble": "./src/session/assemble-session.ts",
+    "./hook-queue": "./src/session/hook-queue.ts",
     "./relay": "./src/cli/cli-relay.ts",
     "./sandbox": "./src/sandbox/sandbox.ts",
     "./testing": "./src/testing/testing.ts"
