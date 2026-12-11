@@ -75,8 +75,9 @@ returns effects as data, and the runtime performs them through the ports, in `@f
 
 The egress proxy (`EgressProxy` in `@fwa/egress`) and its secret store (`Secrets`) are given to the
 session beside the ports. Conformance suites (`@fwa/runtime/conformance`) check each implementation
-on Node, Deno, in the browsers and in local workerd, the workspace suite also under wasmtime; the
-egress proxy and the package installer have none ([STATUS](STATUS.md#conformance-suites)).
+on Node, Deno, in the browsers and in local workerd, the workspace, Store, fact graph and egress
+suites also under wasmtime; the package installer has none of its own
+([STATUS](STATUS.md#conformance-suites)).
 
 ### The composition root of each host
 
