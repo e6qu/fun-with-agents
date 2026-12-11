@@ -221,7 +221,10 @@ function checkout(fs: GitFs, request: Extract<GitRequest, { kind: 'Checkout' }>)
     const made = view.create(file.path, file.mode === 'Executable' ? 0o755 : 0o644);
     if (!made.ok) return undo(filesystem(made.error));
     created.push(file.path);
-    pathsOf.set(file.id, [...(pathsOf.get(file.id) ?? []), file.path]);
+    // Added in place: a list copied for each path took time quadratic in the files that share a content.
+    const paths = pathsOf.get(file.id);
+    if (paths === undefined) pathsOf.set(file.id, [file.path]);
+    else paths.push(file.path);
   }
   let writeFailure: FsError | undefined;
   const read = index.value.read(new Set(pathsOf.keys()), (object, offset, piece) => {
