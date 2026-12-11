@@ -1,0 +1,29 @@
+{
+  "revision": 1,
+  "candidates": [
+    {
+      "name": "hukkin/tomli",
+      "remote": "https://github.com/hukkin/tomli",
+      "commit": "43a86ade8b795c6ef9b4ec53372a607cd1ed426f",
+      "command": "install pytest; run_python: sys.path[:0] = [\"/workspace/repo/src\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"tests\"])",
+      "tests": 18,
+      "ms": 6465
+    },
+    {
+      "name": "simplejson/simplejson",
+      "remote": "https://github.com/simplejson/simplejson",
+      "commit": "ea9a30222f6747e3c9d93bdd50612c4aeb8e11d4",
+      "command": "install pytest; run_python: sys.path[:0] = [\"/workspace/repo\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"simplejson/tests\"])",
+      "tests": 623,
+      "ms": 8347
+    },
+    {
+      "name": "msgpack/msgpack-python",
+      "remote": "https://github.com/msgpack/msgpack-python",
+      "commit": "e3a7160bfa8b91591dd27d7b2fb1301001876360",
+      "command": "install pytest; run_python: sys.path[:0] = [\"/workspace/repo\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"test\"])",
+      "tests": 180,
+      "ms": 9578
+    }
+  ]
+}

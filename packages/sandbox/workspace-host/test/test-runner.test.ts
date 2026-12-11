@@ -66,9 +66,11 @@ const FILES: ReadonlyMap<string, string> = new Map([
     ].join('\n'),
   ],
   ['/repo/async-suite.test.ts', "import { describe, it } from 'node:test';\ndescribe('later', async () => { await Promise.resolve(); it('lost', () => {}); });\n"],
+  ['/repo/half.mjs', 'export function half(n) {\n  return n / 2;\n}\n'],
+  ['/repo/half.test.mjs', "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { half } from './half.mjs';\ntest('halves', () => { assert.equal(half(4), 2); });\n"],
 ]);
 
-const ORDER = ['/repo/first.test.ts', '/repo/second.test.ts', '/repo/errors.test.ts', '/repo/suites.test.ts', '/repo/callbacks.test.ts', '/repo/equality.test.ts', '/repo/async-suite.test.ts'];
+const ORDER = ['/repo/first.test.ts', '/repo/second.test.ts', '/repo/errors.test.ts', '/repo/suites.test.ts', '/repo/callbacks.test.ts', '/repo/equality.test.ts', '/repo/half.test.mjs', '/repo/async-suite.test.ts'];
 
 async function runAll() {
   const wasm = await compileQuickJs(readFileSync(new URL('../../wasm-tools/dist/quickjs.wasm', import.meta.url)));
@@ -173,4 +175,13 @@ test('V11: a suite whose body is async is refused when its file loads, not left 
   const suite = await file('/repo/async-suite.test.ts');
   assert.equal(suite.loaded, false);
   assert.match(suite.problem, /async/);
+});
+
+test('V11: an .mjs test file and the .mjs modules it imports load as .js ones do, not as ES modules the engine cannot link (found by the reach study)', async () => {
+  const half = await file('/repo/half.test.mjs');
+  assert.equal(half.problem, '');
+  assert.deepEqual(
+    half.tests.map((entry) => [entry.name, entry.outcome]),
+    [['halves', 'Passed']],
+  );
 });

@@ -24,6 +24,7 @@
     "demo:build": "node packages/hosts/host-browser/src/node/demo-cli.ts --out build/demo --app-origin https://e6qu.github.io --stored-workspace-bytes 67108864",
     "site:build": "node packages/ui/site/src/node/cli.ts --out build/site --storybook build/storybook --demo build/demo",
     "budgets":"node scripts/with-temp.ts node --no-warnings scripts/budgets.ts",
+    "reach": "node --no-warnings packages/evals/evals/src/reach/cli.ts",
     "check": "pnpm run typecheck && pnpm run lint && pnpm run test"
   },
   "devDependencies": {

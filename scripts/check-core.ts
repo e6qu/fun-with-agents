@@ -32,6 +32,7 @@ const PURE_DIRECTORIES = [
   'packages/ui/design/src/pure',
   'packages/ui/site/src/pure',
   'packages/evals/evals/protected/pure',
+  'packages/evals/evals/src/reach/pure',
 ];
 
 const PURE_PACKAGES = new Set(['@fwa/core', '@fwa/codec', '@fwa/workspace-core', '@fwa/codemode', '@fwa/self', '@fwa/git']);

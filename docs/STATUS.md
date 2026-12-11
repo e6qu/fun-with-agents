@@ -192,6 +192,22 @@ capped at $3 in all and $0.50 per session.
 - Not covered: OpenAI, other models, more than one run per task, the self-improvement flow, and the
   browser, Deno, Cloudflare and wasmtime hosts.
 
+### Real repositories, 2026-12-11
+
+[How much real code the sandbox can work on](../reports/How%20much%20real%20code%20the%20sandbox%20can%20work%20on.md):
+50 popular repositories, pinned in `packages/evals/evals/reach/repositories.json`, were fetched with
+`git_fetch` and their tests run with the agent's own tools on the Node host, with no model
+(`pnpm run reach`; it needs the network, so it is not run in CI).
+
+- 3 ran their whole suite clean (tomli, simplejson, msgpack-python), 18 partly, 29 were blocked.
+  Python did far better than JavaScript: 42,590 Python tests passed, and 2 of 18 JavaScript
+  repositories ran at all.
+- The most common blockers: Python distributions not in the Pyodide lock (14 repositories),
+  JavaScript tests for another runner (9), Node built-ins (9), npm packages (8), and subprocesses
+  and threads in Python (8 each).
+- The clean runs are listed as benchmark candidates in `packages/evals/evals/reach/candidates.json`.
+- One run per repository, on the Node host only.
+
 ## Review
 
 Faults fixed from the independent review of the core and runtime, and from [the security

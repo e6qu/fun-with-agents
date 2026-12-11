@@ -193,6 +193,9 @@ importers:
       '@fwa/provider-openai':
         specifier: workspace:*
         version: link:../../providers/provider-openai
+      '@fwa/python':
+        specifier: workspace:*
+        version: link:../../sandbox/python
       '@fwa/runtime':
         specifier: workspace:*
         version: link:../../agent/runtime

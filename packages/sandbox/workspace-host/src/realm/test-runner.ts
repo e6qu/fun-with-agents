@@ -323,7 +323,8 @@ var __fwaRunTests = (function () {
       var read = hostRead(path);
       if (read.kind !== 'Text') throw new Error('cannot import ' + path + ': ' + read.why);
       var output = ts.transpileModule(read.text, {
-        fileName: path,
+        // An .mjs or .mts file would stay an ES module, its import statements left for an engine that cannot load them here.
+        fileName: path.replace(/\.m([jt]s)$/, '.$1'),
         reportDiagnostics: false,
         compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, verbatimModuleSyntax: false, esModuleInterop: false, sourceMap: false, inlineSourceMap: false },
       }).outputText;

@@ -1,0 +1,338 @@
+// What stopped a test, from the words the sandbox or the test left, and what
+// a repository's outcome is. Every rule here is a judgement made from
+// messages seen in the study; a message no rule knows is a `TestFailure`: the
+// test ran and failed for a reason of its own.
+
+import type { Blocked, BlockerId, BringIn, Counts, Failure, FixSize, Outcome, RepositoryResult, Suite } from './types.ts';
+
+export interface BlockerInfo {
+  readonly size: FixSize;
+  /** What it is, in one sentence. */
+  readonly what: string;
+  /** What fixing it would take, roughly. */
+  readonly fix: string;
+}
+
+export const BLOCKERS: { readonly [K in BlockerId]: BlockerInfo } = {
+  PackageNotInLock: {
+    size: 'Medium',
+    what: 'A distribution the tests import is not in the Pyodide lock, and nothing in the sandbox can install another: `install` takes lock names only, `web_fetch` returns no binary bodies, and Python has no network.',
+    fix: 'Let `install` take pure-Python wheels from PyPI through the egress proxy (a `py3-none-any` wheel needs no build), with hashes from the index.',
+  },
+  PytestPluginMissing: {
+    size: 'Medium',
+    what: 'A fixture or command-line option comes from a pytest plugin that is not in the lock.',
+    fix: 'The same as PackageNotInLock: the plugins are pure Python.',
+  },
+  NeedsCompile: {
+    size: 'Large',
+    what: "The repository's own C, C++ or Cython extension must be compiled before its tests can import it.",
+    fix: 'A compiler for Emscripten wheels in or beside the sandbox, or prebuilt wheels of the commit under test.',
+  },
+  GeneratedVersionFile: {
+    size: 'Small',
+    what: 'The package imports a version module that its build backend writes (setuptools-scm, hatch-vcs), which a checkout does not have.',
+    fix: 'An agent can write the file; a helper that runs the build hook, or an `install -e` for a checkout, would do it for every repository.',
+  },
+  NoPackageMetadata: {
+    size: 'Small',
+    what: 'The code asks importlib.metadata for its own distribution, which a checkout on sys.path does not have.',
+    fix: 'Write a .dist-info for the checkout (an editable install).',
+  },
+  Threads: {
+    size: 'Large',
+    what: 'Python in the sandbox cannot start a thread.',
+    fix: 'Threads in Pyodide need SharedArrayBuffer and a pthreads build of the interpreter.',
+  },
+  Subprocesses: {
+    size: 'Large',
+    what: 'A test starts a process (subprocess, multiprocessing, os.fork), which the sandbox does not have.',
+    fix: 'Run a further interpreter as a child program of the realm; large.',
+  },
+  Sockets: {
+    size: 'Large',
+    what: 'A test opens a socket or a local server; Python in the sandbox has no network.',
+    fix: 'An in-sandbox loopback network for Python; large.',
+  },
+  Signals: {
+    size: 'Medium',
+    what: 'A test uses signal.alarm, setitimer or another signal, which Emscripten does not deliver.',
+    fix: 'Few repositories need it; skip such tests.',
+  },
+  UnlinkedOpenFile: {
+    size: 'Small',
+    what: "A file that is open and then unlinked cannot be read back (tempfile.TemporaryFile), so pytest's default fd capture fails; the study passes --capture=sys.",
+    fix: 'Keep an unlinked file readable through its open descriptors in the workspace file system.',
+  },
+  ReadOnlyTmp: {
+    size: 'Small',
+    what: '/tmp is not writable from Python.',
+    fix: 'Mount a writable /tmp, or point TMPDIR at the workspace.',
+  },
+  Symlinks: {
+    size: 'Medium',
+    what: 'Python cannot make a link in the workspace: os.symlink fails with "Operation not permitted".',
+    fix: 'Links in the workspace file system, or a clear refusal the tests can skip on.',
+  },
+  TimeLimit: {
+    size: 'Small',
+    what: 'A run was ended at the 120-second limit of a program, inside a test file.',
+    fix: 'A larger process wall limit in the configuration, or a test file split; the study resumes the other files in further runs.',
+  },
+  MemoryLimit: {
+    size: 'Small',
+    what: 'A run was ended at the 256 MiB memory limit of a program.',
+    fix: 'A larger memory limit in the configuration.',
+  },
+  OutputLimit: {
+    size: 'Small',
+    what: 'A run printed more than the output limit.',
+    fix: 'A larger output limit, or quieter test output.',
+  },
+  GitPackLimit: {
+    size: 'Small',
+    what: '`git_fetch` refused a pack larger than the 10 MB limit, so the agent cannot fetch the repository; the study imported it as a user would.',
+    fix: 'A larger git.maxPackBytes in the configuration.',
+  },
+  ImportLimit: {
+    size: 'Small',
+    what: 'The checkout is over the import limits of files or bytes.',
+    fix: 'Larger project.import limits.',
+  },
+  OtherTestRunner: {
+    size: 'Medium',
+    what: "The tests are written for a runner other than node:test (mocha, jest, vitest, tap, tape, QUnit or the repository's own), which `run_tests` does not have.",
+    fix: 'Shims for describe/it/expect and the tape and QUnit interfaces in the test runner; each runner is a few hundred lines.',
+  },
+  NpmPackage: {
+    size: 'Large',
+    what: 'A test imports an npm package; there is no npm install in the sandbox, and `run_tests` resolves only relative paths and @fwa/*.',
+    fix: 'An npm install through the egress proxy into node_modules, and node_modules resolution in the test runner.',
+  },
+  NodeBuiltin: {
+    size: 'Medium',
+    what: 'A test imports a Node built-in other than node:test and node:assert (node:fs, node:process, node:child_process, ...).',
+    fix: 'Built-ins backed by the workspace (fs, path, util, events, process) in the test runner; child_process stays out.',
+  },
+  NodeGlobal: {
+    size: 'Small',
+    what: 'A test uses a Node global the engine does not have (Buffer, process, setTimeout, ...).',
+    fix: 'Small shims for Buffer, process and timers in the test runner.',
+  },
+  NodeTestHooks: {
+    size: 'Small',
+    what: 'A test file uses before/after/beforeEach/afterEach from node:test, which `run_tests` does not support.',
+    fix: 'Run the hooks around the tests of their suite in the test runner.',
+  },
+  NodeTestFeature: {
+    size: 'Small',
+    what: 'A test uses a node:test feature the sandbox lacks (subtests, mocks, async suites).',
+    fix: 'Add the feature to the test runner.',
+  },
+  EsModuleOnly: {
+    size: 'Small',
+    what: '`run_tests` transpiles every file to CommonJS, so ES-module-only syntax (import.meta, top-level await) does not load.',
+    fix: 'Load ES modules as modules in the test runner, or rewrite import.meta.url to the file path.',
+  },
+  ModuleResolution: {
+    size: 'Small',
+    what: '`run_tests` loads a relative import only by its exact path: it does not add `.js`, map a `.js` import to its `.ts` source, look for `index.js` in a directory, or load JSON.',
+    fix: "Follow Node's CommonJS resolution for relative paths in the test runner.",
+  },
+  NeedsBuildStep: {
+    size: 'Large',
+    what: "The tests import the package's build output, which needs the repository's build (a bundler or tsc with npm packages).",
+    fix: 'An npm install and the build tools in the sandbox.',
+  },
+  Platform: {
+    size: 'None',
+    what: 'The interpreter is a WebAssembly build (sys.platform "emscripten"), and a test depends on a real OS feature or checks the platform.',
+    fix: 'Usually none: the tests assume a desktop OS.',
+  },
+  StudyBudget: {
+    size: 'None',
+    what: "The study's own time budget for one repository ran out before every file ran; not a sandbox limit.",
+    fix: 'A longer budget.',
+  },
+  TestFailure: {
+    size: 'None',
+    what: 'A test ran and failed, for a reason no rule here names.',
+    fix: 'Look at the test.',
+  },
+};
+
+/** The module a "No module named" message names, if it is one. */
+export function missingModule(message: string): string | undefined {
+  const match = /No module named '([\w.]+)'/.exec(message);
+  return match?.[1];
+}
+
+const NODE_GLOBALS = /\b'?(Buffer|process|setTimeout|setInterval|setImmediate|clearTimeout|queueMicrotask|structuredClone|TextEncoder|URL|URLSearchParams|crypto|performance|fetch|global|__dirname|__filename|AbortController|Blob|atob|btoa)'? is not defined/;
+const RUNNER_GLOBALS = /\b'?(describe|it|test|expect|QUnit|beforeEach|afterEach|beforeAll|afterAll|jest|vi|suite)'? is not defined/;
+const RUNNER_PACKAGES = /^(vitest|@jest\/globals|jest|tap|tape|qunit|mocha|chai|ava|uvu|@vitest\/.*)$/;
+
+/**
+ * The blocker a failure points to. `modules` are the repository's own
+ * top-level modules: one of them missing means the repository's own code
+ * did not load.
+ */
+export function blockerOf(failure: Failure, modules: readonly string[]): BlockerId {
+  const message = failure.message;
+  if (/study budget/.test(message)) return 'StudyBudget';
+  if (/exceeded its time limit|KeyboardInterrupt/.test(message)) return 'TimeLimit';
+  if (/exceeded its memory limit|MemoryError|out of memory/i.test(message)) return 'MemoryLimit';
+  if (/exceeded its output limit|output limit/.test(message)) return 'OutputLimit';
+  if (/remote's answer is larger than the limit/.test(message)) return 'GitPackLimit';
+  if (/over the import limit|too many files|more than \d+ files|more than \d+ bytes/.test(message)) return 'ImportLimit';
+
+  // JavaScript, from run_tests.
+  if (/hooks of node:test are not supported/.test(message)) return 'NodeTestHooks';
+  if (/(subtests|async body|registered further tests|mock).* not supported in the sandbox|done callback also returned/.test(message)) return 'NodeTestFeature';
+  if (/import\.meta|top-level 'await'|await is only valid|Cannot use import statement outside a module/.test(message)) return 'EsModuleOnly';
+  // An .mjs file stays an ES module through transpileModule, so its import statements reach the engine as they are.
+  if (/\.m[jt]s$/.test(failure.where) && /^SyntaxError: expecting '\('/.test(message)) return 'EsModuleOnly';
+  const imported = /cannot import "([^"]+)" in the sandbox/.exec(message);
+  if (imported !== null) {
+    const specifier = imported[1] ?? '';
+    if (specifier.startsWith('node:')) return 'NodeBuiltin';
+    if (RUNNER_PACKAGES.test(specifier)) return 'OtherTestRunner';
+    return /^(fs|path|os|util|events|child_process|url|crypto|stream|assert|buffer|process|vm|module|http|https|zlib|tty|worker_threads)(\/.*)?$/.test(specifier) ? 'NodeBuiltin' : 'NpmPackage';
+  }
+  if (/cannot import \/.*\/(lib|dist|build)\/[^ ]+: /.test(message)) return 'NeedsBuildStep';
+  if (/cannot import \/[^ ]*: it is not a file|cannot import \/[^ ]*(\/[^./ ]+|\.json|\.js): it is not there/.test(message)) return 'ModuleResolution';
+  if (RUNNER_GLOBALS.test(message)) return 'OtherTestRunner';
+  if (NODE_GLOBALS.test(message)) return 'NodeGlobal';
+
+  // Python.
+  if (/can't start new thread|cannot start new thread|start_new_thread|RuntimeError: can't create new thread/.test(message)) return 'Threads';
+  if (/does not support processes|Errno 138|_posixsubprocess|os\.fork|spawn|multiprocessing/.test(message)) return 'Subprocesses';
+  if (/socket|Errno 50|Errno 23\b|getaddrinfo|ConnectionRefused|Network is unreachable|Address family not supported|Errno 97/i.test(message)) return 'Sockets';
+  if (/\bsignal\b|alarm|setitimer|SIGALRM|SIGINT/.test(message)) return 'Signals';
+  if (/fixture '[\w-]+' not found|FixtureLookupError|unrecognized arguments: --|required plugins|Unknown config option|PytestUnknownMarkWarning/.test(message)) return 'PytestPluginMissing';
+  if (/PackageNotFoundError|No package metadata was found/.test(message)) return 'NoPackageMetadata';
+  if (/is a required dependency|Failed to import filter module/.test(message)) return 'PackageNotInLock';
+  const unbuilt = /cannot import name '\w+' from '([\w.]+)' \(unknown location\)/.exec(message);
+  if (unbuilt !== null && modules.includes((unbuilt[1] ?? '').split('.')[0] ?? '')) return 'NeedsCompile';
+  const module = missingModule(message);
+  if (module !== undefined) {
+    const parts = module.split('.');
+    const last = parts[parts.length - 1] ?? '';
+    if (/version/.test(last) && parts.length > 1) return 'GeneratedVersionFile';
+    if (modules.includes(parts[0] ?? '')) return 'NeedsCompile';
+    return 'PackageNotInLock';
+  }
+  if (/C extension: .* not built|partially initialized module .*_libs|_speedups|cannot import name '\w+' from partially initialized/.test(message)) return 'NeedsCompile';
+  if (/Operation not permitted: '[^']*' -> '/.test(message)) return 'Symlinks';
+  if (/PermissionError.*'\/tmp|\[Errno 2\] .*'\/tmp|Errno 63/.test(message)) return 'ReadOnlyTmp';
+  if (/\[Errno 44\] No such file or directory$/.test(message)) return 'UnlinkedOpenFile';
+  if (/emscripten|not supported on this platform|unsupported platform|Function not implemented|Errno 52|\[Errno 58\]|Not supported|locale\.Error|unsupported locale/i.test(message)) return 'Platform';
+  return 'TestFailure';
+}
+
+/** Failures grouped by blocker, the largest first; ties by name, so the order is stable. */
+export function summarise(failures: readonly Failure[], modules: readonly string[]): readonly Blocked[] {
+  const groups = new Map<BlockerId, { count: number; example: string }>();
+  for (const failure of failures) {
+    const blocker = blockerOf(failure, modules);
+    const group = groups.get(blocker);
+    if (group === undefined) groups.set(blocker, { count: 1, example: `${failure.where}: ${failure.message}` });
+    else group.count += 1;
+  }
+  return [...groups.entries()]
+    .map(([blocker, group]) => ({ blocker, count: group.count, example: group.example.slice(0, 300) }))
+    .sort((a, b) => b.count - a.count || (a.blocker < b.blocker ? -1 : a.blocker > b.blocker ? 1 : 0));
+}
+
+/** The top-level modules a repository provides itself. */
+export function modulesOf(suite: Suite): readonly string[] {
+  return suite.kind === 'NodeTest' ? [] : suite.modules;
+}
+
+/** A repository's blockers: how it was brought in, then its tests'. */
+export function blockersOf(bringIn: BringIn, failures: readonly Failure[], modules: readonly string[]): readonly Blocked[] {
+  const fetched = bringIn.kind === 'GitFetch' ? [] : summarise([{ scope: 'Run', where: 'git_fetch', message: bringIn.gitFetch }], []);
+  return [...fetched, ...summarise(failures, modules)];
+}
+
+/** A result with its blockers worked out again from its failures, so that a change to the rules applies to results already gathered. */
+export function reclassified(result: RepositoryResult, suite: Suite): RepositoryResult {
+  const modules = modulesOf(suite);
+  const whatIf = result.whatIf.kind === 'Run' ? { ...result.whatIf, blockers: blockersOf(result.bringIn, result.whatIf.pass.failures, modules) } : result.whatIf;
+  return { ...result, blockers: blockersOf(result.bringIn, result.pass.failures, modules), whatIf };
+}
+
+/** Tests that ran to an outcome. */
+export function ran(counts: Counts): number {
+  return counts.passed + counts.failed + counts.errors + counts.skipped + counts.xfailed + counts.xpassed;
+}
+
+/**
+ * Works: every file loaded and ran to the end, and no test failed or erred.
+ * Partial: some tests passed. Blocked: none did.
+ */
+export function outcomeOf(counts: Counts): Outcome {
+  if (counts.passed === 0) return 'Blocked';
+  const clean = counts.filesBroken === 0 && counts.filesUnrun === 0 && counts.failed === 0 && counts.errors === 0;
+  return clean ? 'Works' : 'Partial';
+}
+
+/** The share of tests that passed, of those that ran and were not skipped, in percent, rounded down. */
+export function passRate(counts: Counts): number {
+  const decided = counts.passed + counts.failed + counts.errors + counts.xpassed;
+  return decided === 0 ? 0 : Math.floor((100 * (counts.passed + counts.xpassed)) / decided);
+}
+
+export interface RankedBlocker {
+  readonly blocker: BlockerId;
+  readonly info: BlockerInfo;
+  /** Repositories it stops at least one test, file or step of. */
+  readonly repositories: readonly string[];
+  /** Repositories where it is the largest blocker. */
+  readonly first: readonly string[];
+  /** Tests, files and steps it stopped, summed. */
+  readonly count: number;
+}
+
+/** The blockers that are about the sandbox, not the tests or the study. */
+export function isSandboxBlocker(blocker: BlockerId): boolean {
+  return blocker !== 'TestFailure' && blocker !== 'StudyBudget';
+}
+
+/** The blockers, by how many repositories each stops something in, then by how many it is the largest blocker of. */
+export function rankBlockers(results: readonly RepositoryResult[]): readonly RankedBlocker[] {
+  const ranked = new Map<BlockerId, { repositories: string[]; first: string[]; count: number }>();
+  for (const result of results) {
+    const blockers = result.blockers;
+    const largest = blockers.find((blocked) => isSandboxBlocker(blocked.blocker));
+    for (const blocked of blockers) {
+      const entry = ranked.get(blocked.blocker) ?? { repositories: [], first: [], count: 0 };
+      entry.repositories.push(result.name);
+      if (largest !== undefined && largest.blocker === blocked.blocker) entry.first.push(result.name);
+      entry.count += blocked.count;
+      ranked.set(blocked.blocker, entry);
+    }
+  }
+  return [...ranked.entries()]
+    .map(([blocker, entry]) => ({ blocker, info: BLOCKERS[blocker], repositories: entry.repositories, first: entry.first, count: entry.count }))
+    .sort(
+      (a, b) =>
+        b.repositories.length - a.repositories.length ||
+        b.first.length - a.first.length ||
+        b.count - a.count ||
+        (a.blocker < b.blocker ? -1 : a.blocker > b.blocker ? 1 : 0),
+    );
+}
+
+/** Python requirement lines from a wheel's METADATA that apply to CPython 3.14 on any platform, without extras, by name. */
+export function requiredDistributions(metadata: string): readonly string[] {
+  const names: string[] = [];
+  for (const line of metadata.split('\n')) {
+    const match = /^Requires-Dist:\s*([A-Za-z0-9][A-Za-z0-9._-]*)([^;]*)(?:;(.*))?$/.exec(line.trim());
+    if (match === null) continue;
+    const marker = match[3] ?? '';
+    if (/extra\s*==/.test(marker)) continue;
+    if (/python_version\s*<|python_full_version\s*<|sys_platform\s*==\s*["']win32|platform_system\s*==\s*["']Windows|implementation_name\s*==\s*["']pypy|platform_python_implementation\s*==\s*["']PyPy/.test(marker)) continue;
+    names.push(match[1] ?? '');
+  }
+  return names;
+}
