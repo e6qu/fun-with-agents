@@ -119,7 +119,8 @@ Parts that cannot yet be used alone:
   OPFS), and in local workerd the Store and actor-runner suites on a Durable Object's SQL storage, the
   Egress suite in a Durable Object, and the workspace suite on its journaled store (`host-cloudflare/test-workerd/runner.test.ts`,
   `journal.test.ts`), and on wasmtime the workspace, Store and fact graph suites in a component over
-  the host's SQLite (`host-wasmtime/test-wasmtime/wasmtime.test.ts`). Which ports have none:
+  the host's SQLite, and the Egress suite on the agent component's egress proxy, in the same
+  component (`host-wasmtime/test-wasmtime/wasmtime.test.ts`). Which ports have none:
   [conformance suites](#conformance-suites).
 - **Observability (31, OB1 to OB6)**: OTLP/JSON lines by our own encoder; read by `fwa logs`,
   `traces`, `metrics`, `POST /v3/signals`, the channel's `Signals`, `self_traces`, `self_metrics`.
@@ -142,8 +143,8 @@ Parts that cannot yet be used alone:
   test:cloudflare`.
 - **wasmtime (P5, stretch)**: the agent and the realm as two components (ComponentizeJS 0.24,
   SpiderMonkey) under a Python host on wasmtime 51. A scripted session edits a file and a second
-  process reads it back; the workspace, Store and fact graph conformance suites pass in a component;
-  a host killed while a program runs reopens the session from its log, the program recorded as
+  process reads it back; the workspace, Store, fact graph and Egress conformance suites pass in a
+  component; a host killed while a program runs reopens the session from its log, the program recorded as
   killed and started again (8.6). No programs inside the component ([details](#wasmtime-host)). `pnpm run test:wasmtime`.
 - **Chromium (7.3, 24.4)**: the agent and the realm in Workers on two origins, SQLite on OPFS;
   `install` of numpy, scipy and libopenblas through the relay; model access by `relay` or
@@ -221,7 +222,7 @@ Each milestone's exit criterion is in DESIGN 14.
 | M4 | Met on Node with scripted models, including a workflow killed at each of twelve points. **Not done:** a judge on a real model; MA16's comparison beyond scripted replies |
 | M5 | Node and Deno: server, client protocol, web client, CLI; the exit criterion's graph check is a test. Cloudflare passes its end-to-end tests in local workerd, and a deployment is written that Wrangler's dry run takes. **Not done:** deployed to an account |
 | M6 | Met: a wasm tool not written here runs sandboxed on its declared paths (`evals/test/extensions.test.ts`). No real MCP server was called |
-| M7 | Conformance holds on Node, Deno and Chromium (Firefox and WebKit run the browser's suites); wasmtime for the workspace filesystem, Store and fact graph suites; Cloudflare (local workerd) through its own tests, the Store, actor-runner and Egress suites, and the workspace suite on its journaled store. Security review done |
+| M7 | Conformance holds on Node, Deno and Chromium (Firefox and WebKit run the browser's suites); wasmtime for the workspace filesystem, Store, fact graph and Egress suites; Cloudflare (local workerd) through its own tests, the Store, actor-runner and Egress suites, and the workspace suite on its journaled store. Security review done |
 | M8 | Met on Node with a scripted model and a stand-in repository host: a seeded fault is recorded and a reviewed pull request opened; a seeded change to the evaluator ends the proposal. **Not done:** a live model; a real repository host or Actions run (`evaluate.yml` has never run); the repository's suites in `/self` |
 
 ## Departures from the design, and decisions it left open
@@ -673,7 +674,7 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
 | Secrets | `environmentSecrets` | `appOriginSecrets` | not run |
 | Timers, Telemetry | Node's | the browser's | not run |
 | Workspace realm | a confined Node or Deno process | the realm's Worker behind the frame | not run |
-| Egress | `createEgressProxy`, the same in a named sandbox (`SandboxTokens.through`), `relayEgressProxy` | `createEgressProxy`, `relayEgressProxy` | not run |
+| Egress | `createEgressProxy`, the same in a named sandbox (`SandboxTokens.through`), `relayEgressProxy` | `createEgressProxy`, `relayEgressProxy` | `createEgressProxy`, made as the agent component makes it (`guestEgress`) |
 
 - The actor runner's suite (8.4) runs over each host's Store: Node, Deno, OPFS, and a Durable
   Object's SQL storage in local workerd, where the Store suite runs too. Its cases with a database
@@ -685,9 +686,15 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
   network beyond it. A relay client is joined to the relay's own handler (`relayHandler`) without a
   socket: in the browser's Worker the relay is handed the `Origin` a browser would state, which a
   page cannot set; in local workerd, in a Durable Object, through the agent object's own fetch to
-  the egress Worker (`egressWorkerFetch`). It does not run on wasmtime: its cases are asynchronous,
-  and the guest runs a case synchronously. Minted credentials and hand-outs of them are tested by
-  the egress package's own tests.
+  the egress Worker (`egressWorkerFetch`). On wasmtime it runs in the conformance component, which
+  has no wasi:http: the proxy is made by the same function as in the agent component
+  (`src/guest/egress.ts`), given the suite's stand-in network in place of wasi:http. The
+  component's `run` export returns a promise, and ComponentizeJS runs the component's event loop
+  (timers, streams) until it settles, so each case ends within one call from the host. Checked by
+  breaking the proxy twice, by hand: with the redaction count of response headers dropped, and with
+  the transport reading the whole answer before handing it on, one Egress case failed under
+  wasmtime each time (the redaction count; the streaming case, after its five-second timer).
+  Minted credentials and hand-outs of them are tested by the egress package's own tests.
 - **No suite of their own**: the PackageInstaller (in the Workspace suite), and the Workspace `git`
   request (needs a remote).
 
@@ -743,6 +750,12 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
   Unicode property escapes, so asserting a fact about a concept or literal, or searching text,
   fails. For the same reason a protected path matches in any letter case but only in the Unicode
   composition it is written in (18.4, 30.1); this matters only for names outside ASCII.
+- **Conformance in a component**: a test-only component (`test-wasmtime/guest/conformance.ts`)
+  runs the workspace, Store, fact graph and Egress suites, one case per call of its `run` export
+  from the host. A case that waits (all the Egress cases) returns a promise, and ComponentizeJS
+  runs the component's event loop until it settles. The Egress suite runs on the egress proxy as
+  `src/guest/egress.ts` makes it, the function the agent component uses too, over the suite's
+  stand-in network; the conformance component imports no wasi:http (a test checks).
 - **Slow**: an engine that compiles ahead (weval) was not reachable here.
 
   | Measure | Value |
@@ -819,8 +832,9 @@ Decided where the owner did not answer; each is easy to change.
   files; the cost of a synchronous append per signal on a slow disk.
 - **Budgets**: the check on a quiet machine (scaled figures vary as much as recent changes saved);
   one of eight browser reopens took 3.2 s, 2.2 s in the mount check, cause not found.
-- **wasmtime**: an answered wasi:http request (direct connections are refused here); a model
-  through the SDKs in the component; memory use; the Egress suite, whose cases are asynchronous.
+- **wasmtime**: an answered wasi:http request (direct connections are refused here; the Egress
+  suite runs the agent's proxy over a stand-in network, not over wasi:http); a model through the
+  SDKs in the component; memory use.
 
 ### Named sandboxes
 

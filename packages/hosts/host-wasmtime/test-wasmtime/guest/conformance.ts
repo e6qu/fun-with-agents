@@ -3,11 +3,14 @@
 // filesystem's (`conformanceCases`) on the BlockStore the realm component
 // uses; the Store's and the fact graph's on the connections the agent
 // component uses. Each case gets a database of its own; `reopen` is a second
-// connection to it, as a restarted component would open.
+// connection to it, as a restarted component would open. And the Egress
+// port's, on the egress proxy the agent component makes (`guestEgress`), over
+// the suite's stand-in for the network: this component has no wasi:http.
 
 import { conformanceCases } from '@fwa/workspace-host';
 import { sqlStore } from '@fwa/runtime';
-import { sqlStoreConformanceCases, storeConformanceCases } from '@fwa/runtime/conformance';
+import { egressConformanceCases, sqlStoreConformanceCases, storeConformanceCases } from '@fwa/runtime/conformance';
+import { guestEgress } from '../../src/guest/egress.ts';
 import { blockStore, factStore, openDatabase, storeConnection } from '../../src/guest/sql.ts';
 
 let made = 0;
@@ -36,20 +39,25 @@ const cases: readonly Case[] = [
     const name = newDatabase();
     return { store: factStore(openDatabase(name)), reopen: () => factStore(openDatabase(name)) };
   }),
+  ...egressConformanceCases((world) => guestEgress(world.network, Date.now)({ parameters: world.parameters, secrets: world.secrets, initialUsage: world.initialUsage, handedOut: [] })),
 ];
 
 export const conformance = {
   names(): string[] {
     return cases.map((entry) => entry.name);
   },
-  run(index: number): void {
+  /**
+   * Runs case `index`. A case that waits returns a promise, and ComponentizeJS
+   * runs the component's event loop (its timers, and its streams' callbacks)
+   * until that promise settles, before the call returns to the host.
+   */
+  async run(index: number): Promise<void> {
     const entry = cases[index];
-    if (entry === undefined) throw new Error(`there is no case ${index}`);
+    if (entry === undefined) throw `there is no case ${index}`;
     try {
-      const ran = entry.run();
-      // The component's call returns when the case has run: a case that waits cannot be run this way.
-      if (ran instanceof Promise) throw new Error('the case is asynchronous; this component runs only synchronous cases');
+      await entry.run();
     } catch (cause) {
+      // The bindings take a thrown string as the result's error; anything else thrown would end the component.
       throw cause instanceof Error ? `${cause.message}\n${cause.stack ?? ''}` : String(cause);
     }
   },

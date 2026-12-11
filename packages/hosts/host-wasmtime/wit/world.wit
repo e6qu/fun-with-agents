@@ -107,7 +107,9 @@ world workspace-realm {
 }
 
 /// A host-neutral conformance suite, run inside a component on the host's
-/// databases (tests only). Each case opens databases of its own.
+/// databases (tests only). Each case opens databases of its own. `run`
+/// returns when its case has ended: a case that waits has the component's
+/// event loop run until it does.
 interface conformance {
   names: func() -> list<string>;
   run: func(index: u32) -> result<_, string>;
