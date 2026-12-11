@@ -120,6 +120,15 @@ export const NODE_BUFFER: string = String.raw`function (require, sandbox) {
     static isEncoding(encoding) { return typeof encoding === 'string' && ENCODINGS.indexOf(encoding.toLowerCase()) >= 0; }
     static byteLength(value, encoding) {
       if (typeof value !== 'string') return value.byteLength;
+      var name = typeof encoding === 'string' ? encoding.toLowerCase() : 'utf8';
+      // Node gives base64 a bound from the string's length, not the decoded size.
+      if (name === 'base64' || name === 'base64url') {
+        var bytes = value.length;
+        if (bytes > 0 && value.charCodeAt(bytes - 1) === 0x3d) bytes--;
+        if (bytes > 1 && value.charCodeAt(bytes - 1) === 0x3d) bytes--;
+        return (bytes * 3) >>> 2;
+      }
+      if (name === 'hex') return value.length >>> 1;
       return encode(value, encoding).length;
     }
     static concat(list, totalLength) {

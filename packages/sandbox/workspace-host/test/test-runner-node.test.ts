@@ -149,6 +149,8 @@ const FILES: Record<string, string> = {
     '  assert.deepEqual(structuredClone(value), value);',
     "  assert.deepEqual([...new TextEncoder().encode('é')], [195, 169]);",
     "  assert.equal(Buffer.from('hi').toString('base64'), 'aGk=');",
+    "  // Node bounds base64 by the string's length, as it allocates.",
+    "  assert.deepEqual([Buffer.byteLength('T\\nQ==', 'base64'), Buffer.byteLength('abc', 'hex'), Buffer.byteLength('é')], [2, 1, 2]);",
     '});',
     "globalThis.leaked = 'leaked';",
   ),
