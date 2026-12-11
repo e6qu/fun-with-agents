@@ -24,6 +24,14 @@
       "command": "install pytest; run_python: sys.path[:0] = [\"/workspace/repo\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"test\"])",
       "tests": 180,
       "ms": 9578
+    },
+    {
+      "name": "uuidjs/uuid",
+      "remote": "https://github.com/uuidjs/uuid",
+      "commit": "4337511b5539394296d45d1ce3e07daa51ce968a",
+      "command": "npm_install directory=repo; run_tests root=repo files=src/test/*.test.ts, ten files a call",
+      "tests": 83,
+      "ms": 2210
     }
   ]
 }

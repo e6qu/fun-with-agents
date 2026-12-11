@@ -202,13 +202,15 @@ capped at $3 in all and $0.50 per session.
 `git_fetch` and their tests run with the agent's own tools on the Node host, with no model
 (`pnpm run reach`; it needs the network, so it is not run in CI).
 
-- 4 ran their whole suite clean (tomli, simplejson, msgpack-python, uuid), 28 partly, 18 were
-  blocked. 42,590 Python tests passed. 13 of 18 JavaScript repositories ran at least partly, with
-  3,653 tests passing, after `run_tests` was given Node's resolution, built-ins and the other
-  runners' interfaces (in the first run, 2 ran).
+- 4 ran their whole suite clean (tomli, simplejson, msgpack-python, uuid), 29 partly, 17 were
+  blocked. 42,590 Python tests passed. 14 of 18 JavaScript repositories ran at least partly, with
+  4,479 tests passing, after `run_tests` was given Node's resolution, built-ins and the other
+  runners' interfaces, and with `npm_install` before the tests (in the first run, 2 ran).
 - The most common blockers: Python distributions not in the Pyodide lock (14 repositories),
-  subprocesses (13: 8 Python, 5 JavaScript), npm packages, which the study does not install (11),
-  threads in Python (8), and JavaScript tests of build output (5).
+  subprocesses (14: 8 Python, 6 JavaScript), threads (10: 8 Python, 2 JavaScript), and
+  JavaScript tests of build output (5).
+- `npm_install` succeeded in 17 of the 18 JavaScript repositories, within its 60 s deadline;
+  node-semver's stopped at a dependency that tap bundles, which it seems to place twice.
 - The clean runs are listed as benchmark candidates in `packages/evals/evals/reach/candidates.json`.
 - One run per repository, on the Node host only.
 
@@ -559,8 +561,9 @@ already describes is not repeated.
   threads (their modules fail at import, so a file that imports `child_process` for one test runs
   none); snapshot files, fake timers, module mocks, `test.extend` and `expect.poll`; QUnit and
   ava; hashes other than md5, sha1 and sha256, Web Crypto and keys; `fetch`, `Request` and web
-  streams; `vm`, `v8` and `sqlite`. It installs no packages: an import from `node_modules` needs
-  them there, and an import of a package's built output needs its build.
+  streams; `vm`, `v8` and `sqlite`; and `Intl`, which the engine does not have. An import from
+  `node_modules` needs `npm_install` first, and an import of a package's built output needs its
+  build.
 - **The retrospective is mechanical**: errors, bound stops, loop warnings and repeated calls.
 - **An automatic record can be lost to a kill** (written after its event). An interrupted proposal
   step is not re-run: the model is told the outcome is unknown.
@@ -872,9 +875,6 @@ Still unknown:
   write `package-lock.json`; we do not write into the project.
 - **No `.bin` links**, no `npm run`, no `npx`: the shell runs no program by name (7.4). The result
   names the packages that declare executables.
-- **`run_tests` does not resolve `node_modules`.** It imports relative paths and `@fwa/*` only,
-  so the installed packages are not yet usable by tests (see the
-  [report](../reports/How%20much%20real%20code%20the%20sandbox%20can%20work%20on.md)).
 
 ### Browser host
 

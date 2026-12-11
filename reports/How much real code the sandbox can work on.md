@@ -1,14 +1,14 @@
 # How much real code the sandbox can work on
 
-Fifty popular open-source repositories, each pinned to a commit, were brought into the sandbox and their tests were run the way the agent would run them: with the agent's own tools, in the realm, on the Node host, with no model. **Four of the fifty ran their whole suite with nothing failing: tomli, simplejson, msgpack-python and uuid. Twenty-eight ran partly and eighteen were blocked.** Python still does better than JavaScript. Of the 24 pure-Python libraries, 18 ran at least partly, and 16 of those passed 95% or more of the tests that ran: 42,590 Python tests passed in all, 99% of those that ran to a result. Of the 18 JavaScript and TypeScript repositories, 13 ran at least partly, passing 3,653 tests, 99% of those that ran to a result. In the first run only 2 ran, passing 44 tests: `run_tests` then ran `node:test` files with relative imports only. It now resolves modules as Node does, has Node's common built-ins and the mocha, jest, vitest, tape and tap interfaces, and the JavaScript repositories were run again (see [The test runner after the first run](#the-test-runner-after-the-first-run)). Most of what still stops JavaScript files is npm packages, which the study does not install.
+Fifty popular open-source repositories, each pinned to a commit, were brought into the sandbox and their tests were run the way the agent would run them: with the agent's own tools, in the realm, on the Node host, with no model. **Four of the fifty ran their whole suite with nothing failing: tomli, simplejson, msgpack-python and uuid. Twenty-nine ran partly and seventeen were blocked.** Of the 24 pure-Python libraries, 18 ran at least partly, and 16 of those passed 95% or more of the tests that ran: 42,590 Python tests passed in all, 99% of those that ran to a result. Of the 18 JavaScript and TypeScript repositories, 14 ran at least partly, passing 4,479 tests, 98% of those that ran to a result. In the first run only 2 ran, passing 44 tests: `run_tests` then ran `node:test` files with relative imports only, and nothing installed npm packages. `run_tests` now resolves modules as Node does and has Node's common built-ins and the mocha, jest, vitest, tape and tap interfaces; `npm_install` puts a repository's packages into `node_modules`; and the JavaScript repositories were run again with both (see [The test runner after the first run](#the-test-runner-after-the-first-run) and [npm install](#npm-install)). Most of what still stops JavaScript files is the repositories' build output and `child_process`.
 
 The blockers, by how many repositories each stops something in:
 
 1. **A Python distribution that is not in the Pyodide lock** (14 repositories). `install` takes lock names only, so freezegun, hypothesis, trio, werkzeug and pytest plugins such as pytest-mock and pytest-httpbin cannot be had. Medium fix: let `install` take wheels from PyPI through the egress proxy.
-2. **Subprocesses** (13): 8 Python repositories, and 5 JavaScript ones whose files import `node:child_process`. Large fix. commander's 104 test files all import it, so none loads.
-3. **npm packages** (11). `run_tests` resolves packages from `node_modules`, but the study installs nothing. Large fix: an npm install.
-4. **Threads** (8) in Python. Large fix. Subprocesses or threads appear in 11 of the 18 partly working Python repositories, usually as a handful of tests.
-5. **Build output** (5): marked, js-yaml, acorn, dayjs and validator.js test the files their build writes. Large fix: an npm install and the build tools.
+2. **Subprocesses** (14): 8 Python repositories, and 6 JavaScript ones whose files import `node:child_process`. Large fix. commander's 104 test files all import it, so none loads.
+3. **Threads** (10): 8 Python repositories, and zod and prettier, which import `node:worker_threads` in one file each. Large fix. Subprocesses or threads appear in 11 of the 18 partly working Python repositories, usually as a handful of tests.
+4. **Build output** (5): marked, js-yaml, acorn, dayjs and validator.js test the files their build writes. Large fix: the build tools in the sandbox, running on what `npm_install` installs.
+5. **Runner features and built-ins not there yet** (4 each): snapshot files, fake timers and `vi.setConfig` (immer, date-fns, prettier, axios); `node:stream` (axios, qs), `node:vm` (ramda) and `node:v8` (zod). Small to Medium fixes.
 
 With the missing pure-Python wheels fetched from PyPI by the study (a what-if pass that the agent cannot do), itsdangerous and arrow also run clean and flask goes from blocked to 477 passing tests. That makes 5 clean and 17 partial.
 
@@ -61,9 +61,9 @@ What the sandbox itself allows is unchanged:
 
 When pytest refused the repository's own `addopts` (coverage flags with no pytest-cov, or a `timeout` option with no pytest-timeout), the run was repeated without them, and the refusal was counted as PytestPluginMissing.
 
-**The whole study ran on 2026-12-11, from 13:10 to 14:01 UTC.** It ran one repository at a time on a shared four-core machine, under Node 26.15.0, Pyodide 314.0.8 and Python 3.14.2, at commit 8da71ee plus this change. Five repositories were rerun after fixes to the driver: networkx after a fix to reading long `glob` results, pyparsing after a fix to the what-if pass's map from module to distribution, tqdm and toolz after a fix to the what-if pass's handling of standard-library modules, and js-yaml after the `.mjs` fix below. The eight JavaScript repositories that import npm packages were run again from 16:07 to 16:15 UTC, at commit d42a3d3 plus the npm change, with `npm_install` before their tests ([npm install](#npm-install)); the other ten JavaScript results are from the first run, without it. The time per repository was 5 s to 6 min 18 s, 39 minutes in all.
+**The whole study ran on 2026-12-11, from 13:10 to 14:01 UTC.** It ran one repository at a time on a shared four-core machine, under Node 26.15.0, Pyodide 314.0.8 and Python 3.14.2, at commit 8da71ee plus this change. Five repositories were rerun after fixes to the driver: networkx after a fix to reading long `glob` results, pyparsing after a fix to the what-if pass's map from module to distribution, tqdm and toolz after a fix to the what-if pass's handling of standard-library modules, and js-yaml after the `.mjs` fix below. The time per repository was 5 s to 6 min 18 s, 37 minutes in all.
 
-**The 18 JavaScript repositories were run again from 16:18 to 17:04 UTC**, after the changes to `run_tests` below, on the same machine with three other jobs running. zod, date-fns and axios ran last, after fixes their tests showed. The time per JavaScript repository was 6 s to 4 min 16 s.
+**The 18 JavaScript repositories were run again from 17:50 to 18:07 UTC**, after the changes to `run_tests` below and with `npm_install` before their tests, at commit b91e14b plus this change, on the same machine with other jobs running. dayjs was run once more at 18:12, after a fix its tests showed (`jest.genMockFunction`, below). The time per JavaScript repository, with its install, was 16 s to 4 min 22 s.
 
 ## The repositories
 
@@ -74,7 +74,7 @@ Grouped by outcome. "Blockers" names what stopped tests, files or runs, with how
 | hukkin/tomli | PurePython | **Works** | 17 passed, 1 skipped | 100% | 3 | 15 s | 382 MiB |  |  |
 | simplejson/simplejson | PurePython | **Works** | 569 passed, 54 skipped | 100% | 34 | 17 s | 300 MiB |  |  |
 | msgpack/msgpack-python | PurePython | **Works** | 176 passed, 4 skipped | 100% | 17 | 16 s | 331 MiB |  |  |
-| uuidjs/uuid | JavaScript | **Works** | 83 passed | 100% | 10 | 6 s | 326 MiB |  |  |
+| uuidjs/uuid | JavaScript | **Works** | 83 passed | 100% | 10 | 21 s | 392 MiB |  |  |
 | more-itertools/more-itertools | PurePython | **Partial** | 770 passed, 9 failed | 98% | 2 | 54 s | 394 MiB | Threads (9) |  |
 | pallets/click | PurePython | **Partial** | 2477 passed, 34 failed, 28 skipped | 98% | 43, 1 broken, 10 unrun | 74 s | 440 MiB | UnlinkedOpenFile (18); Subprocesses (5); Threads (4); NoPackageMetadata (1); other failures (16) |  |
 | pallets/itsdangerous | PurePython | **Partial** | 66 passed | 100% | 5, 2 broken | 25 s | 414 MiB | PackageNotInLock (2) | Works: 297 passed (1 supplied) |
@@ -91,18 +91,19 @@ Grouped by outcome. "Blockers" names what stopped tests, files or runs, with how
 | tqdm/tqdm | PurePython | **Partial** | 138 passed, 22 failed, 1 errors, 17 skipped | 85% | 18 | 25 s | 381 MiB | Subprocesses (6); Threads (3); PytestPluginMissing (1); other failures (14) | Blocked: 0 passed (1 supplied) |
 | arrow-py/arrow | PurePython | **Partial** | 1887 passed, 14 errors, 1 skipped | 99% | 7 | 64 s | 454 MiB | PytestPluginMissing (15) | Works: 1902 passed (3 supplied) |
 | networkx/networkx | Larger | **Partial** | 9194 passed, 1 failed, 816 skipped | 99% | 261 | 378 s | 775 MiB | Threads (1) |  |
-| ai/nanoid | JavaScript | **Partial** | 75 passed, 2 failed | 97% | 4, 1 broken | 17 s | 329 MiB | Subprocesses (1); other failures (2) |  |
-| chalk/chalk | JavaScript | **Partial** | 42 passed | 100% | 6, 2 broken | 7 s | 328 MiB | NpmPackage (2) |  |
-| nodeca/js-yaml | JavaScript | **Partial** | 19 passed, 4 failed | 82% | 32, 28 broken | 12 s | 414 MiB | NeedsBuildStep (31); NpmPackage (1) |  |
-| npm/node-semver | JavaScript | **Partial** | 132 passed | 100% | 54, 2 broken | 32 s | 408 MiB | Subprocesses (2) |  |
-| ramda/ramda | JavaScript | **Partial** | 1097 passed, 9 failed | 99% | 272, 23 broken | 256 s | 624 MiB | NpmPackage (20); NodeBuiltin (1); Subprocesses (1); other failures (10) |  |
-| date-fns/date-fns | JavaScript | **Partial** | 322 passed, 9 failed, 5 skipped | 97% | 253, 195 broken | 57 s | 1156 MiB | NpmPackage (195); NodeTestFeature (8); other failures (1) |  |
-| colinhacks/zod | JavaScript | **Partial** | 1381 passed, 6 failed | 99% | 91, 5 broken | 185 s | 706 MiB | NodeBuiltin (3); NodeGlobal (3); NpmPackage (3); MemoryLimit (1); other failures (1) |  |
-| immerjs/immer | JavaScript | **Partial** | 301 passed, 14 failed, 8 skipped | 95% | 29, 5 broken | 17 s | 374 MiB | NodeTestFeature (16); NpmPackage (3) |  |
-| iamkun/dayjs | JavaScript | **Partial** | 4 passed | 100% | 93, 91 broken | 20 s | 351 MiB | NpmPackage (85); NeedsBuildStep (6) |  |
-| validatorjs/validator.js | JavaScript | **Partial** | 56 passed | 100% | 15, 3 broken | 15 s | 336 MiB | NeedsBuildStep (2); NpmPackage (1) |  |
-| prettier/prettier | Larger | **Partial** | 11 passed, 1 failed | 91% | 23, 17 broken | 16 s | 555 MiB | NpmPackage (18) |  |
-| axios/axios | Larger | **Partial** | 130 passed, 3 failed | 97% | 16, 12 broken | 10 s | 360 MiB | NpmPackage (11); NodeTestFeature (2); NodeGlobal (1); Subprocesses (1) |  |
+| ai/nanoid | JavaScript | **Partial** | 75 passed, 2 failed | 97% | 4, 1 broken | 16 s | 329 MiB | Subprocesses (1); other failures (2) |  |
+| chalk/chalk | JavaScript | **Partial** | 42 passed | 100% | 6, 2 broken | 26 s | 335 MiB | Subprocesses (2) |  |
+| nodeca/js-yaml | JavaScript | **Partial** | 19 passed, 4 failed | 82% | 32, 28 broken | 23 s | 352 MiB | NeedsBuildStep (32) |  |
+| npm/node-semver | JavaScript | **Partial** | 132 passed | 100% | 54, 2 broken | 49 s | 387 MiB | Subprocesses (2); other failures (1) |  |
+| ramda/ramda | JavaScript | **Partial** | 1244 passed, 9 failed | 99% | 272, 3 broken | 262 s | 568 MiB | NodeBuiltin (1); Subprocesses (1); other failures (10) |  |
+| date-fns/date-fns | JavaScript | **Partial** | 322 passed, 9 failed, 5 skipped | 97% | 253, 195 broken | 62 s | 384 MiB | NpmPackage (195); NodeTestFeature (8); other failures (1) |  |
+| colinhacks/zod | JavaScript | **Partial** | 1555 passed, 6 failed | 99% | 91, 3 broken | 221 s | 687 MiB | NodeBuiltin (3); NodeGlobal (3); MemoryLimit (1); Threads (1); other failures (1) |  |
+| immerjs/immer | JavaScript | **Partial** | 312 passed, 14 failed, 8 skipped | 95% | 29, 3 broken | 63 s | 467 MiB | NodeTestFeature (17) |  |
+| iamkun/dayjs | JavaScript | **Partial** | 296 passed, 2 failed | 99% | 93, 58 broken | 51 s | 551 MiB | NeedsBuildStep (57); other failures (3) |  |
+| ljharb/qs | JavaScript | **Partial** | 7 passed, 1 failed | 87% | 4, 2 broken | 19 s | 333 MiB | GitPackLimit (1); NodeBuiltin (2); other failures (1) |  |
+| validatorjs/validator.js | JavaScript | **Partial** | 56 passed | 100% | 15, 3 broken | 23 s | 325 MiB | NeedsBuildStep (3) |  |
+| prettier/prettier | Larger | **Partial** | 132 passed, 23 failed | 85% | 23, 4 broken | 94 s | 439 MiB | NodeTestFeature (3); Threads (1); other failures (23) |  |
+| axios/axios | Larger | **Partial** | 204 passed, 3 failed | 98% | 16, 11 broken | 27 s | 336 MiB | NodeBuiltin (8); NodeTestFeature (2); Sockets (2); NodeGlobal (1) |  |
 | pallets/jinja | PurePython | **Blocked** | 0 passed | 0% | 1, 1 unrun | 18 s | 332 MiB | PackageNotInLock (2) | Blocked: 0 passed (3 supplied) |
 | pallets/flask | PurePython | **Blocked** | 0 passed | 0% | 1, 1 unrun | 26 s | 389 MiB | PackageNotInLock (2) | Partial: 477 passed, 17 failed (5 supplied) |
 | pallets/werkzeug | PurePython | **Blocked** | 0 passed | 0% | 1, 1 unrun | 25 s | 360 MiB | PackageNotInLock (2) | Blocked: 0 passed (2 supplied; no pure wheel: watchdog) |
@@ -116,11 +117,10 @@ Grouped by outcome. "Blockers" names what stopped tests, files or runs, with how
 | encode/httpx | Larger | **Blocked** | 0 passed | 0% | 1, 1 unrun | 22 s | 377 MiB | PackageNotInLock (2) | Blocked: 0 passed (9 supplied) |
 | django/django | Larger | **Blocked** | 0 passed | 0% | 214, 214 unrun | 46 s | 343 MiB | GitPackLimit (1); Subprocesses (4) | Blocked: 0 passed (2 supplied) |
 | pandas-dev/pandas | Larger | **Blocked** | 0 passed | 0% | 1, 1 unrun | 31 s | 384 MiB | GitPackLimit (1); NeedsCompile (2) |  |
-| markedjs/marked | JavaScript | **Blocked** | 0 passed | 0% | 6, 6 broken | 7 s | 372 MiB | NeedsBuildStep (6) |  |
-| tj/commander.js | JavaScript | **Blocked** | 0 passed | 0% | 104, 104 broken | 35 s | 908 MiB | Subprocesses (104) |  |
-| acornjs/acorn | JavaScript | **Blocked** | 0 passed | 0% | 1, 1 broken | 10 s | 345 MiB | NeedsBuildStep (1) |  |
-| jashkenas/underscore | JavaScript | **Blocked** | 0 passed | 0% | 10, 8 broken | 6 s | 348 MiB | OtherTestRunner (8) |  |
-| ljharb/qs | JavaScript | **Blocked** | 0 passed | 0% | 4, 3 broken | 7 s | 359 MiB | GitPackLimit (1); NpmPackage (3) |  |
+| markedjs/marked | JavaScript | **Blocked** | 0 passed | 0% | 6, 6 broken | 22 s | 378 MiB | NeedsBuildStep (6) |  |
+| tj/commander.js | JavaScript | **Blocked** | 0 passed | 0% | 104, 104 broken | 35 s | 573 MiB | Subprocesses (104) |  |
+| acornjs/acorn | JavaScript | **Blocked** | 0 passed | 0% | 1, 1 broken | 17 s | 357 MiB | NeedsBuildStep (1) |  |
+| jashkenas/underscore | JavaScript | **Blocked** | 0 passed | 0% | 10, 8 broken | 17 s | 328 MiB | OtherTestRunner (8) |  |
 
 Notes on single repositories:
 
@@ -132,13 +132,17 @@ Notes on single repositories:
 - **django**: `git_fetch` refused its pack (over 10 MB), and the checkout was imported (7,107 files). Its test runner then fails before any test: `django.utils.version.get_git_changeset` runs `git log` with `subprocess.run`, and the sandbox has no processes. That counts as Subprocesses. After three labels failed the same way, the other 211 were not tried.
 - **sympy** and **numpy-financial** need hypothesis. In late 2026, hypothesis publishes compiled wheels only, among them `cp314-pyemscripten_2026_0_wasm32`, the sandbox's own platform. So `install` from PyPI would need to take platform wheels, not only pure ones.
 - **shapely** and **pandas** import their own unbuilt C extensions (`shapely.lib`, `pandas._libs.pandas_parser`), and **ultrajson** is all C.
-- **qs**: `git_fetch` refused a 55-file repository: the one commit's pack is 11 MB, mostly images in `logos/`.
+- **qs**: `git_fetch` refused a 55-file repository: the one commit's pack is 11 MB, mostly images in `logos/`. From the imported checkout, 7 tests pass; 2 files import `node:stream`, and 1 test fails with `class constructors must be invoked with 'new'`.
 - **js-yaml**: 19 tests pass. Its other files import the package by its own name, and its `exports` point into `dist/`, which the build writes.
 - **commander**: every test file imports `node:child_process` through a shared helper, so none loads. In a trial where `child_process` failed when called rather than when imported, 1,321 of its tests passed and 36 failed, 33 of them for want of `spawn`, `execFile` or `spawnSync`. The runner refuses it at import, as decided, so the study counts 0.
-- **ramda**: its 9 failures and one broken file need its Babel transform, which turns `export default` into `module.exports`; its tests `require` ES-module sources and call the result.
-- **zod**: imports its own source through the `@zod/source` condition that its `tsconfig.json` names in `customConditions`. Of its 6 failures, 3 need web globals (`File`, `Request`), 1 a sha384 hash, 1 hits the 256 MiB limit in a regular expression over 14 MB of base64, and 1 is the engine's own `JSON.parse` error message in an inline snapshot. 2 files import `node:v8`.
+- **ramda**: 1,244 tests pass, with `sanctuary` and `fast-check` installed. Its 9 failures and one broken file need its Babel transform, which turns `export default` into `module.exports`; its tests `require` ES-module sources and call the result. One file imports `node:child_process` and one `node:vm`.
+- **zod**: 1,555 tests pass. It imports its own source through the `@zod/source` condition that its `tsconfig.json` names in `customConditions`. Of its 6 failures, 3 need web globals (`File`, `Request`), 1 a sha384 hash, 1 hits the 256 MiB limit in a regular expression over 14 MB of base64, and 1 is the engine's own `JSON.parse` error message in an inline snapshot. 2 files import `node:v8` and 1 `node:worker_threads`.
 - **nanoid**: its 2 failures are the engine's message for a negative typed-array length (`invalid array index`, where V8 says `Invalid typed array length`).
 - **underscore** is written for QUnit, which `run_tests` does not have.
+- **dayjs**: 296 tests pass. 57 of its files import the package's root, whose `main` is the built `dayjs.min.js`, and 1 needs `Intl`. Its suite is pinned to jest 22 and calls `jest.genMockFunction()`, the old name of `jest.fn()`; the runner now has it, which took dayjs from 269 passing and 20 failing to 296 and 2.
+- **prettier**: 132 tests pass. 20 of its 23 failures have one cause: its `InvalidDocError` builds its message with `Intl.ListFormat`, and the engine has no `Intl`, so the test's `toThrow(InvalidDocError)` sees a ReferenceError. 3 use snapshot files. Of its 4 broken files, 2 call `realpath` on `os.tmpdir()`, which is `/tmp`, and the workspace has no `/tmp`; 1 imports `node:worker_threads`; and 1 needs a native addon.
+- **date-fns**: 322 tests pass. 195 files import `@date-fns/tz` or `@date-fns/utc`, packages of its own pnpm workspace, which `npm_install` does not link.
+- **axios**: 204 tests pass. 8 files import `node:stream`, 2 `node:http` and 1 `node:child_process`.
 
 ## Blockers, ranked
 
@@ -151,55 +155,64 @@ Ranked by how many repositories each stops at least one test, file or run in, th
 | # | Blocker | Repositories it stops something in | Largest blocker in | Tests, files or steps stopped | Fix size | What it is | What a fix takes |
 |---|---|---|---|---|---|---|---|
 | 1 | PackageNotInLock | 14 | 9 | 50 | Medium | A distribution the tests import is not in the Pyodide lock, and nothing in the sandbox can install another: `install` takes lock names only, `web_fetch` returns no binary bodies, and Python has no network. | Let `install` take pure-Python wheels from PyPI through the egress proxy (a `py3-none-any` wheel needs no build), with hashes from the index. |
-| 2 | Subprocesses | 13 | 7 | 133 | Large | A test starts a process (subprocess, multiprocessing, os.fork, node:child_process), which the sandbox does not have. | Run a further interpreter as a child program of the realm; large. |
-| 3 | NpmPackage | 11 | 6 | 342 | Large | A test imports an npm package that is not in node_modules; the study runs a checkout without an npm install. | An npm install through the egress proxy into node_modules; `run_tests` resolves packages from node_modules already. |
-| 4 | Threads | 8 | 3 | 64 | Large | Python in the sandbox cannot start a thread, and a JavaScript test cannot import node:worker_threads. | Threads in Pyodide need SharedArrayBuffer and a pthreads build of the interpreter; workers in the test runner would each need an engine of their own. |
-| 5 | NeedsBuildStep | 5 | 4 | 46 | Large | The tests import a file the checkout does not have: the package's build output, which needs the repository's build (a bundler or tsc with npm packages). | An npm install and the build tools in the sandbox. |
-| 6 | PytestPluginMissing | 4 | 3 | 233 | Medium | A fixture or command-line option comes from a pytest plugin that is not in the lock. | The same as PackageNotInLock: the plugins are pure Python. |
-| 7 | GitPackLimit | 3 | 3 | 3 | Small | `git_fetch` refused a pack larger than the 10 MB limit, so the agent cannot fetch the repository; the study imported it as a user would. | A larger git.maxPackBytes in the configuration. |
-| 8 | NeedsCompile | 3 | 2 | 5 | Large | The repository's own C, C++ or Cython extension must be compiled before its tests can import it. | A compiler for Emscripten wheels in or beside the sandbox, or prebuilt wheels of the commit under test. |
-| 9 | NoPackageMetadata | 3 | 2 | 5 | Small | The code asks importlib.metadata for its own distribution, which a checkout on sys.path does not have. | Write a .dist-info for the checkout (an editable install). |
-| 10 | NodeTestFeature | 3 | 1 | 26 | Small | A test uses a feature of its test runner the sandbox lacks (snapshots, fake timers, module mocks, test.extend fixtures, ...). | Add the feature to the test runner. |
+| 2 | Subprocesses | 14 | 8 | 135 | Large | A test starts a process (subprocess, multiprocessing, os.fork, node:child_process), which the sandbox does not have. | Run a further interpreter as a child program of the realm; large. |
+| 3 | Threads | 10 | 3 | 66 | Large | Python in the sandbox cannot start a thread, and a JavaScript test cannot import node:worker_threads. | Threads in Pyodide need SharedArrayBuffer and a pthreads build of the interpreter; workers in the test runner would each need an engine of their own. |
+| 4 | NeedsBuildStep | 5 | 5 | 99 | Large | The tests import a file the checkout does not have: the package's build output, which needs the repository's build (a bundler or tsc with npm packages). | The build tools in the sandbox, running on what `npm_install` puts into node_modules. |
+| 5 | PytestPluginMissing | 4 | 3 | 233 | Medium | A fixture or command-line option comes from a pytest plugin that is not in the lock. | The same as PackageNotInLock: the plugins are pure Python. |
+| 6 | NodeBuiltin | 4 | 3 | 14 | Medium | A test uses a Node built-in, or a function of one, that `run_tests` does not have (node:stream, node:zlib, node:vm, crypto beyond hashes, fs.watch, ...). | That built-in in the test runner, backed by the workspace where it touches files. |
+| 7 | NodeTestFeature | 4 | 2 | 30 | Small | A test uses a feature of its test runner the sandbox lacks (snapshots, fake timers, module mocks, test.extend fixtures, ...). | Add the feature to the test runner. |
+| 8 | GitPackLimit | 3 | 3 | 3 | Small | `git_fetch` refused a pack larger than the 10 MB limit, so the agent cannot fetch the repository; the study imported it as a user would. | A larger git.maxPackBytes in the configuration. |
+| 9 | NeedsCompile | 3 | 2 | 5 | Large | The repository's own C, C++ or Cython extension must be compiled before its tests can import it. | A compiler for Emscripten wheels in or beside the sandbox, or prebuilt wheels of the commit under test. |
+| 10 | NoPackageMetadata | 3 | 2 | 5 | Small | The code asks importlib.metadata for its own distribution, which a checkout on sys.path does not have. | Write a .dist-info for the checkout (an editable install). |
 | 11 | GeneratedVersionFile | 2 | 2 | 39 | Small | The package imports a version module that its build backend writes (setuptools-scm, hatch-vcs), which a checkout does not have. | An agent can write the file; a helper that runs the build hook, or an `install -e` for a checkout, would do it for every repository. |
-| 12 | NodeBuiltin | 2 | 1 | 4 | Medium | A test uses a Node built-in, or a function of one, that `run_tests` does not have (node:stream, node:zlib, node:vm, crypto beyond hashes, fs.watch, ...). | That built-in in the test runner, backed by the workspace where it touches files. |
-| 13 | MemoryLimit | 2 | 1 | 2 | Small | A run was ended at the 256 MiB memory limit of a program. | A larger memory limit in the configuration. |
-| 14 | NodeGlobal | 2 | 0 | 4 | Small | A test uses a global the test runner does not have (fetch, Request, ReadableStream, a browser DOM, ...). | The web APIs in the test runner, or a DOM for browser tests. |
+| 12 | MemoryLimit | 2 | 1 | 2 | Small | A run was ended at the 256 MiB memory limit of a program. | A larger memory limit in the configuration. |
+| 13 | NodeGlobal | 2 | 0 | 4 | Small | A test uses a global the test runner does not have (fetch, Request, ReadableStream, a browser DOM, ...). | The web APIs in the test runner, or a DOM for browser tests. |
+| 14 | NpmPackage | 1 | 1 | 195 | Medium | A test imports an npm package that `npm_install` (7.6) did not put into node_modules, such as a pnpm workspace's own package. | Linking a workspace's own packages into node_modules; `run_tests` resolves packages from node_modules already. |
 | 15 | UnlinkedOpenFile | 1 | 1 | 18 | Small | A file that is open and then unlinked cannot be read back (tempfile.TemporaryFile), so pytest's default fd capture fails; the study passes --capture=sys. | Keep an unlinked file readable through its open descriptors in the workspace file system. |
 | 16 | OtherTestRunner | 1 | 1 | 8 | Medium | The tests are written for a runner `run_tests` does not have (QUnit, ava, uvu or the repository's own); it has node:test, mocha's, jest's and vitest's interfaces, tape and tap. | The interface of that runner in the test runner; each is a few hundred lines. |
-| 17 | Platform | 1 | 0 | 1 | None | The interpreter is a WebAssembly build (sys.platform "emscripten"), and a test depends on a real OS feature or checks the platform. | Usually none: the tests assume a desktop OS. |
-| 18 | Symlinks | 1 | 0 | 1 | Medium | Python cannot make a link in the workspace: os.symlink fails with "Operation not permitted". | Links in the workspace file system, or a clear refusal the tests can skip on. |
+| 17 | Sockets | 1 | 0 | 2 | Large | A test opens a socket or a local server (in JavaScript, imports node:http, node:net or the like); the tests in the sandbox have no network. | An in-sandbox loopback network; large. |
+| 18 | Platform | 1 | 0 | 1 | None | The interpreter is a WebAssembly build (sys.platform "emscripten"), and a test depends on a real OS feature or checks the platform. | Usually none: the tests assume a desktop OS. |
+| 19 | Symlinks | 1 | 0 | 1 | Medium | Python cannot make a link in the workspace: os.symlink fails with "Operation not permitted". | Links in the workspace file system, or a clear refusal the tests can skip on. |
 
 Taken together:
 
 - **For Python, the fix with the most reach is `install` from PyPI.** It is the top blocker in 9 repositories, and the what-if pass shows it alone would make itsdangerous and arrow run clean and flask run 477 tests. Covering hypothesis needs platform wheels as well as pure ones (see sympy above). PytestPluginMissing is the same fix.
 - **The rest of the Python failures are threads and subprocesses.** These are a few tests in each of most partly working repositories (cachetools: 20 threading tests; more-itertools: 9). They are large to fix. A benchmark can deselect them.
-- **For JavaScript, the fixes in the test runner are done** (below), and what is left is mostly Large: npm packages (date-fns, dayjs, prettier and axios import them in most files), the repositories' builds, and processes. The Small ones left are runner features (snapshot files and fake timers, in immer, date-fns and axios) and web globals (`File`, `Request`, `Headers`).
+- **For JavaScript, the fixes in the test runner are done** (below), and `npm_install` puts the packages in place. What is left is mostly Large: the repositories' builds (5 repositories) and processes (6). The Small and Medium ones left are `node:stream` (axios, qs), runner features (snapshot files and fake timers, in immer, prettier, date-fns and axios), web globals (`File`, `Request`, `Headers`), and linking a pnpm workspace's own packages (date-fns). `Intl` (prettier, dayjs, date-fns) is missing from the engine.
 
 ## npm install
 
-`npm_install` (DESIGN 7.6) was added after the first run. The eight repositories with NpmPackage failures were run again with it, as the agent would use it: one call on `/workspace/repo`, from registry.npmjs.org through the egress proxy, before `run_tests`. Every install succeeded inside the 60-second tool deadline:
+`npm_install` (DESIGN 7.6) was added after the first run. In the JavaScript rerun the driver called it as the agent would, once on `/workspace/repo` before `run_tests`, from registry.npmjs.org through the egress proxy, for every JavaScript repository. 17 of the 18 installs succeeded inside the 60-second tool deadline:
 
-| Repository | From | Packages | Unpacked | Not usable | Time |
-|---|---|---|---|---|---|
-| nodeca/js-yaml | `package-lock.json` | 395 | 95.8 MB | | 6.9 s |
-| ramda/ramda | `package-lock.json` | 970 | 100.3 MB | | 11.7 s |
-| iamkun/dayjs | `package-lock.json` | 1,801 | 243.0 MB | uws 9.14.0 (a native addon) | 29.5 s |
-| chalk/chalk | resolved | 427 | 110.0 MB | | 12.5 s |
-| date-fns/date-fns | resolved | 38 | 23.1 MB | | 3.0 s |
-| colinhacks/zod | resolved | 456 | 261.5 MB | | 34.1 s |
-| immerjs/immer | resolved | 1,227 | 302.8 MB | | 39.2 s |
-| prettier/prettier | resolved | 1,034 | 305.7 MB | @parcel/watcher 2.6.0 (a native addon) | 28.7 s |
+| Repository | From | Packages | Unpacked | Not usable | Time | Passed without it | With it |
+|---|---|---|---|---|---|---|---|
+| ai/nanoid | resolved | 50 | 15.9 MB | | 3.4 s | 75 | 75 |
+| markedjs/marked | `package-lock.json` | 500 | 189.5 MB | | 16.7 s | 0 | 0 |
+| uuidjs/uuid | `package-lock.json` | 885 | 217.2 MB | @parcel/watcher 2.6.0 | 16.0 s | 83 | 83 |
+| tj/commander.js | `package-lock.json` | 215 | 96.9 MB | | 6.2 s | 0 | 0 |
+| chalk/chalk | resolved | 427 | 110.0 MB | | 14.4 s | 42 | 42 |
+| nodeca/js-yaml | `package-lock.json` | 395 | 95.8 MB | | 7.9 s | 19 | 19 |
+| acornjs/acorn | `package-lock.json` | 420 | 81.9 MB | | 8.2 s | 0 | 0 |
+| npm/node-semver | resolved | (stopped) | | | 21.7 s | 132 | 132 |
+| jashkenas/underscore | `package-lock.json` | 1,071 | 84.3 MB | | 11.9 s | 0 | 0 |
+| ramda/ramda | `package-lock.json` | 970 | 100.3 MB | | 12.3 s | 1,097 | 1,244 |
+| date-fns/date-fns | resolved | 38 | 23.1 MB | | 3.4 s | 322 | 322 |
+| colinhacks/zod | resolved | 456 | 261.5 MB | | 26.5 s | 1,381 | 1,555 |
+| immerjs/immer | resolved | 1,227 | 302.8 MB | | 38.9 s | 301 | 312 |
+| iamkun/dayjs | `package-lock.json` | 1,801 | 243.0 MB | uws 9.14.0 (a native addon) | 23.1 s | 4 | 296 |
+| ljharb/qs | resolved | 710 | 66.8 MB | | 12.2 s | 0 | 7 |
+| validatorjs/validator.js | resolved | 542 | 48.8 MB | | 9.6 s | 56 | 56 |
+| prettier/prettier | resolved | 1,034 | 305.7 MB | @parcel/watcher 2.6.0 (a native addon) | 28.4 s | 11 | 132 |
+| axios/axios | `package-lock.json` | 626 | 105.5 MB | | 8.9 s | 130 | 204 |
 
-"Resolved" means the repository has no `package-lock.json` or `npm-shrinkwrap.json`, so the ranges in `package.json` were resolved against the registry. zod and immer ran while a type check was using the same machine.
+"Resolved" means the repository has no `package-lock.json` or `npm-shrinkwrap.json`, so the ranges in `package.json` were resolved against the registry. "Passed without it" is the same runner without the install, in a run an hour earlier (dayjs's 4 is before the `jest.genMockFunction` fix).
 
-**No outcome changed.** Every file that NpmPackage stopped is stopped the same way, because `run_tests` resolves only relative paths and `@fwa/*`. The 314 imports it stopped fall into four kinds:
+**node-semver's install stopped** after placing 736 of 755 packages: `node_modules/tap/node_modules/balanced-match is already there and was not put there by npm_install`. The checkout has no `node_modules`, and tap 16 publishes its dependencies bundled inside its own tarball, so this is most likely `npm_install` placing a bundled dependency a second time. Its tests do not need the packages, and ran as before.
 
-- **108 name a package that is now in `node_modules`**: dayjs's `mockdate` (61) and `moment` (24), prettier's 10, ramda's `sanctuary` and `fast-check` (8), zod's 3, js-yaml's and immer's 1 each. These need only node_modules resolution in the runner.
-- **173 in date-fns** name packages of its own pnpm workspace (`@date-fns/tz` 168, `@date-fns/utc` 4) or a development dependency of the workspace package `pkgs/core` (`fp-ts` 1). The study installs the root `package.json`, and `npm_install` does not link workspace packages.
-- **26 in js-yaml** import the package by its own name, which Node maps through its `exports`.
-- **7 in chalk and prettier** use `package.json` `imports` (`#ansi-styles`, `#universal`).
+**The install added 826 passing tests** in seven repositories, and NpmPackage went from 11 repositories to 1. What it left:
 
-Resolving these would not by itself make the suites run. Most other files of date-fns, zod and immer import `vitest`, which is installed but counts as OtherTestRunner, and ramda's other 264 files import `assert` (NodeBuiltin). Some installed packages will also need Node built-ins or ES-module loading.
+- **date-fns** imports packages of its own pnpm workspace (`@date-fns/tz`, `@date-fns/utc`) in 195 files. The study installs the root `package.json`, and `npm_install` does not link workspace packages.
+- **Files that load now meet the next blocker**: `node:stream` in axios and qs, `node:child_process` through execa in chalk, and `Intl` in prettier.
 
 ## Fixed in this change
 
@@ -212,13 +225,13 @@ The first run found six blockers in `run_tests` that the test runner could fix. 
 | Blocker | Repositories, first run | Now | What `run_tests` does now |
 |---|---|---|---|
 | ModuleResolution | 7 | 0 | Resolves as Node does: extensions, a `.js` import served by its `.ts` source, directories, JSON, the package's own name, `imports`, and `node_modules` up the tree with `exports` (and the conditions a `tsconfig.json` names) and `main`. |
-| NodeBuiltin | 9 | 2 | `fs` and `fs/promises` on the workspace, under the caller's path rules; `path`, `url`, `util`, `events`, `buffer`, `assert`, `timers`, `os`, `process`, `module`, `crypto` hashes. `child_process`, `net`, `http` and `worker_threads` fail at import with the reason, counted as Subprocesses, Sockets or Threads. |
-| OtherTestRunner | 9 | 1 | mocha's, jest's and vitest's globals and imports, `expect` and its matchers, `jest.fn`/`vi.fn`, inline snapshots, tape and tap. Only QUnit (underscore) is left. |
+| NodeBuiltin | 9 | 4 | `fs` and `fs/promises` on the workspace, under the caller's path rules; `path`, `url`, `util`, `events`, `buffer`, `assert`, `timers`, `os`, `process`, `module`, `crypto` hashes. `child_process`, `net`, `http` and `worker_threads` fail at import with the reason, counted as Subprocesses, Sockets or Threads. Left: `stream` (axios, qs), `vm` (ramda) and `v8` (zod). |
+| OtherTestRunner | 9 | 1 | mocha's, jest's and vitest's globals and imports, `expect` and its matchers, `jest.fn`/`vi.fn` (and jest's older `genMockFunction`), inline snapshots, tape and tap. Only QUnit (underscore) is left. |
 | EsModuleOnly | 6 | 0 | `import.meta.url`, `dirname` and `filename`, and top-level await. |
 | NodeGlobal | 3 | 2 | `Buffer`, `process`, timers on a virtual clock, `queueMicrotask`, `structuredClone`, `TextEncoder`. The web's `File`, `Request` and `Headers` are left. |
 | NodeTestHooks | 1 | 0 | `before`, `after`, `beforeEach` and `afterEach`; an async `describe` body no longer leaks its tests into the next file. |
 
-What fills the gaps they leave: NeedsBuildStep went from 1 repository to 5, because files that now load meet the build output they test, and NpmPackage from 8 to 11. A file the runner cannot find after following Node's resolution is now counted as build output, not as ModuleResolution.
+What fills the gaps they leave: NeedsBuildStep went from 1 repository to 5, because files that now load meet the build output they test. A file the runner cannot find after following Node's resolution is now counted as build output, not as ModuleResolution. NpmPackage went from 8 to 1 with `npm_install` ([npm install](#npm-install)), and NodeTestFeature (snapshot files, fake timers, `vi.setConfig`) is new, at 4.
 
 ## Other findings
 
@@ -232,7 +245,7 @@ What fills the gaps they leave: NeedsBuildStep went from 1 repository to 5, beca
   - Python has no network.
 
   Any of them would stop an agent from getting a wheel by hand.
-- **Peak memory per repository** was 300 to 1,156 MiB, with a median of 381 MiB. Most of it is the realm process with QuickJS and Pyodide loaded. date-fns and commander were the largest (1,156 and 908 MiB, in the JavaScript rerun on a busy machine), then networkx (775 MiB).
+- **Peak memory per repository** was 300 to 775 MiB, with a median of 383 MiB. Most of it is the realm process with QuickJS and Pyodide loaded. networkx was the largest; of the JavaScript repositories, zod (687 MiB).
 
 ## Benchmark candidates
 
@@ -243,7 +256,7 @@ What fills the gaps they leave: NeedsBuildStep went from 1 repository to 5, beca
 | hukkin/tomli | 18 | 6 s |
 | simplejson/simplejson | 623 | 8 s |
 | msgpack/msgpack-python | 180 | 10 s |
-| uuidjs/uuid | 83 | 3 s |
+| uuidjs/uuid | 83 | 2 s |
 
 Eleven more pass 95% or more of the tests that ran, and every failure or broken file in them is a named sandbox blocker:
 
@@ -252,17 +265,17 @@ Eleven more pass 95% or more of the tests that ran, and every failure or broken 
 - idna, packaging, jsonschema and chardet, which also have files broken by a missing package or a generated version file;
 - itsdangerous, which works with freezegun supplied.
 
-A benchmark that deselects those tests, or supplies those packages, could use them. click, pyparsing and sqlparse are close, but have failures that no rule names. Of the JavaScript repositories, node-semver (132 passed; 2 files import `child_process`), chalk (42 passed; 2 files need execa) and validator.js (56 passed; 3 files need the build or a package) pass every test that runs.
+A benchmark that deselects those tests, or supplies those packages, could use them. click, pyparsing and sqlparse are close, but have failures that no rule names. Of the JavaScript repositories, node-semver (132 passed; 2 files import `child_process`), chalk (42 passed; 2 files import `child_process` through execa) and validator.js (56 passed; 3 files need the build) pass every test that runs.
 
 ## What was not verified
 
 - **Each repository ran once.** pyparsing shows that a repository near the memory limit can come out differently on another run.
 - **The CI expectation is the CI command, not CI's own result for the commit.** The study did not read the repositories' CI runs, so a test that also fails upstream is counted as a failure here.
-- **The JavaScript repositories were not given a build.** The sandbox has none. Eight were given an npm install, but the runner cannot load what it installed, so their blockers are the first thing each file hit. Files that got past one blocker may hit another.
+- **The JavaScript repositories were not given a build.** The sandbox has none, so a file that tests build output is counted as NeedsBuildStep. Files that got past one blocker may hit another.
 - **The what-if pass's wheels were fetched by the host, not by the sandbox.** It shows what the tests need, not that `install` would deliver it.
 - **Only the Node host was used.**
 - **The JavaScript repositories were all run through `run_tests`, whatever their runner.** It has their interfaces, not the runners themselves, so a runner's configuration file (setup files, globals, aliases) is not read. The repository list records which runner each one's CI uses.
-- **Peak memory of the JavaScript rerun** was measured while three other jobs shared the machine; date-fns's 1,156 MiB was 490 MiB in an earlier run that day.
+- **The JavaScript rerun shared the machine** with other jobs, so its times and peak memory are higher than on an idle machine.
 
 ## Rerunning
 
