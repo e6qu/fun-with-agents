@@ -1,9 +1,9 @@
-// Builds the four scripts of the browser host from the repository's own
-// TypeScript (7.3): the page and the agent's Worker for the app origin, the
-// frame and the realm's Worker for the sandbox origin. Each is one file, so
-// that a Worker's script imports nothing and the sandbox origin's policy can
-// forbid every request. The agent's Worker is a classic script (see
-// `ScriptKind`).
+// Builds the five scripts of the browser host from the repository's own
+// TypeScript (7.3): the page, the agent's Worker and the hook Worker for the
+// app origin, the frame and the realm's Worker for the sandbox origin. Each is
+// one file, so that a Worker's script imports nothing and the sandbox origin's
+// policy can forbid every request. The agent's Worker and the hook Worker are
+// classic scripts (see `ScriptKind`).
 //
 // Nothing is written to disk here: the server holds what is built, and the
 // static build (`static-build.ts`) writes it out.
@@ -22,6 +22,7 @@ const esbuild = require('esbuild') as typeof import('esbuild');
 export const ENTRIES = {
   page: resolve(here, '../web/page/main.ts'),
   agent: resolve(here, '../web/agent-main.ts'),
+  hooks: resolve(here, '../web/hook-worker-main.ts'),
   frame: resolve(here, '../web/page/frame.ts'),
   realm: resolve(here, '../web/realm-worker.ts'),
 } as const;
@@ -29,6 +30,8 @@ export const ENTRIES = {
 export interface BuildEntries {
   readonly page: string;
   readonly agent: string;
+  /** The hook Worker, which the agent's Worker starts (H3). */
+  readonly hooks: string;
   readonly frame: string;
   readonly realm: string;
 }
@@ -36,6 +39,7 @@ export interface BuildEntries {
 export interface Built {
   readonly page: Uint8Array;
   readonly agent: Uint8Array;
+  readonly hooks: Uint8Array;
   readonly frame: Uint8Array;
   readonly realm: Uint8Array;
 }
@@ -119,9 +123,14 @@ export async function bundle(entry: string, kind: ScriptKind): Promise<Uint8Arra
   return file.contents;
 }
 
-/** Builds the four scripts. A failure to build is an error: nothing half-built is served. */
+/** Builds the five scripts. A failure to build is an error: nothing half-built is served. */
 export async function buildBrowserHost(entries: BuildEntries): Promise<Built> {
-  const [page, agent, frame, realm] = await Promise.all([bundle(entries.page, 'Module'), bundle(entries.agent, 'Classic'), bundle(entries.frame, 'Module'), bundle(entries.realm, 'Module')]);
-  if (page === undefined || agent === undefined || frame === undefined || realm === undefined) throw new Error('the build is incomplete');
-  return { page, agent, frame, realm };
+  const [page, agent, hooks, frame, realm] = await Promise.all([
+    bundle(entries.page, 'Module'),
+    bundle(entries.agent, 'Classic'),
+    bundle(entries.hooks, 'Classic'),
+    bundle(entries.frame, 'Module'),
+    bundle(entries.realm, 'Module'),
+  ]);
+  return { page, agent, hooks, frame, realm };
 }

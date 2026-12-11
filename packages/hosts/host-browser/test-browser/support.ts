@@ -45,8 +45,9 @@ export interface HostOptions {
   /**
    * `scripted`: the model is a script, which is the text of the first user message. `sdk`: the vendors' SDKs, as shipped.
    * `conformance`: the agent's and the realm's Workers each carry the conformance suites of the ports that run there.
+   * `hook-worker`: the scripted agent, with hook Workers of its own for a test to drive, and a hook Worker that can stand in as stuck.
    */
-  readonly agent: 'scripted' | 'sdk' | 'conformance';
+  readonly agent: 'scripted' | 'sdk' | 'conformance' | 'hook-worker';
   readonly provider: 'anthropic' | 'openai';
   readonly configure: (config: EditableConfig) => void;
   /** The network under the relay. A test without a relay passes `offline`. */
@@ -101,6 +102,7 @@ export function browserConfig(options: Pick<HostOptions, 'access' | 'decisions' 
 function entriesFor(agent: HostOptions['agent']): BuildEntries {
   const entry = (file: string): string => fileURLToPath(new URL(file, import.meta.url));
   if (agent === 'conformance') return { ...ENTRIES, agent: entry('./web/conformance-agent.ts'), realm: entry('./web/conformance-realm.ts') };
+  if (agent === 'hook-worker') return { ...ENTRIES, agent: entry('./web/hook-worker-agent.ts'), hooks: entry('./web/stand-in-hook-worker.ts') };
   return { ...ENTRIES, agent: entry(agent === 'scripted' ? './web/scripted-agent.ts' : './web/sdk-agent.ts') };
 }
 

@@ -1,8 +1,10 @@
 // The server of the browser host (7.3): two HTTP servers, one for each origin.
 //
-//   the app origin      the page, the agent's Worker, and the files the Worker
-//                       reads when it starts: its configuration, what the build
-//                       is made of, and the binaries of the tools;
+//   the app origin      the page, the agent's Worker and its hook Worker, and
+//                       the files the agent reads when it starts: its
+//                       configuration, what the build is made of, and the
+//                       binaries of the tools. The hook Worker's script carries
+//                       a policy that forbids every connection;
 //   the sandbox origin  the frame and the realm's Worker, and nothing else.
 //                       Every response carries a policy that forbids every
 //                       connection (section 11).
@@ -131,6 +133,13 @@ function sandboxPolicies(browser: BrowserConfig): { readonly frame: string; read
   };
 }
 
+/**
+ * The hook Worker's policy (H3): it compiles QuickJS from the bytes the agent
+ * hands it, and may load nothing and start no Worker. A hook has no
+ * capabilities inside QuickJS; this holds the Worker around it to the same.
+ */
+const HOOK_WORKER_POLICY = ["default-src 'none'", "script-src 'wasm-unsafe-eval'", "connect-src 'none'", "worker-src 'none'", "base-uri 'none'", "form-action 'none'"].join('; ');
+
 function respond(file: Served, request: Request, headers: { readonly [name: string]: string }): Response {
   const all = {
     'content-type': file.contentType,
@@ -181,6 +190,7 @@ export async function startBrowserHost(options: BrowserHostOptions): Promise<Run
     ...sharedAppFiles(options.commit),
     [PATHS.page, { contentType: JS, body: built.page }],
     [PATHS.agentWorker, { contentType: JS, body: built.agent }],
+    [PATHS.hookWorker, { contentType: JS, body: built.hooks }],
     [PATHS.boot, textFile(JSON_TYPE, bootInfo.encode({ session: options.session, config: options.configText, followQueue: options.followQueue }))],
   ]);
   app.set('/', page);
@@ -193,7 +203,9 @@ export async function startBrowserHost(options: BrowserHostOptions): Promise<Run
   ]);
 
   const appHeaders = { 'content-security-policy': appPolicy(config, browser, inlineScriptHashes(pageHtml)) };
-  const appServer = await startHttpServer({ host: options.app.host, port: options.app.port, handler: handler(app, () => appHeaders), log: options.log });
+  const hookHeaders = { 'content-security-policy': HOOK_WORKER_POLICY };
+  // A Worker is governed by the policy its own script came with, so the hook Worker's carries its own.
+  const appServer = await startHttpServer({ host: options.app.host, port: options.app.port, handler: handler(app, (path) => (path === `/${PATHS.hookWorker}` ? hookHeaders : appHeaders)), log: options.log });
   let sandboxServer: RunningServer;
   try {
     sandboxServer = await startHttpServer({
