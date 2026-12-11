@@ -405,3 +405,31 @@ test('24.1, L1 push: only a branch that is absent, or that this directory create
   assert.ok(again.ok && again.value.kind === 'Commit');
   assert.equal(again.value.reuse.kind, 'Some');
 });
+
+/** A pack of `count` entries made by `entry`, each a header and a zlib stream written without compression. */
+function manyEntries(count: number, entry: (index: number, offset: number) => Uint8Array): Uint8Array {
+  const parts: Uint8Array[] = [Uint8Array.of(0x50, 0x41, 0x43, 0x4b, 0, 0, 0, 2, (count >>> 24) & 255, (count >>> 16) & 255, (count >>> 8) & 255, count & 255)];
+  let offset = 12;
+  for (let index = 0; index < count; index++) {
+    const part = entry(index, offset);
+    parts.push(part);
+    offset += part.length;
+  }
+  const body = concatBytes(parts);
+  return concatBytes([body, createHash('sha1').update(body).digest()]);
+}
+
+function whole(content: Uint8Array): Uint8Array {
+  return concatBytes([Uint8Array.of(0x30 | content.length), ...zlibStored(content)]);
+}
+
+test('24.1 pack: a pack of many small objects is indexed in time linear in its size', () => {
+  // Found by fuzzing: each object was inflated into buffers of 96 KiB, so 200,000 objects of a few bytes took seventeen seconds.
+  const count = 200_000;
+  const pack = manyEntries(count, (index) => whole(utf8Encode(`${index}`)));
+  const started = performance.now();
+  const index = indexed(pack);
+  assert.ok(performance.now() - started < 10_000, `${Math.round(performance.now() - started)} ms`);
+  assert.equal(index.objects.size, count);
+  assert.equal(index.objects.has(objectId('blob', utf8Encode('199999'))), true);
+});
