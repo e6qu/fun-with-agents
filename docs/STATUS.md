@@ -203,8 +203,8 @@ capped at $3 in all and $0.50 per session.
   99.7% of those that ran to a result. No repository is now blocked by a missing distribution.
 - JavaScript, with `run_tests`'s Node resolution, built-ins and runner interfaces, and
   `npm_install` first: 14 of 18 ran at least partly (was 2), passing 4,479 tests. `npm_install`
-  succeeded in 17 of the 18; node-semver's stopped at a dependency that tap bundles, which it seems
-  to place twice.
+  succeeded in all 18, node-semver's after a fix that keeps what a bundling package's tarball
+  brings, as npm does (it had stopped at a dependency tap bundles).
 - The most common blockers: subprocesses (14 repositories), threads (11), JavaScript tests of
   build output (5), pytest plugins the test requirements do not name or that cannot be installed
   (5), Node built-ins (4) and extensions to compile (4); trio's `unsupported platform` stops jinja
