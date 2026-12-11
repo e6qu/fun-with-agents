@@ -211,7 +211,7 @@ review](SECURITY-REVIEW.md), have regression tests. Open:
 | V3 | Chromium and Firefox (Playwright's builds); not WebKit; Safari not run | SQLite 3.54 on OPFS (pool of access handles) in a Worker on a second origin, no cross-origin isolation, persists across loads. The host keeps the pool's files and retries an open for a bounded time; one tab per session. First open 10 to 12 s (mostly Pyodide), reload recovery about 1.5 s. `host-browser/spike/v3-opfs.ts`. WebKit refuses the sandbox origin's writes beyond a small quota |
 | V4 | Confirmed | Deno 2.9.6's SQLite passes the workspace tests in the `deno` CI job |
 | V5 | Node | 10,000 files, 50 MiB: grep in about 0.4 s cold, cache at 8 MiB. Process RSS is not bounded by the cache budget (SQLite and V8 allocate per read); to re-check on Cloudflare. `workspace-host/bench/v5.ts` |
-| V6 | Size confirmed; Cloudflare heap not measured | Core 85.2 KB of 150 KB; agent Worker 803.9 KB (browser) and 418.4 KB (Cloudflare) of 1 MB |
+| V6 | Size confirmed; Cloudflare heap not measured | Core 85.2 KB of 150 KB; agent Worker 799.4 KB (browser) and 418.4 KB (Cloudflare) of 1 MB |
 | V7 | Node | numpy imports from site-packages on the SQLite filesystem in a fresh interpreter |
 | V8 | Cooperative only | A deadline, and on Node a kill, through the interpreter's interrupt check, and a ceiling on wasm memory growth. Long C calls are not interrupted; the hard kill covers them (7.1). Memory outside the wasm heap is not capped |
 | V9 | **False on Node 24**; true on Node 25+ and Deno 2.9 with stated denials | Node 24 does not deny network, so Node 26 is required (P3). On Deno, imports from default hosts work without network permission, a bare `--deny-import` does nothing, and `localStorage` and the Cache API need no permission: the realm states each denial, names import hosts and checks itself at start (S6) |
@@ -549,7 +549,7 @@ four-core machine (2026-12-11). No budget is exceeded.
 | Budget | Measured | Limit |
 |---|---|---|
 | Core bundle, browser | 85.2 KB gzipped | 150 KB |
-| Agent Worker script, browser host | 803.9 KB gzipped, not minified | 1 MB |
+| Agent Worker script, browser host | 799.4 KB gzipped, not minified; the hook Worker's script, 91.6 KB, has no budget | 1 MB |
 | Realm Worker script, browser host | 1,992.1 KB gzipped, 6,762.1 KB as served; Pyodide not in it | 2.5 MB |
 | Agent Worker script, Cloudflare host | 418.4 KB gzipped, minified, both SDKs | 1 MB |
 | Filesystem page cache | 8 MiB in every shipped configuration | 8 MiB |
@@ -558,7 +558,7 @@ four-core machine (2026-12-11). No budget is exceeded.
 | Recovery, browser (Chromium) | 0.68 s scaled | 1 s |
 | Startup heap, Node | 20.36 MiB, 94% of the limit | baseline 20.72 MiB + 5% |
 | Startup heap, Deno | 14.48 MiB, 96% | baseline 14.38 MiB + 5% |
-| Startup heap, browser agent Worker | 3.86 MiB, 98% | baseline 3.75 MiB + 5% (Chromium 158), 3.67 MiB (153, CI) |
+| Startup heap, browser agent Worker | 3.85 MiB, 98%; the hook Worker's heap not counted | baseline 3.75 MiB + 5% (Chromium 158), 3.67 MiB (153, CI) |
 | Named sandbox process heap, Node | 13.25 MiB with four sessions joined (12.90 MiB with none) | 32 MiB |
 | Named sandbox process heap, Deno | 22.49 MiB with four sessions joined (22.15 MiB with none) | 32 MiB |
 | Workspace code on Cloudflare | 9.29 MB gzipped, numpy included | 10 MB |
