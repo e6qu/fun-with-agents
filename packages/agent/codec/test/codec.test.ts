@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ActorId, textPayload } from '@fwa/core';
-import type { Option, Payload } from '@fwa/core';
+import type { Option, Payload, TypeShape } from '@fwa/core';
 import {
   MAX_JSON_DEPTH,
   boolean,
@@ -244,4 +244,25 @@ test('D23: JSON nested deeper than the limit is a typed error at the root, not a
   // Brackets inside text are not nesting.
   const text = parseJson(string, JSON.stringify(`${'['.repeat(10_000)}"\\`));
   assert.equal(text.ok, true);
+});
+
+test('19.3: a schema naming a type twice at every level is read in time linear in its size, as one option per type', () => {
+  // Found by fuzzing: each type in a list read the whole schema again, so 681 bytes of nested lists took eight seconds.
+  let text = '{"type":"string"}';
+  for (let level = 0; level < 12; level++) text = `{"type":["array","array","array","array","array","array","array","array"],"items":${text}}`;
+  const started = performance.now();
+  const parsed = parseJsonSchema(text);
+  assert.ok(performance.now() - started < 1000);
+  let expected: TypeShape = { kind: 'String' };
+  for (let level = 0; level < 12; level++) expected = { kind: 'List', item: expected };
+  assert.deepEqual(parsed.ok ? parsed.value : parsed.error, expected);
+});
+
+test('19.3: a field named __proto__ is written to schema text and read back', () => {
+  // Found by fuzzing: assigned by name, the field set the prototype of the properties and was left out of the text.
+  const shape: TypeShape = { kind: 'Fields', fields: [{ name: '__proto__', shape: { kind: 'String' }, presence: 'Required', description: '' }] };
+  const text = toJsonSchema(shape);
+  assert.deepEqual(JSON.parse(text), { type: 'object', properties: JSON.parse('{"__proto__":{"type":"string"}}'), required: ['__proto__'], additionalProperties: false });
+  const parsed = parseJsonSchema(text);
+  assert.deepEqual(parsed.ok ? parsed.value : parsed.error, shape);
 });
