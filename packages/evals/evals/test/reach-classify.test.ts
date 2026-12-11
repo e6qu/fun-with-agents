@@ -61,6 +61,7 @@ test('a failure message names the blocker it points to', () => {
     ['Error: cannot import "node:zlib" in the sandbox: it is not yet in the sandbox', 'NodeBuiltin'],
     ['Error: crypto.generateKeyPairSync is not available in the sandbox: only hashes', 'NodeBuiltin'],
     ['Error: vi.useFakeTimers() is not available in the sandbox: timers run on the virtual clock', 'NodeTestFeature'],
+    ['Error: vi.setConfig() is not available in the sandbox: not yet in the sandbox; pass a timeout to the test instead', 'NodeTestFeature'],
     ['Error: expect(...).toMatchSnapshot() is not available in the sandbox: the sandbox keeps no snapshot files', 'NodeTestFeature'],
     ['Error: cannot import "ansi-styles" from /workspace/repo/source/index.js: there is no node_modules/ansi-styles in /workspace/repo/source or any directory above it', 'NpmPackage'],
     ['Error: cannot import "qunit" from /workspace/repo/test/index.js: there is no node_modules/qunit in /workspace/repo/test or any directory above it', 'OtherTestRunner'],

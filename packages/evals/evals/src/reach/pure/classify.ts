@@ -176,7 +176,7 @@ const RUNNER_PACKAGES = /^(vitest|@jest\/globals|jest|tap|tape|qunit|mocha|chai|
 const PROCESS_MODULES = /^node:(child_process|cluster)$/;
 const NETWORK_MODULES = /^node:(net|http|https|http2|dgram|dns|dns\/promises|tls)$/;
 /** The features of a test runner that the sandbox's says it lacks. */
-const RUNNER_FEATURES = /(Snapshot|snapshot|FakeTimers|fake timers|advanceTimers|runAllTimers|runOnlyPendingTimers|setSystemTime|\b(jest|vi)\.(mock|doMock|unmock|importActual|requireActual|importMock|requireMock|createMockFromModule)|mock\.(module|timers|property)|\.extend\(\)|expect\.poll|bench\(\)|inject\(\)|testdir|t\.(before|after)Each|intercept)/;
+const RUNNER_FEATURES = /(Snapshot|snapshot|FakeTimers|fake timers|advanceTimers|runAllTimers|runOnlyPendingTimers|setSystemTime|\b(jest|vi)\.(mock|doMock|unmock|importActual|requireActual|importMock|requireMock|createMockFromModule)|mock\.(module|timers|property)|\.extend\(\)|expect\.poll|setConfig|bench\(\)|inject\(\)|testdir|t\.(before|after)Each|intercept)/;
 
 /**
  * The blocker a failure points to. `modules` are the repository's own
