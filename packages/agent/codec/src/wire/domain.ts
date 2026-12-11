@@ -594,7 +594,9 @@ const workflowSpec: Codec<WorkflowSpec> = fields<WorkflowSpec>({
 
 /** MA7: a workflow that is not a valid graph does not parse. */
 export const workflow: Codec<Workflow> = {
-  shape: workflowSpec.shape,
+  get shape(): TypeShape {
+    return workflowSpec.shape;
+  },
   read: (input, path) => {
     const spec = workflowSpec.read(input, path);
     if (!spec.ok) return spec;

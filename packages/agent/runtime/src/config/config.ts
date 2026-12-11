@@ -6,6 +6,7 @@
 
 import { Count, IMAGE_MEDIA_TYPES, WorkspacePath, credentialInputs, err, sameSecretSource, hookFilterProblems, instructionFilePaths, isInstructionFileName, none, ok, patternProblem, some } from '@fwa/core';
 import type {
+  TypeShape,
   InstructionFiles,
   PromptTemplates,
   AgentParameters,
@@ -556,7 +557,9 @@ const exactRule: Codec<ExactRuleWire> = fields<ExactRuleWire>({ ...ruleBase, pat
  * and anything beneath it, or `pathExact`, that path alone (24.2).
  */
 const egressRule: Codec<EgressRule> = {
-  shape: { kind: 'Union', options: [prefixRule.shape, exactRule.shape] },
+  get shape(): TypeShape {
+    return { kind: 'Union', options: [prefixRule.shape, exactRule.shape] };
+  },
   read: (input, path) => {
     if (typeof input === 'object' && input !== null && 'pathExact' in input) {
       const parsed = exactRule.read(input, path);
@@ -586,7 +589,9 @@ const exactPath: Codec<{ readonly pathExact: string }> = fields<{ readonly pathE
 
 /** A path of a binding's scope, written as a rule writes its path: `{ "pathPrefix": ... }` or `{ "pathExact": ... }`. */
 const scopePath: Codec<RulePath> = {
-  shape: { kind: 'Union', options: [prefixPath.shape, exactPath.shape] },
+  get shape(): TypeShape {
+    return { kind: 'Union', options: [prefixPath.shape, exactPath.shape] };
+  },
   read: (input, path) => {
     if (typeof input === 'object' && input !== null && 'pathExact' in input) {
       const parsed = exactPath.read(input, path);

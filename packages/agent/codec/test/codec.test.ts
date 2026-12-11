@@ -10,7 +10,10 @@ import {
   fields,
   integer,
   list,
+  literal,
+  nonEmptyList,
   number,
+  oneOf,
   optional,
   parseJson,
   parseJsonSchema,
@@ -18,6 +21,7 @@ import {
   string,
   tagged,
   toJsonSchema,
+  withDefault,
 } from '../src/index.ts';
 import type { Codec } from '../src/index.ts';
 
@@ -71,6 +75,51 @@ test('3.8: a deferred codec is built once, at its first use, and its shape is th
     throw new Error('this codec cannot be built');
   });
   assert.throws(() => broken.read(1, '$'), /cannot be built/);
+});
+
+test('3.8: a shape is described when asked for, the same each time, and as the codec was written', () => {
+  type Item = { readonly kind: 'Note'; readonly text: string } | { readonly kind: 'Tick' };
+  type Outer = { readonly mode: 'on' | 'off'; readonly tags: readonly string[]; readonly count: Option<number>; readonly ratio: number; readonly items: readonly [Item, ...Item[]]; readonly fixed: 'x' };
+  const codec = fields<Outer>(
+    {
+      mode: oneOf(['on', 'off']),
+      tags: list(string),
+      count: optional(integer),
+      ratio: withDefault(number, 1),
+      items: nonEmptyList(tagged<Item, 'kind'>('kind', { Note: { text: string }, Tick: {} })),
+      fixed: literal('x'),
+    },
+    { mode: 'Whether it runs.' },
+  );
+  const tag = (value: string) => ({ name: 'kind', shape: { kind: 'Literal', value }, presence: 'Required', description: '' });
+  const expected = {
+    kind: 'Fields',
+    fields: [
+      { name: 'mode', shape: { kind: 'Union', options: [{ kind: 'Literal', value: 'on' }, { kind: 'Literal', value: 'off' }] }, presence: 'Required', description: 'Whether it runs.' },
+      { name: 'tags', shape: { kind: 'List', item: { kind: 'String' } }, presence: 'Required', description: '' },
+      { name: 'count', shape: { kind: 'Integer' }, presence: 'Optional', description: '' },
+      { name: 'ratio', shape: { kind: 'Number' }, presence: 'Optional', description: '' },
+      {
+        name: 'items',
+        shape: {
+          kind: 'List',
+          item: {
+            kind: 'Union',
+            options: [
+              { kind: 'Fields', fields: [tag('Note'), { name: 'text', shape: { kind: 'String' }, presence: 'Required', description: '' }] },
+              { kind: 'Fields', fields: [tag('Tick')] },
+            ],
+          },
+        },
+        presence: 'Required',
+        description: '',
+      },
+      { name: 'fixed', shape: { kind: 'Literal', value: 'x' }, presence: 'Required', description: '' },
+    ],
+  };
+  assert.deepEqual(codec.shape, expected);
+  assert.deepEqual(codec.shape, codec.shape);
+  assert.notEqual(codec.shape, codec.shape, 'a shape is not kept between asks');
 });
 
 test('malformed input yields a typed error naming the path', () => {

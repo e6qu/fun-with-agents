@@ -227,7 +227,7 @@ review](SECURITY-REVIEW.md), have regression tests. Open:
 | V3 | Chromium and Firefox (Playwright's builds); not WebKit; Safari not run | SQLite 3.54 on OPFS (pool of access handles) in a Worker on a second origin, no cross-origin isolation, persists across loads. The host keeps the pool's files and retries an open for a bounded time; one tab per session. First open 10 to 12 s (mostly Pyodide), reload recovery about 1.5 s. `host-browser/spike/v3-opfs.ts`. WebKit refuses the sandbox origin's writes beyond a small quota |
 | V4 | Confirmed | Deno 2.9.6's SQLite passes the workspace tests in the `deno` CI job |
 | V5 | Node | 10,000 files, 50 MiB: grep in about 0.4 s cold, cache at 8 MiB. Process RSS is not bounded by the cache budget (SQLite and V8 allocate per read); to re-check on Cloudflare. `workspace-host/bench/v5.ts` |
-| V6 | Size confirmed; Cloudflare heap not measured | Core 85.2 KB of 150 KB; agent Worker 799.4 KB (browser) and 418.4 KB (Cloudflare) of 1 MB |
+| V6 | Size confirmed; Cloudflare heap not measured | Core 85.4 KB of 150 KB; agent Worker 799.8 KB (browser) and 418.6 KB (Cloudflare) of 1 MB |
 | V7 | Node | numpy imports from site-packages on the SQLite filesystem in a fresh interpreter |
 | V8 | Cooperative only | A deadline, and on Node a kill, through the interpreter's interrupt check, and a ceiling on wasm memory growth. Long C calls are not interrupted; the hard kill covers them (7.1). Memory outside the wasm heap is not capped |
 | V9 | **False on Node 24**; true on Node 25+ and Deno 2.9 with stated denials | Node 24 does not deny network, so Node 26 is required (P3). On Deno, imports from default hosts work without network permission, a bare `--deny-import` does nothing, and `localStorage` and the Cache API need no permission: the realm states each denial, names import hosts and checks itself at start (S6) |
@@ -571,19 +571,19 @@ four-core machine (2026-12-11). No budget is exceeded.
 
 | Budget | Measured | Limit |
 |---|---|---|
-| Core bundle, browser | 85.2 KB gzipped | 150 KB |
-| Agent Worker script, browser host | 799.4 KB gzipped, not minified; the hook Worker's script, 91.6 KB, has no budget | 1 MB |
-| Realm Worker script, browser host | 1,992.1 KB gzipped, 6,762.1 KB as served; Pyodide not in it | 2.5 MB |
-| Agent Worker script, Cloudflare host | 418.4 KB gzipped, minified, both SDKs | 1 MB |
+| Core bundle, browser | 85.4 KB gzipped | 150 KB |
+| Agent Worker script, browser host | 799.8 KB gzipped, not minified; the hook Worker's script, 92.0 KB, has no budget | 1 MB |
+| Realm Worker script, browser host | 1,992.5 KB gzipped, 6,763.6 KB as served; Pyodide not in it | 2.5 MB |
+| Agent Worker script, Cloudflare host | 418.6 KB gzipped, minified, both SDKs | 1 MB |
 | Filesystem page cache | 8 MiB in every shipped configuration | 8 MiB |
-| Recovery, 10,000 events, Node | 0.81 s scaled (1.12 s here) | 1 s |
-| Recovery, Deno | 0.43 s scaled | 1 s |
-| Recovery, browser (Chromium) | 0.68 s scaled | 1 s |
-| Startup heap, Node | 20.36 MiB, 94% of the limit | baseline 20.72 MiB + 5% |
-| Startup heap, Deno | 14.48 MiB, 96% | baseline 14.38 MiB + 5% |
-| Startup heap, browser agent Worker | 3.85 MiB, 98%; the hook Worker's heap not counted | baseline 3.75 MiB + 5% (Chromium 158), 3.67 MiB (153, CI) |
-| Named sandbox process heap, Node | 13.25 MiB with four sessions joined (12.90 MiB with none) | 32 MiB |
-| Named sandbox process heap, Deno | 22.49 MiB with four sessions joined (22.15 MiB with none) | 32 MiB |
+| Recovery, 10,000 events, Node | 0.82 s scaled (1.85 s here) | 1 s |
+| Recovery, Deno | 0.48 s scaled | 1 s |
+| Recovery, browser (Chromium) | 0.78 s scaled | 1 s |
+| Startup heap, Node | 19.95 MiB, 95% of the limit | baseline 19.95 MiB + 5% |
+| Startup heap, Deno | 14.02 MiB, 95% | baseline 14.02 MiB + 5% |
+| Startup heap, browser agent Worker | 3.62 MiB, 95%; the hook Worker's heap not counted | baseline 3.62 MiB + 5% (Chromium 158), 3.67 MiB (153, CI) |
+| Named sandbox process heap, Node | 12.87 MiB with four sessions joined (12.54 MiB with none) | 32 MiB |
+| Named sandbox process heap, Deno | 22.09 MiB with four sessions joined (21.79 MiB with none) | 32 MiB |
 | Workspace code on Cloudflare | 9.29 MB gzipped, numpy included | 10 MB |
 | Agent Durable Object steady heap | Not measured: local workerd reports no isolate heap | 64 MB |
 | Workspace isolate heap | Not measured, the same | 112 MB |
@@ -598,6 +598,20 @@ four-core machine (2026-12-11). No budget is exceeded.
   bytecode alive (about 290 KB here). About 150 KB of the browser figure is "(script line ends)",
   which V8 keeps only while DevTools is attached, as during the measurement; it is in the baseline
   too.
+- **A codec describes its shape only when asked** (2026-12-11), and a session keeps only the outline
+  of its self-manifest, not the manifest's schemas. A session parses with over a thousand codecs
+  and needs few shapes: the tools' schemas and the manifest's, each asked for once. Holding them
+  all from load was about 235 KB of the browser agent's heap, in a heap snapshot: plain objects
+  fell from 279 to 111 KiB and their arrays of fields from 164 to 71 KiB. The browser figure went
+  from 3.85 to 3.62 MiB; Node from 20.46 to 19.95 MiB, Deno from 14.48 to 14.02 MiB. The three
+  baselines were recorded again with `--record-heap-baseline`; Chromium 153's, which CI uses, was
+  not, so CI may note that its heap is below that baseline by more than the tolerance.
+- **What the browser figure is now**, by a heap snapshot (3.66 MiB of objects): code 1.76 MiB
+  (machine code 555 KiB, bytecode 216 KiB, "(script line ends)" 162 KiB, the rest scope and
+  feedback data), object shapes 409 KiB, strings 363 KiB, the browser's bindings 358 KiB, arrays
+  309 KiB, objects 241 KiB, closures 228 KiB. The largest single pieces are SQLite's module
+  (about 230 KiB of code and 150 KiB of objects) and the source list of `/self` (79 KiB), which
+  the session uses.
 - **Times are scaled** to a reference machine (four cores of a 2.3 GHz Xeon) by timing a fixed
   piece of work; repeated runs differ by about a tenth.
 - **How 3.8 is read where it is silent**: sizes that travel are decimal and gzip at its highest

@@ -13,7 +13,7 @@
 // carry it.
 
 import { LOG_LEVELS, SIGNAL_COMPONENTS, SpanId, TraceId, err, ok } from '@fwa/core';
-import type { BrandError, LogLevel, NonEmptyArray, MetricPoint, MetricTotal, Option, Result, Signal, SignalAttribute, SignalComponent, SignalKind, SignalQuery, SignalValue, SpanKind, SpanStatus, TraceContext } from '@fwa/core';
+import type { BrandError, LogLevel, NonEmptyArray, MetricPoint, MetricTotal, Option, Result, Signal, SignalAttribute, SignalComponent, SignalKind, SignalQuery, SignalValue, SpanKind, SpanStatus, TraceContext, TypeShape } from '@fwa/core';
 import { boolean, deferred, fields, integer, list, nonEmptyList, number, oneOf, optional, parseError, parseJson, refine, string, tagged } from '../combinators/codec.ts';
 import type { Codec, ParseError } from '../combinators/codec.ts';
 
@@ -256,7 +256,9 @@ const numberPointFields = fields<Omit<NumberPoint, 'value'>>({ attributes, start
 
 /** A NumberDataPoint: its value is `asInt` (decimal text) or `asDouble`, whichever the number is. */
 const numberPoint: Codec<NumberPoint> = {
-  shape: numberPointFields.shape,
+  get shape(): TypeShape {
+    return numberPointFields.shape;
+  },
   read: (input, path) => {
     if (!isRecord(input)) return err(parseError(path, 'a data point', input));
     const { asInt, asDouble, ...rest } = input;
@@ -323,7 +325,9 @@ const metricHead = fields<Omit<OtlpMetric, 'data'>>({ name: string, description:
 
 /** A Metric: name, description and unit, and its data under the key of its kind. */
 const otlpMetric: Codec<OtlpMetric> = {
-  shape: metricHead.shape,
+  get shape(): TypeShape {
+    return metricHead.shape;
+  },
   read: (input, path) => {
     if (!isRecord(input)) return err(parseError(path, 'a metric', input));
     const { gauge, sum, histogram, ...rest } = input;

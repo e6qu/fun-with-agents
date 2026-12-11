@@ -236,11 +236,22 @@ const SELF = actorId('self');
 const BUGS = actorId('bugs');
 
 /**
+ * What the self graph reads of the manifest. Not its schemas: the shapes of
+ * every message, event, effect and setting, which a session that kept them
+ * would hold for as long as it is open (3.8).
+ */
+export type BuildOutline = Pick<SelfManifest, 'identity' | 'packages' | 'executors' | 'tools' | 'pythonPackages' | 'documents' | 'source'>;
+
+function buildOutline(manifest: BuildOutline): BuildOutline {
+  return { identity: manifest.identity, packages: manifest.packages, executors: manifest.executors, tools: manifest.tools, pythonPackages: manifest.pythonPackages, documents: manifest.documents, source: manifest.source };
+}
+
+/**
  * What the build is, from its manifest: identity, packages, executors, tools,
  * documents and source files. The shapes of its messages and its budgets are
  * not triples and stay in `/self/manifest.json`.
  */
-export function manifestFacts(manifest: SelfManifest, at: Millis): readonly Fact[] {
+export function manifestFacts(manifest: BuildOutline, at: Millis): readonly Fact[] {
   const provenance: Provenance = { agent: SELF, conversation: SELF, event: seq(0, 'the self-manifest'), at };
   const build = concept(`${manifest.identity.name} ${manifest.identity.version}`);
   const facts: Fact[] = [];
@@ -341,14 +352,15 @@ const WHOLE_LOG = Number.MAX_SAFE_INTEGER;
 export interface SystemGraphSources {
   readonly store: Store;
   readonly directory: ActorId;
-  readonly manifest: SelfManifest;
+  /** The whole manifest may be given: only its outline is kept. */
+  readonly manifest: BuildOutline;
   /** When this session was opened: the time the manifest's facts carry. */
   readonly openedAt: Millis;
   /** Needed to rebuild a workflow's actor so that its log can be folded; folding uses none of them. */
   readonly workflowDeadlines: WorkflowParameters['deadlines'];
 }
 
-function workflowRecords(sources: SystemGraphSources): readonly WorkflowRecord[] {
+function workflowRecords(sources: Pick<SystemGraphSources, 'store' | 'workflowDeadlines'>): readonly WorkflowRecord[] {
   const { store } = sources;
   const records: WorkflowRecord[] = [];
   for (const actor of store.listActors()) {
@@ -385,7 +397,9 @@ function workflowRecords(sources: SystemGraphSources): readonly WorkflowRecord[]
  * opened, which is before any agent runs.
  */
 export function systemGraphs(sources: SystemGraphSources): readonly SystemGraph[] {
-  const { store, directory } = sources;
+  // The graphs' closures hold these, and not `sources`, which may carry the whole manifest.
+  const { store, directory, openedAt, workflowDeadlines } = sources;
+  const outline = buildOutline(sources.manifest);
   const position = (actor: ActorId): string => {
     const last = store.lastSeq(actor);
     return last.kind === 'Some' ? String(last.value) : 'empty';
@@ -421,7 +435,7 @@ export function systemGraphs(sources: SystemGraphSources): readonly SystemGraph[
             .filter((actor) => actor.kind === 'Workflow')
             .map((actor) => `${actor.id}:${position(actor.id)}`)
             .join(' '),
-        () => workflowRecords(sources).flatMap(workflowFacts),
+        () => workflowRecords({ store, workflowDeadlines }).flatMap(workflowFacts),
       ),
     },
     {
@@ -431,7 +445,7 @@ export function systemGraphs(sources: SystemGraphSources): readonly SystemGraph[
       // The manifest does not change while the session is open, so the version never does.
       index: computedIndex(
         () => 'the running build',
-        () => manifestFacts(sources.manifest, sources.openedAt),
+        () => manifestFacts(outline, openedAt),
       ),
     },
     {
