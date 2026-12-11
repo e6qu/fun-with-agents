@@ -141,6 +141,9 @@
       "origin": "http://127.0.0.1:8789"
     }
   },
+  "server": {
+    "maxConnections": 64
+  },
   "observability": {
     "directory": "signals",
     "levels": {

@@ -641,6 +641,9 @@
       }
     ]
   },
+  "server": {
+    "maxConnections": 64
+  },
   "browser": {
     "kind": "Browser",
     "appOrigin": "http://127.0.0.1:8787",

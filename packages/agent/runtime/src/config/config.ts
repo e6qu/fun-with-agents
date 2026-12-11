@@ -317,7 +317,7 @@ export interface GitConfig {
 // The configuration is made of sections (29.2), each the settings of one part.
 // A part that is used alone is given a file with only its own sections and
 // refuses any other: `fwa sandbox create` the realm settings, `fwa relay` the
-// egress and browser settings. The session's file has every section.
+// egress, browser and server settings. The session's file has every section.
 
 /** Roles and policy: the role catalogue, the tools' calling styles and limits, the hooks and the decision service. */
 export interface PolicySettings {
@@ -359,6 +359,17 @@ export interface EgressSettings {
 /** `fwa egress serve` (29.3): for each role and route, what is done with another agent's model call that sets no output limit. */
 export interface EgressServeSettings {
   readonly egressServe: { readonly missingOutputLimit: readonly RoleOutputLimits[] };
+}
+
+/**
+ * The HTTP server of `fwa serve`, `fwa relay`, `fwa egress serve` and the
+ * browser host's development server (21.4, C1.2): how many connections it
+ * holds open at once. One more is answered 503 and closed, a warning is
+ * logged and `fwa.server.connections.refused` counts it. Idle connections
+ * kept for reuse, WebSockets and followed streams all count.
+ */
+export interface ServerSettings {
+  readonly server: { readonly maxConnections: Count };
 }
 
 /** Whether the agent runs in a browser, on which origins, and how it reaches its models (11, 24.4). */
@@ -480,14 +491,14 @@ export interface ProjectConfig {
   readonly protectedPaths: readonly ProjectProtectedPath[];
 }
 
-/** What `fwa relay` takes: the egress settings, the browser settings, and where the relay's own signals go. */
-export interface RelaySettings extends EgressSettings, BrowserSettings, ObservabilitySettings {}
+/** What `fwa relay` takes: the egress settings, the browser settings, its server's, and where the relay's own signals go. */
+export interface RelaySettings extends EgressSettings, BrowserSettings, ServerSettings, ObservabilitySettings {}
 
 /** What `fwa sandbox create` takes: the realm settings, and where the sandbox process's signals go. */
 export interface SandboxFileSettings extends RealmSettings, ObservabilitySettings {}
 
 /** The session's configuration: every section. */
-export interface Config extends PolicySettings, EgressSettings, EgressServeSettings, BrowserSettings, RunSettings, RealmSettings, ContextSettings, ImprovementSettings, ExtensionSettings, ToolSettings, ProjectSettings, ObservabilitySettings {}
+export interface Config extends PolicySettings, EgressSettings, EgressServeSettings, ServerSettings, BrowserSettings, RunSettings, RealmSettings, ContextSettings, ImprovementSettings, ExtensionSettings, ToolSettings, ProjectSettings, ObservabilitySettings {}
 
 function scope<T>(item: Codec<T>): Codec<Scope<T>> {
   return tagged<Scope<T>, 'kind'>('kind', { Any: {}, Only: { values: nonEmptyList(item) } });
@@ -792,6 +803,8 @@ const egressServeFields: FieldCodecs<EgressServeSettings> = {
   egressServe: fields({ missingOutputLimit: list(fields<RoleOutputLimits>({ role: wire.roleName, anthropic: missingOutputLimit, openai: missingOutputLimit })) }),
 };
 
+const serverFields: FieldCodecs<ServerSettings> = { server: fields({ maxConnections: wire.count }) };
+
 const browserFields: FieldCodecs<BrowserSettings> = {
   browser: tagged<BrowserSetting, 'kind'>('kind', {
     NoBrowser: {},
@@ -872,20 +885,21 @@ const observabilityFields: FieldCodecs<ObservabilitySettings> = { observability:
 /** The realm settings alone, with the observability section: the file `fwa sandbox create` takes. */
 export const realmSettingsCodec: Codec<SandboxFileSettings> = fields<SandboxFileSettings>({ ...realmFields, ...observabilityFields });
 
-/** The egress and browser settings alone, with the observability section: the file `fwa relay` takes. */
-export const relaySettingsCodec: Codec<RelaySettings> = fields<RelaySettings>({ ...egressFields, ...browserFields, ...observabilityFields });
+/** The egress, browser and server settings alone, with the observability section: the file `fwa relay` takes. */
+export const relaySettingsCodec: Codec<RelaySettings> = fields<RelaySettings>({ ...egressFields, ...browserFields, ...serverFields, ...observabilityFields });
 
 /** The keys of the realm settings: what a file for `fwa sandbox create` has, and all it may have. */
 export const REALM_SECTIONS: readonly string[] = [...Object.keys(realmFields), ...Object.keys(observabilityFields)];
 
-/** The keys of the egress and browser settings: what a file for `fwa relay` has, and all it may have. */
-export const RELAY_SECTIONS: readonly string[] = [...Object.keys(egressFields), ...Object.keys(browserFields), ...Object.keys(observabilityFields)];
+/** The keys of the egress, browser and server settings: what a file for `fwa relay` has, and all it may have. */
+export const RELAY_SECTIONS: readonly string[] = [...Object.keys(egressFields), ...Object.keys(browserFields), ...Object.keys(serverFields), ...Object.keys(observabilityFields)];
 
 /** The session's configuration: the sections composed, in the order a file lists them. */
 export const configCodec: Codec<Config> = fields<Config>({
   ...policyFields,
   ...egressFields,
   ...egressServeFields,
+  ...serverFields,
   ...browserFields,
   ...runFields,
   ...realmFields,
@@ -1156,6 +1170,7 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   problems.push(...checkExtensions(config, manifest));
   problems.push(...checkBrowserSettings(config));
   problems.push(...checkEgressSettings(config));
+  problems.push(...checkServerSettings(config));
   for (const problem of checkOutputLimits(config.egressServe.missingOutputLimit, config.roles, config.egress)) problems.push(`egressServe.missingOutputLimit: ${describeOutputLimitProblem(problem)}`);
   problems.push(...checkDelegatedEgress(config));
   problems.push(...checkSelfImprovement(config));
@@ -1364,10 +1379,16 @@ export function parseRealmSettings(text: string): Result<SandboxFileSettings, Co
   return parseSections(realmSettingsCodec, 'realm settings', REALM_SECTIONS, checkRealmSettings, text);
 }
 
-/** The egress and browser settings alone, as `fwa relay` is given them, checked as the session's parser checks them. */
+/** What the server settings must be, in a session's configuration and in the file `fwa relay` takes. */
+function checkServerSettings(settings: ServerSettings): readonly string[] {
+  // A server that may hold no connection serves nobody.
+  return settings.server.maxConnections < 1 ? ['server.maxConnections must be at least 1'] : [];
+}
+
+/** The egress, browser and server settings alone, as `fwa relay` is given them, checked as the session's parser checks them. */
 export function parseRelaySettings(text: string): Result<RelaySettings, ConfigError> {
-  const check = (settings: RelaySettings): readonly string[] => [...checkBrowserSettings(settings), ...checkEgressSettings(settings)];
-  return parseSections(relaySettingsCodec, 'egress and browser settings', RELAY_SECTIONS, check, text);
+  const check = (settings: RelaySettings): readonly string[] => [...checkBrowserSettings(settings), ...checkEgressSettings(settings), ...checkServerSettings(settings)];
+  return parseSections(relaySettingsCodec, 'egress, browser and server settings', RELAY_SECTIONS, check, text);
 }
 
 /** The realm settings of a session's configuration, as the file `fwa sandbox create` takes. */
@@ -1381,9 +1402,9 @@ export function realmSettingsJson(config: SandboxFileSettings): string {
   });
 }
 
-/** The egress and browser settings of a session's configuration, as the file `fwa relay` takes. */
+/** The egress, browser and server settings of a session's configuration, as the file `fwa relay` takes. */
 export function relaySettingsJson(config: RelaySettings): string {
-  return relaySettingsCodec.encode({ egress: config.egress, secrets: config.secrets, browser: config.browser, observability: config.observability });
+  return relaySettingsCodec.encode({ egress: config.egress, secrets: config.secrets, browser: config.browser, server: config.server, observability: config.observability });
 }
 
 const HIDDEN_QUESTION = { instructions: '[not shown]', yes: '[not shown]', no: '[not shown]' } as const;

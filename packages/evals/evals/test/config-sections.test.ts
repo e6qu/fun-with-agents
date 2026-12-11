@@ -66,14 +66,14 @@ test("29.2: the realm settings parser refuses each missing setting of its own se
   assert.match(problem(parseConfig(exampleConfig(DEFAULT_EXAMPLE).replace(/"sandboxIdleStopMs": \d+/, '"sandboxIdleStopMs": 10'), hostToolRegistry().descriptors)), /sandboxIdleStopMs is 10/);
 });
 
-test('29.2: a file of the egress and browser settings alone parses, is the same settings as its session configuration, and is checked as the session parser checks them', () => {
+test('29.2: a file of the egress, browser and server settings alone parses, is the same settings as its session configuration, and is checked as the session parser checks them', () => {
   const text = exampleSections(BROWSER_RELAY, RELAY_SECTIONS);
   const relay = parseRelaySettings(text);
   assert.ok(relay.ok, problem(relay));
   assert.equal(relaySettingsJson(relay.value), relaySettingsJson(session(exampleConfig(BROWSER_RELAY))));
   assert.ok(parseRelaySettings(relaySettingsJson(relay.value)).ok);
   for (const section of RELAY_SECTIONS) assert.match(problem(parseRelaySettings(without(text, section))), new RegExp(`\\$\\.${section}: expected a value, found nothing`), section);
-  assert.match(problem(parseRelaySettings(exampleConfig(BROWSER_RELAY))), /"roles" is not one of the egress and browser settings/);
+  assert.match(problem(parseRelaySettings(exampleConfig(BROWSER_RELAY))), /"roles" is not one of the egress, browser and server settings/);
   // Section 11 and 24.4, as the session parser says them.
   const oneOrigin = JSON.parse(text) as { browser: { sandboxOrigin: string; appOrigin: string } };
   oneOrigin.browser.sandboxOrigin = oneOrigin.browser.appOrigin;

@@ -205,7 +205,7 @@ export async function startBrowserHost(options: BrowserHostOptions): Promise<Run
   const appHeaders = { 'content-security-policy': appPolicy(config, browser, inlineScriptHashes(pageHtml)) };
   const hookHeaders = { 'content-security-policy': HOOK_WORKER_POLICY };
   // A Worker is governed by the policy its own script came with, so the hook Worker's carries its own.
-  const appServer = await startHttpServer({ host: options.app.host, port: options.app.port, handler: handler(app, (path) => (path === `/${PATHS.hookWorker}` ? hookHeaders : appHeaders)), log: options.log });
+  const appServer = await startHttpServer({ host: options.app.host, port: options.app.port, handler: handler(app, (path) => (path === `/${PATHS.hookWorker}` ? hookHeaders : appHeaders)), log: options.log, maxConnections: config.server.maxConnections });
   let sandboxServer: RunningServer;
   try {
     sandboxServer = await startHttpServer({
@@ -214,6 +214,7 @@ export async function startBrowserHost(options: BrowserHostOptions): Promise<Run
       // A Worker is governed by the policy its own script came with, so the realm's script carries the stricter one.
       handler: handler(sandbox, (path) => ({ 'content-security-policy': path === `/${PATHS.realmWorker}` ? policies.realm : policies.frame })),
       log: options.log,
+      maxConnections: config.server.maxConnections,
     });
   } catch (cause) {
     await appServer.close();

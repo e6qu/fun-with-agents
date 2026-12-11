@@ -1261,6 +1261,9 @@
       }
     ]
   },
+  "server": {
+    "maxConnections": 64
+  },
   "browser": {
     "kind": "NoBrowser"
   },

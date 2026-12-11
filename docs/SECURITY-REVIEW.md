@@ -282,7 +282,7 @@ waits for that client (RFC 6455 5.5.3); unread bytes gather in a buffer that gro
 Tests: `host-node/test/websocket-frames.test.ts`, `websocket-limits.test.ts`. Commit `9aa20e6`.
 Since (2026-12-01), at most sixteen channels may wait for their `Hello`; one more is closed with
 1013 (`evals/test/server-channel.test.ts`). The early calls a waiting channel holds were bounded in
-C1.2; the HTTP routes' connections are still not limited.
+C1.2, and the HTTP routes' connections since (C1.2).
 
 #### W2. A program could leave code in `site-packages` that every later Python program ran (low, fixed)
 
@@ -485,8 +485,20 @@ W1 left each waiting channel 64 early calls of up to 1 MiB each, held while its 
 
 **Done.** The early calls together may come to at most 1 MiB of characters; one more closes the
 channel with a policy violation (`runtime/src/client/client-channel.ts`). Test:
-`evals/test/server-channel.test.ts`. **Not done, for the owner:** the HTTP routes still have no
-limit on connections.
+`evals/test/server-channel.test.ts`.
+
+**Done (2026-12-11): a limit on the HTTP routes' connections.** Any number of connections could be
+opened to the HTTP routes, each holding a socket and its buffers. Now the server of `fwa serve`,
+`serve --sessions`, `fwa relay`, `fwa egress serve` and the browser host's servers holds at most
+`server.maxConnections` connections at once, a required setting of the configuration and of the
+relay's file. One more is answered `503 Service Unavailable` with a body saying why and closed
+before its request is read; each refusal is counted in `fwa.server.connections.refused` and the
+first of a run of refusals is logged as a warning. A WebSocket whose client closes its side is now
+closed, so a half-closed channel no longer holds a place (`host-node/src/server/server.ts`,
+`host-node/src/websocket/websocket.ts`). Test: `host-node/test/server-connections.test.ts`, on Node
+and Deno. **Not done:** slow clients can still take every place until they are closed, and how
+long a connection may take to send its request is left to `node:http`'s own timeouts (Deno's may not
+apply them); the Cloudflare host does not read the setting, its connections being the platform's.
 
 #### C1.3. The vendors' SDKs read variables of their own (low, fixed)
 

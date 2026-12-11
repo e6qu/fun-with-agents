@@ -233,7 +233,10 @@ FWA_TOKEN=$(openssl rand -hex 24) ANTHROPIC_API_KEY=... fwa serve --config examp
 ```
 
 Open `http://127.0.0.1:8080/#token=<the token>`, or the page without it and give it the token. It is
-plain HTTP: put it behind TLS before listening anywhere but loopback. The page is one workbench: the
+plain HTTP: put it behind TLS before listening anywhere but loopback. The server holds at most
+`server.maxConnections` connections at once (64 in the examples), each tab's WebSocket and idle
+connections included; one more is answered 503 and logged, so raise it if many pages share one
+server. The same setting limits `fwa relay`, `fwa egress serve` and `fwa-browser serve`. The page is one workbench: the
 side bar shows the agents as a tree (Alt+1) or the files (Alt+2); the centre has the open agent's
 chat and tabs for diffs, files, the Graph, Logs, Traces, Metrics and Decisions; the Review side bar
 (Ctrl+Alt+B) has Changes, Turns and the Plan; the bottom panel (Ctrl+\`) has the agent's runs and

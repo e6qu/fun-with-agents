@@ -2493,6 +2493,14 @@ files as a tree. Bug records and pull requests link back to the conversations th
   Every request carries a bearer token, compared by digest in constant time. No cookies,
   no cross-origin headers. The server does not terminate TLS: off loopback it belongs
   behind something that does.
+- **Connections.** The server holds at most `server.maxConnections` connections at once,
+  a required setting of the configuration (and of the relay's file): idle ones kept for
+  reuse, WebSockets and followed streams all count. One more is answered `503 Service
+  Unavailable`, with a body saying why, and closed before its request is read; it is
+  counted in `fwa.server.connections.refused`, and the first refusal after the server
+  was under its limit is a warning. The same limit holds for `serve --sessions`, `fwa
+  relay`, `fwa egress serve` and the browser host's servers. A WebSocket whose client
+  closes its side is closed, so a half-closed channel does not keep a place (C1.2).
 - **Over a WebSocket** at `/v3/channel`, beside the HTTP routes on Node and Deno, each
   message is one call or one reply (`ChannelCall`, `ChannelReply`).
   - The first message is `Hello` with the token, compared as over HTTP; nothing else is
@@ -2936,7 +2944,7 @@ clock here that is behind the issuer's); a stored secret never is.
 | Browser, `local-key` | The app origin's private files (`secrets.store: "AppOriginStorage"`) | The app origin; the sandbox origin cannot see it |
 
 **The relay, as built.** `fwa relay` is a command of the Node host, started with a
-file of the egress, secrets, browser and observability settings only (`examples/relay.json`). It
+file of the egress, secrets, browser, server and observability settings only (`examples/relay.json`). It
 reads the secrets from its own
 environment and runs no session.
 
@@ -4684,6 +4692,8 @@ bound secret never appears in a signal.
   - Realm: `fwa.realm.runs`, `fwa.realm.duration`.
   - Egress and budgets: `fwa.egress.requests`, `fwa.egress.denials`,
     `fwa.budget.used`, `fwa.budget.remaining`.
+  - Servers: `fwa.server.requests`, and `fwa.server.connections.refused` past
+    `server.maxConnections` (21.4).
   - `fwa.mailbox.depth`, and `process.memory.usage`, sampled every ten seconds by a
     long-running process.
 - **The agent's view.** `self_traces` returns the session's last spans in the flat

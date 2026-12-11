@@ -784,6 +784,9 @@ export function exampleConfig(options: ExampleOptions): string {
         ],
       },
       egressServe: { missingOutputLimit },
+      // C1.2: the connections a server of this configuration holds at once (`serve`, `relay`, `egress serve`, the browser
+      // host's two origins); one more is answered 503. A page holds a few, a WebSocket and a followed stream among them.
+      server: { maxConnections: 64 },
       browser: options.browser,
       bounds: {
         modelTurnsPerUserTurn: options.modelTurnsPerUserTurn,

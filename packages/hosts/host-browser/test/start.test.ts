@@ -26,7 +26,7 @@ const config = (browser: ExampleOptions['browser']): string => exampleConfig({ .
 const withRelay = config({ kind: 'Browser', appOrigin: APP, sandboxOrigin: SANDBOX, modelAccess: { kind: 'relay', origin: RELAY } });
 const withLocalKey = config({ kind: 'Browser', appOrigin: APP, sandboxOrigin: SANDBOX, modelAccess: { kind: 'local-key' } });
 const notForBrowser = exampleConfig(DEFAULT_EXAMPLE);
-/** What `fwa relay` is given: the egress and browser settings alone (29.2). */
+/** What `fwa relay` is given: the egress, browser and server settings alone (29.2). */
 const relayFile = (browser: ExampleOptions['browser']): string => exampleSections({ ...DEFAULT_EXAMPLE, browser }, RELAY_SECTIONS);
 const relayWithRelay = relayFile({ kind: 'Browser', appOrigin: APP, sandboxOrigin: SANDBOX, modelAccess: { kind: 'relay', origin: RELAY } });
 
@@ -70,10 +70,10 @@ test('24.4: the relay refuses to start for a configuration that does not use a r
 });
 
 test("29.2: the relay takes a file with only its own sections, and refuses a session's whole configuration rather than reading part of it", async () => {
-  await assert.rejects(relay(withRelay), /"roles" is not one of the egress and browser settings, and this file takes only those: egress, secrets, browser/);
+  await assert.rejects(relay(withRelay), /"roles" is not one of the egress, browser and server settings, and this file takes only those: egress, secrets, browser, server/);
   const extra = JSON.parse(relayWithRelay) as { [section: string]: unknown };
   extra['workingDirectory'] = '/workspace';
-  await assert.rejects(relay(JSON.stringify(extra)), /"workingDirectory" is not one of the egress and browser settings/);
+  await assert.rejects(relay(JSON.stringify(extra)), /"workingDirectory" is not one of the egress, browser and server settings/);
 });
 
 test('29.2, principle 3: every setting of the relay\'s own sections is required', async () => {

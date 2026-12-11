@@ -74,7 +74,7 @@ New chunks written for a one-line edit in mid-file:
 | Part | Notes and tests |
 |---|---|
 | The command line `fwa` (`host-node/src/cli/cli.ts`; `fwa help`) | `run`, `chat`, `log`, `record`, `records`, `decisions`, `serve`, `relay`, `sandbox`, `import`, `diff`, `export`, `turns`, `rewind`, `policy`, `logs`, `traces`, `metrics`, `sessions`, `rpc`, `acp`, `mcp serve`, `egress serve` |
-| Server mode and the web client (21.4, 32): client protocol v3 over HTTP and a WebSocket at `/v3/channel`. Node and Deno | At most sixteen connections wait for their token; one more is closed with 1013. The views are as DESIGN 32.3's "As built" says |
+| Server mode and the web client (21.4, 32): client protocol v3 over HTTP and a WebSocket at `/v3/channel`. Node and Deno | The HTTP routes hold at most `server.maxConnections` connections at once; one more is answered 503, logged and counted, for `serve`, `serve --sessions`, `relay`, `egress serve` and the browser host's servers (C1.2; `host-node/test/server-connections.test.ts`, Node and Deno). At most sixteen connections wait for their token; one more is closed with 1013. The views are as DESIGN 32.3's "As built" says |
 | A directory of sessions (32.6): `fwa serve --sessions [--sandboxes]`, the home at `/`, pins, the Sessions side bar, shared workspaces. Node only | `evals/test/server-home.test.ts`; in Chromium `evals/test-browser/sessions-home.test.ts`, axe in `test-a11y/sessions-home.test.ts`. A real shared workspace was made, joined by two sessions and reopened after a restart by hand only. The demo's sessions: `host-browser/test-browser/demo-sessions.test.ts` |
 | The user's shells (32.5, D58, D59): a tab group of the bottom panel running the sandbox's shell. Node, Deno and Chromium | `evals/test/server-terminal.test.ts` (Node and Deno), `host-node/test/realm-kill.test.ts`, `ui-web/test/terminals.test.ts`; in Chromium `evals/test-browser/web-client-terminals.test.ts`, `host-browser/test-browser/demo-terminals.test.ts`, `serve-terminals.test.ts`; axe and keyboard in the `test-a11y` files of the same names |
 | The design system and the workbench (32.1, 32.2, UI1 to UI3, D57, D59) | Every component and the token scales have a story. `pnpm run test:a11y` runs axe on every story and view in both schemes at 1280 and 320 pixels with each overlay open, keyboard tests, and checks of target size, focus contrast, text spacing and 200% text, in Chromium. No screen reader or real phone was used |
@@ -953,8 +953,7 @@ limits only the platform applies, are later work.
    suites would take about 470 KB and 46 files, and would let the agent run them on its checkout
    (V11).
 2. **Open security findings that need the owner**: W4's rest (a fresh user per side and per
-   evaluation), W7 (a ruleset requiring the protected-path workflow), and a limit on the HTTP
-   routes' connections (C1.2).
+   evaluation) and W7 (a ruleset requiring the protected-path workflow).
 
 ## The actor contract
 
