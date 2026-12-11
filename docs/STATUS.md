@@ -430,10 +430,20 @@ already describes is not repeated.
   to `deadlines.runHook`. A thread with no answer `processKillGraceMs` past a hook's deadline is
   ended and replaced. `test/hook-thread.test.ts` (Node and Deno), `test-node/cli-session.test.ts`,
   `test-node/cli-interop.test.ts`.
-- **In the browser and on Cloudflare, a program hook runs on the agent's thread**: while one runs,
-  what the page sends the agent's Worker, or a request to the Durable Object, waits for it, up to
-  `deadlines.runHook`. The browser could give hooks a Worker of their own; a Durable Object has no
-  thread to give them.
+- **In the browser, program hooks run on a Worker of their own** (H3), which the agent's Worker
+  starts and hands QuickJS's bytes to compile there. Hooks run one at a time in the order asked for,
+  with the same queue as the Node thread (`host-node/src/session/hook-queue.ts`); a hook Worker with
+  no answer `processKillGraceMs` past a hook's deadline is ended, the hook times out and the next
+  hook gets a new Worker; a hook Worker that fails answers each waiting hook with the reason.
+  `host-browser/test-browser/hook-worker.test.ts` checks, in Chromium, that the hook Worker's answers
+  equal those of hooks run in place, that a timer in the agent's Worker fires on time while a hook
+  loops, that a stuck hook Worker is ended and replaced, that a Worker which cannot compile QuickJS
+  answers each waiting hook with the reason, and that the page's reads are answered quickly while a
+  configured hook loops to its deadline. With the hooks run in place again, all but the first of
+  these fail. `conformance.test.ts` runs the hooks suite on the hook Worker too.
+- **On Cloudflare, a program hook runs on the agent's thread**: while one runs, a request to the
+  Durable Object waits for it, up to `deadlines.runHook`. A Durable Object has no thread to give
+  them.
 - **A hook told of a stop never stops a later turn** (H4): a `Notification` or `SessionEnd` hook that
   fails after the next message opened a turn, or one asked again as the session opens after a crash,
   is an error in the log. `core/test/agent.test.ts`.
@@ -660,7 +670,8 @@ What Firefox and WebKit do differently, and what the host or the tests do about 
   a blank page open.
 - **WebKit's `WebAssembly.compile` in a Worker once never settled**: an open in CI stopped at
   "assembling the session", whose only wait before the realm starts is that compile of QuickJS.
-  Both browser Workers compile QuickJS on their own thread, as a step of its own. Earlier opens hung
+  The realm and the hook Worker each compile QuickJS on their own thread; the agent's Worker no
+  longer compiles it. Earlier opens hung
   at "Opening…" with nothing logged, so each step of opening is now named and bounded at 60 s; the
   realm says `fwa-realm-listening` before it gets its start, and a realm silent for 30 s is ended.
   `host-browser/test-browser/opening.test.ts`.

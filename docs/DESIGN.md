@@ -794,7 +794,9 @@ The browser profile, as built:
   that starts it). The page hands the agent and the frame the two ends of one message
   channel, then stays out of their traffic. The frame listens only to the page that
   embeds it, on its app origin. The server gives the agent the configuration and the
-  `/self` sources as files of the app origin.
+  `/self` sources as files of the app origin. The agent starts one more Worker of its
+  own, on the app origin, for program hooks (H3): it is handed QuickJS's bytes, and
+  its script is served with a policy that lets it connect to nothing.
 - **Storage.** SQLite compiled to WebAssembly on OPFS, with the virtual file system that
   keeps a pool of synchronous access handles (needs neither cross-origin isolation nor
   `SharedArrayBuffer`). The agent holds the event log and project memory in the app
