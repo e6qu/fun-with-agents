@@ -78,8 +78,8 @@ export const SNAPSHOT: string = String.raw`function (sandbox) {
 
   // How the snapshot of today's jest and vitest prints, then how older ones did ("Object {", escaped quotes).
   var FORMATS = [
-    { printBasicPrototype: false, escapeString: false, escapeRegex: false },
-    { printBasicPrototype: true, escapeString: true, escapeRegex: false },
+    { printBasicPrototype: false, escapeString: false, escapeRegex: true },
+    { printBasicPrototype: true, escapeString: true, escapeRegex: true },
   ];
 
   // An inline snapshot as the test file has it: without the indentation of its template literal.

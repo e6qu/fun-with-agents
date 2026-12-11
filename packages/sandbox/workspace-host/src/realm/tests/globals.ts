@@ -11,7 +11,7 @@
 export const GLOBALS: string = String.raw`function (sandbox) {
   // --- DOMException, AbortController and AbortSignal -------------------------------------
 
-  var CODES = { IndexSizeError: 1, NotFoundError: 8, NotSupportedError: 9, InvalidStateError: 11, SyntaxError: 12, InvalidAccessError: 15, TimeoutError: 23, DataCloneError: 25, AbortError: 20 };
+  var CODES = { IndexSizeError: 1, InvalidCharacterError: 5, NotFoundError: 8, NotSupportedError: 9, InvalidStateError: 11, SyntaxError: 12, InvalidAccessError: 15, TimeoutError: 23, DataCloneError: 25, AbortError: 20 };
   function DOMException(message, options) {
     var error = new Error(message === undefined ? '' : String(message));
     Object.setPrototypeOf(error, DOMException.prototype);
@@ -23,6 +23,7 @@ export const GLOBALS: string = String.raw`function (sandbox) {
   }
   DOMException.prototype = Object.create(Error.prototype);
   DOMException.prototype.constructor = DOMException;
+  sandbox.DOMException = DOMException;
   Object.keys(CODES).forEach(function (name) { DOMException[name.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase().replace('_ERROR', '_ERR')] = CODES[name]; });
 
   function events() { return sandbox.builtin('events'); }

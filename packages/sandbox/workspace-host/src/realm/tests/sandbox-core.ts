@@ -129,34 +129,47 @@ export const SANDBOX_CORE: string = String.raw`(function () {
   sandbox.fromUtf8 = function (bytes) { return new TextDecoder().decode(bytes); };
 
   var ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  // Both build their result in blocks, not a value per character, so a test may encode megabytes.
+  var BLOCK = 24576;
+  var LETTERS = [];
+  var INDEX = {};
+  for (var letter = 0; letter < 64; letter++) { LETTERS.push(ALPHABET.charCodeAt(letter)); INDEX[ALPHABET.charCodeAt(letter)] = letter; }
+  INDEX[45] = 62;
+  INDEX[95] = 63;
   sandbox.toBase64 = function (bytes, url) {
-    var out = [];
+    var plus = url ? 45 : 43;
+    var slash = url ? 95 : 47;
+    var code = function (six) { return six === 62 ? plus : six === 63 ? slash : LETTERS[six]; };
+    var parts = [];
+    var codes = [];
     for (var i = 0; i < bytes.length; i += 3) {
       var n = (bytes[i] << 16) | ((i + 1 < bytes.length ? bytes[i + 1] : 0) << 8) | (i + 2 < bytes.length ? bytes[i + 2] : 0);
-      out.push(ALPHABET.charAt((n >> 18) & 63), ALPHABET.charAt((n >> 12) & 63));
-      out.push(i + 1 < bytes.length ? ALPHABET.charAt((n >> 6) & 63) : url ? '' : '=');
-      out.push(i + 2 < bytes.length ? ALPHABET.charAt(n & 63) : url ? '' : '=');
+      codes.push(code((n >> 18) & 63), code((n >> 12) & 63));
+      if (i + 1 < bytes.length) codes.push(code((n >> 6) & 63));
+      else if (!url) codes.push(61);
+      if (i + 2 < bytes.length) codes.push(code(n & 63));
+      else if (!url) codes.push(61);
+      if (codes.length >= BLOCK) { parts.push(String.fromCharCode.apply(null, codes)); codes = []; }
     }
-    var text = out.join('');
-    return url ? text.replace(/\+/g, '-').replace(/\//g, '_') : text;
+    parts.push(String.fromCharCode.apply(null, codes));
+    return parts.join('');
   };
   // As Node decodes base64: either alphabet, padding optional, and it stops at the first character outside them.
   sandbox.fromBase64 = function (text) {
-    var out = [];
+    var out = new Uint8Array(Math.ceil(text.length * 3 / 4));
+    var length = 0;
     var bits = 0;
     var value = 0;
     for (var i = 0; i < text.length; i++) {
-      var c = text.charAt(i);
-      if (c === '-') c = '+';
-      else if (c === '_') c = '/';
-      if (c === '=') break;
-      var index = ALPHABET.indexOf(c);
-      if (index < 0) { if (/\s/.test(c)) continue; break; }
-      value = (value << 6) | index;
+      var c = text.charCodeAt(i);
+      if (c === 61) break;
+      var index = INDEX[c];
+      if (index === undefined) { if (/\s/.test(text.charAt(i))) continue; break; }
+      value = ((value << 6) | index) & 0xffffff;
       bits += 6;
-      if (bits >= 8) { bits -= 8; out.push((value >> bits) & 0xff); }
+      if (bits >= 8) { bits -= 8; out[length++] = (value >> bits) & 0xff; }
     }
-    return new Uint8Array(out);
+    return out.slice(0, length);
   };
 
   // --- built-in modules -------------------------------------------------------------

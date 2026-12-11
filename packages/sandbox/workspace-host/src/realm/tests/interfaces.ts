@@ -215,7 +215,7 @@ export const INTERFACES: string = String.raw`function (sandbox, mocks) {
     };
     ['useFakeTimers', 'advanceTimersByTime', 'advanceTimersByTimeAsync', 'advanceTimersToNextTimer', 'advanceTimersToNextTimerAsync', 'runAllTimers', 'runAllTimersAsync',
       'runOnlyPendingTimers', 'runOnlyPendingTimersAsync', 'runAllTicks', 'setSystemTime', 'getMockedSystemTime', 'getRealSystemTime', 'getTimerCount', 'clearAllTimers', 'now', 'advanceTimersToNextFrame'].forEach(function (name) {
-      api[name] = sandbox.unavailable(label.replace('()', '') + '.' + name + '()', NO_FAKE_TIMERS);
+      api[name] = sandbox.unavailable(label.replace('.fn()', '') + '.' + name + '()', NO_FAKE_TIMERS);
     });
     ['mock', 'doMock', 'unmock', 'doUnmock', 'importActual', 'importMock', 'requireActual', 'requireMock', 'createMockFromModule', 'resetModules', 'isolateModules', 'isolateModulesAsync', 'setMock', 'enableAutomock', 'disableAutomock'].forEach(function (name) {
       api[name] = sandbox.unavailable(label.replace('.fn()', '') + '.' + name + '()', NO_MODULE_MOCKS);

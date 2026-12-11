@@ -21,6 +21,14 @@ export const NODE_BUFFER: string = String.raw`function (require, sandbox) {
     throw sandbox.typeError('ERR_UNKNOWN_ENCODING', 'Unknown encoding: ' + encoding);
   }
 
+  // The web's forgiving base64: whitespace is dropped, and anything else outside the alphabet is refused.
+  function atob(text) {
+    if (arguments.length === 0) throw sandbox.typeError('ERR_MISSING_ARGS', 'The "data" argument must be specified');
+    var data = String(text).replace(/[\t\n\f\r ]/g, '');
+    if (data.length % 4 === 0) data = data.replace(/==?$/, '');
+    if (data.length % 4 === 1 || /[^A-Za-z0-9+\/]/.test(data)) throw sandbox.DOMException('Invalid character', 'InvalidCharacterError');
+    return decode(sandbox.fromBase64(data), 'latin1');
+  }
   function encode(text, encoding) {
     switch (normal(encoding)) {
       case 'utf8': return sandbox.utf8(text);
@@ -267,7 +275,7 @@ export const NODE_BUFFER: string = String.raw`function (require, sandbox) {
     constants: { MAX_LENGTH: 4294967296, MAX_STRING_LENGTH: 536870888 },
     kMaxLength: 4294967296,
     INSPECT_MAX_BYTES: 50,
-    atob: function (text) { return decode(sandbox.fromBase64(String(text)), 'latin1'); },
+    atob: atob,
     btoa: function (text) { return sandbox.toBase64(encode(String(text), 'latin1'), false); },
     isUtf8: function (bytes) { try { new sandbox.TextDecoder('utf-8', { fatal: true }).decode(bytes); return true; } catch (error) { return false; } },
     transcode: sandbox.unavailable('buffer.transcode', 'the sandbox converts between encodings with Buffer.from and toString only'),

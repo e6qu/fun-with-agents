@@ -166,13 +166,16 @@ export const NODE_CRYPTO: string = String.raw`function (require, sandbox) {
   function getRandomValues(array) {
     if (!ArrayBuffer.isView(array) || array instanceof Float32Array || array instanceof Float64Array || array instanceof DataView) throw sandbox.typeError('ERR_INVALID_ARG_TYPE', 'The "typedArray" argument must be an integer-typed array. Received ' + sandbox.describeType(array));
     if (array.byteLength > 65536) throw sandbox.coded(Error, 'QuotaExceededError', 'The ArrayBufferView\'s byte length (' + array.byteLength + ') exceeds the number of bytes of entropy available via this API (65536)');
-    var bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
-    for (var i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    fill(new Uint8Array(array.buffer, array.byteOffset, array.byteLength));
     return array;
   }
+  function fill(bytes) {
+    for (var i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  // Unlike getRandomValues, Node's randomBytes has no 64 KiB limit.
   function randomBytes(size, callback) {
     var out = Buffer.alloc(size);
-    getRandomValues(out);
+    fill(out);
     if (typeof callback === 'function') { Promise.resolve().then(function () { callback(null, out); }); return undefined; }
     return out;
   }

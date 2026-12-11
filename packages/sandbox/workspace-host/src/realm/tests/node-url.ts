@@ -33,13 +33,105 @@ export const NODE_URL: string = String.raw`function (require, sandbox) {
 
   function parseHost(text, special, input) {
     if (text.charAt(0) === '[') {
-      if (text.charAt(text.length - 1) !== ']' || !/^\[[0-9a-fA-F:.]+\]$/.test(text)) throw invalid(input);
-      return text.toLowerCase();
+      if (text.charAt(text.length - 1) !== ']') throw invalid(input);
+      return '[' + ipv6String(ipv6(text.slice(1, -1), input)) + ']';
     }
     var host = special ? decodeURIComponentSafe(text).toLowerCase() : percent(text, function (c) { return c !== ' '; });
     if (special && /[\u0000\t\n\r #/:<>?@[\\\]^|%]/.test(host)) throw invalid(input);
     if (special && host === '' ) throw invalid(input);
     return host;
+  }
+  // The URL standard's IPv6 parser: eight 16-bit pieces, one "::" at most, an IPv4 tail.
+  function ipv6(text, input) {
+    var address = [0, 0, 0, 0, 0, 0, 0, 0];
+    var piece = 0;
+    var compress = null;
+    var i = 0;
+    var at = function () { return text.charAt(i); };
+    var digit = /[0-9]/;
+    if (at() === ':') {
+      if (text.charAt(1) !== ':') throw invalid(input);
+      i += 2;
+      piece += 1;
+      compress = piece;
+    }
+    while (i < text.length) {
+      if (piece === 8) throw invalid(input);
+      if (at() === ':') {
+        if (compress !== null) throw invalid(input);
+        i++;
+        piece++;
+        compress = piece;
+        continue;
+      }
+      var value = 0;
+      var length = 0;
+      while (length < 4 && /[0-9a-fA-F]/.test(at())) { value = value * 16 + parseInt(at(), 16); i++; length++; }
+      if (at() === '.') {
+        if (length === 0 || piece > 6) throw invalid(input);
+        i -= length;
+        var seen = 0;
+        while (i < text.length) {
+          var part = null;
+          if (seen > 0) {
+            if (at() !== '.' || seen >= 4) throw invalid(input);
+            i++;
+          }
+          if (!digit.test(at())) throw invalid(input);
+          while (digit.test(at())) {
+            var n = parseInt(at(), 10);
+            if (part === null) part = n;
+            else if (part === 0) throw invalid(input);
+            else part = part * 10 + n;
+            if (part > 255) throw invalid(input);
+            i++;
+          }
+          address[piece] = address[piece] * 256 + part;
+          seen++;
+          if (seen === 2 || seen === 4) piece++;
+        }
+        if (seen !== 4) throw invalid(input);
+        break;
+      } else if (at() === ':') {
+        i++;
+        if (i >= text.length) throw invalid(input);
+      } else if (i < text.length) throw invalid(input);
+      address[piece] = value;
+      piece++;
+    }
+    if (compress !== null) {
+      var swaps = piece - compress;
+      piece = 7;
+      while (piece !== 0 && swaps > 0) {
+        var held = address[piece];
+        address[piece] = address[compress + swaps - 1];
+        address[compress + swaps - 1] = held;
+        piece--;
+        swaps--;
+      }
+    } else if (piece !== 8) throw invalid(input);
+    return address;
+  }
+  function ipv6String(address) {
+    var best = -1;
+    var bestLength = 1;
+    for (var start = 0; start < 8;) {
+      if (address[start] !== 0) { start++; continue; }
+      var end = start;
+      while (end < 8 && address[end] === 0) end++;
+      if (end - start > bestLength) { best = start; bestLength = end - start; }
+      start = end;
+    }
+    var out = '';
+    var skipping = false;
+    for (var p = 0; p < 8; p++) {
+      if (skipping && address[p] === 0) continue;
+      skipping = false;
+      if (best === p) { out += p === 0 ? '::' : ':'; skipping = true; continue; }
+      out += address[p].toString(16);
+      if (p !== 7) out += ':';
+    }
+    return out;
   }
   function decodeURIComponentSafe(text) {
     try { return decodeURIComponent(text); } catch (error) { return text; }

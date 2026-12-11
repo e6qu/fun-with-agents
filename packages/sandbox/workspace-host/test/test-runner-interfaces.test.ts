@@ -66,7 +66,7 @@ const FILES: Record<string, string> = {
     "  it.skip('skipped', () => { throw new Error('ran'); });",
     "  it.todo('to do');",
     '});',
-    "test('a fake timer says it is not in the sandbox', () => { expect(() => jest.useFakeTimers()).toThrow(/not available in the sandbox/); });",
+    "test('a fake timer says it is not in the sandbox', () => { expect(() => jest.useFakeTimers()).toThrow(/^jest\\.useFakeTimers\\(\\) is not available in the sandbox/); });",
   ),
   '/repo/only.test.js': "it.only('the only one', () => {});\nit('not this', () => { throw new Error('ran'); });\n",
   '/repo/globals.test.ts': lines(
@@ -133,6 +133,8 @@ const FILES: Record<string, string> = {
     '    }',
     '  `);',
     "  expect('plain').toMatchInlineSnapshot(`\"plain\"`);",
+    "  // A snapshot escapes a regular expression's special characters, as jest's and vitest's do.",
+    "  expect(/^a+$/).toMatchInlineSnapshot(`/\\\\^a\\\\+\\\\$/`);",
     "  expect(() => { throw new Error('boom'); }).toThrowErrorMatchingInlineSnapshot(`\"boom\"`);",
     "  expect(() => { throw new TypeError('bang'); }).toThrowErrorMatchingInlineSnapshot(`[TypeError: bang]`);",
     '});',
