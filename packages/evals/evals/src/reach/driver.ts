@@ -1,6 +1,6 @@
 // One repository, studied through the agent's own tools: a session is opened
 // with the shipped example configuration, a program in place of the model
-// calls the tools (git_fetch, install, run_python, glob, run_tests) the way an
+// calls the tools (git_fetch, install, npm_install, run_python, glob, run_tests) the way an
 // agent would, and every call goes through policy, hooks, the egress proxy
 // and the workspace realm. Only measuring is done from outside: reading the
 // summary files the test programs write, and the realm's memory from /proc.
@@ -468,7 +468,29 @@ class Study {
 
   // --- JavaScript --------------------------------------------------------------------------------------
 
+  /**
+   * Installs the repository's npm dependencies with `npm_install`, as an
+   * agent would before running its tests. What it placed is recorded as one
+   * entry of `installed`; the packages it named as native addons, which the
+   * sandbox cannot use, as `missing`.
+   */
+  async npmInstall(): Promise<{ readonly install: Install; readonly failures: readonly Failure[] }> {
+    const step = await this.call('npm_install', { directory: REPOSITORY_DIRECTORY });
+    const text = await this.whole(step);
+    if (step.status !== 'Ok') {
+      this.log(`npm_install failed in ${step.ms} ms: ${firstLine(text)}`);
+      return { install: { installed: [], missing: [], ms: step.ms }, failures: [{ scope: 'Run', where: 'npm_install', message: firstLine(text) }] };
+    }
+    const placed = /: (\d+) packages? in [^(]*\(([\d,]+) files?, ([^)]+)\)/.exec(text);
+    const source = /package-lock\.json|npm-shrinkwrap\.json/.exec(firstLine(text))?.[0] ?? 'resolved against the registry';
+    const native = /^Not usable in the sandbox[^:]*: (.*)\.$/m.exec(text)?.[1]?.split(/, (?=[^ ]+@)/).map((entry) => entry.replace(/ \(.*$/, '')) ?? [];
+    const what = placed === null ? firstLine(text) : `${placed[1]} npm packages (${placed[3]}, ${source})`;
+    this.log(`npm_install: ${what} in ${step.ms} ms`);
+    return { install: { installed: [what], missing: native, ms: step.ms }, failures: [] };
+  }
+
   async nodePass(suite: Extract<Suite, { kind: 'NodeTest' }>): Promise<Pass> {
+    const npm = await this.npmInstall();
     const exclude = suite.exclude.map(globToRegExp);
     const files: string[] = [];
     for (const pattern of suite.files) {
@@ -482,7 +504,7 @@ class Study {
     }
     if (files.length === 0) throw new Error(`no test files match ${suite.files.join(', ')}`);
     let counts: Counts = { ...EMPTY, files: files.length };
-    const failures: Failure[] = [];
+    const failures: Failure[] = [...npm.failures];
     let pending = files;
     let chunk = 10;
     let ms = 0;
@@ -526,7 +548,7 @@ class Study {
       this.log(`run_tests: ${batch.length} files in ${step.ms} ms`);
       pending = pending.slice(batch.length);
     }
-    return { install: { installed: [], missing: [], ms: 0 }, counts, failures, runs, ms };
+    return { install: npm.install, counts, failures, runs, ms };
   }
 }
 
@@ -558,7 +580,7 @@ function commandOf(suite: Suite, withoutAddopts: boolean): string {
     case 'DjangoRunner':
       return `install ${suite.requirements.join(' ')}; run_python: os.chdir('/workspace/repo/tests'); runtests.py --parallel=1 --noinput <labels>, in chunks of labels`;
     case 'NodeTest':
-      return `run_tests root=repo files=${suite.files.join(' ')}${suite.exclude.length > 0 ? ` (not ${suite.exclude.join(' ')})` : ''}, ten files a call`;
+      return `npm_install directory=repo; run_tests root=repo files=${suite.files.join(' ')}${suite.exclude.length > 0 ? ` (not ${suite.exclude.join(' ')})` : ''}, ten files a call`;
   }
 }
 
@@ -638,7 +660,9 @@ export async function studyRepository(repository: Repository, options: StudyOpti
     directory,
     session: 'reach',
     configText: studyConfig(),
-    environment: { ANTHROPIC_API_KEY: 'unused' },
+    // No model is called. The key is distinctive all the same: the egress proxy redacts a secret's value wherever a
+    // response holds it, and a common word is in some packuments ("unused" is, in postcss-discard-unused's).
+    environment: { ANTHROPIC_API_KEY: 'sk-ant-reach-study-no-model-is-called-7f3e' },
     fetch: globalThis.fetch,
     providers: [steering.provider],
     telemetry: silentTelemetry,

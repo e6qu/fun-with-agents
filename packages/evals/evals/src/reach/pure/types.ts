@@ -84,9 +84,9 @@ export type BringIn =
   | { readonly kind: 'Failed'; readonly gitFetch: string; readonly importing: string };
 
 export interface Install {
-  /** Distributions installed with the `install` tool. */
+  /** Distributions installed with the `install` tool; for a Node suite, what `npm_install` placed, in one entry. */
   readonly installed: readonly string[];
-  /** Distributions the suite needs that `install` does not have. */
+  /** Distributions the suite needs that `install` does not have; for a Node suite, the native addons `npm_install` named. */
   readonly missing: readonly string[];
   readonly ms: number;
 }

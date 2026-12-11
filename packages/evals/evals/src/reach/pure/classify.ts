@@ -105,9 +105,9 @@ export const BLOCKERS: { readonly [K in BlockerId]: BlockerInfo } = {
     fix: 'Shims for describe/it/expect and the tape and QUnit interfaces in the test runner; each runner is a few hundred lines.',
   },
   NpmPackage: {
-    size: 'Large',
-    what: 'A test imports an npm package; there is no npm install in the sandbox, and `run_tests` resolves only relative paths and @fwa/*.',
-    fix: 'An npm install through the egress proxy into node_modules, and node_modules resolution in the test runner.',
+    size: 'Medium',
+    what: 'A test imports an npm package. `npm_install` puts the dependencies into node_modules through the egress proxy (7.6), but `run_tests` resolves only relative paths and @fwa/*.',
+    fix: "Node's package resolution in the test runner: node_modules up the directories, a package's `exports`, `imports` and `main`, and its own name. The install is done; a pnpm workspace's own packages also need linking.",
   },
   NodeBuiltin: {
     size: 'Medium',
@@ -142,7 +142,7 @@ export const BLOCKERS: { readonly [K in BlockerId]: BlockerInfo } = {
   NeedsBuildStep: {
     size: 'Large',
     what: "The tests import the package's build output, which needs the repository's build (a bundler or tsc with npm packages).",
-    fix: 'An npm install and the build tools in the sandbox.',
+    fix: 'The build tools in the sandbox, running on what `npm_install` puts into node_modules.',
   },
   Platform: {
     size: 'None',

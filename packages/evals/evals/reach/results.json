@@ -6376,18 +6376,20 @@
       "commit": "72110019e147683f60e13fa0ff5c14a0c27cd9fe",
       "group": "JavaScript",
       "ci": "node --test 'test/[!_]*.js'",
-      "command": "run_tests root=repo files=test/*.js (not test/_*), ten files a call",
+      "command": "npm_install directory=repo; run_tests root=repo files=test/*.js (not test/_*), ten files a call",
       "bringIn": {
         "kind": "GitFetch",
-        "ms": 524,
+        "ms": 588,
         "files": 35
       },
       "outcome": "Blocked",
       "pass": {
         "install": {
-          "installed": [],
+          "installed": [
+            "427 npm packages (110.0 MB, resolved against the registry)"
+          ],
           "missing": [],
-          "ms": 0
+          "ms": 12492
         },
         "counts": {
           "files": 6,
@@ -6433,7 +6435,7 @@
           }
         ],
         "runs": 1,
-        "ms": 1701
+        "ms": 1337
       },
       "blockers": [
         {
@@ -6455,26 +6457,28 @@
       "whatIf": {
         "kind": "NotRun"
       },
-      "peakMemoryMiB": 325,
-      "ms": 5122
+      "peakMemoryMiB": 321,
+      "ms": 16860
     },
     {
       "name": "nodeca/js-yaml",
       "commit": "0f55ac6f54c3de6721c5468666c00fb2474c1576",
       "group": "JavaScript",
       "ci": "npm run build && node --test 'test/core/**/*.test.mjs'",
-      "command": "run_tests root=repo files=test/core/**/*.test.mjs, ten files a call",
+      "command": "npm_install directory=repo; run_tests root=repo files=test/core/**/*.test.mjs, ten files a call",
       "bringIn": {
         "kind": "GitFetch",
-        "ms": 1364,
+        "ms": 1180,
         "files": 131
       },
       "outcome": "Partial",
       "pass": {
         "install": {
-          "installed": [],
+          "installed": [
+            "395 npm packages (95.8 MB, package-lock.json)"
+          ],
           "missing": [],
-          "ms": 0
+          "ms": 6924
         },
         "counts": {
           "files": 32,
@@ -6635,7 +6639,7 @@
           }
         ],
         "runs": 4,
-        "ms": 5702
+        "ms": 5654
       },
       "blockers": [
         {
@@ -6657,8 +6661,8 @@
       "whatIf": {
         "kind": "NotRun"
       },
-      "peakMemoryMiB": 395,
-      "ms": 9844
+      "peakMemoryMiB": 394,
+      "ms": 16126
     },
     {
       "name": "acornjs/acorn",
@@ -7141,18 +7145,20 @@
       "commit": "f4b2e35ff433e18c751326b82acc3c6ab3585e18",
       "group": "JavaScript",
       "ci": "mocha --require @babel/register",
-      "command": "run_tests root=repo files=test/*.js, ten files a call",
+      "command": "npm_install directory=repo; run_tests root=repo files=test/*.js, ten files a call",
       "bringIn": {
         "kind": "GitFetch",
-        "ms": 1010,
+        "ms": 957,
         "files": 716
       },
       "outcome": "Blocked",
       "pass": {
         "install": {
-          "installed": [],
+          "installed": [
+            "970 npm packages (100.3 MB, package-lock.json)"
+          ],
           "missing": [],
-          "ms": 0
+          "ms": 11735
         },
         "counts": {
           "files": 272,
@@ -8528,7 +8534,7 @@
           }
         ],
         "runs": 28,
-        "ms": 197018
+        "ms": 181130
       },
       "blockers": [
         {
@@ -8545,26 +8551,28 @@
       "whatIf": {
         "kind": "NotRun"
       },
-      "peakMemoryMiB": 425,
-      "ms": 200582
+      "peakMemoryMiB": 335,
+      "ms": 196470
     },
     {
       "name": "date-fns/date-fns",
       "commit": "a9739fb3e5384a810e90d7376446f6d84ecc5029",
       "group": "JavaScript",
       "ci": "vitest run",
-      "command": "run_tests root=repo files=pkgs/core/src/**/test.ts, ten files a call",
+      "command": "npm_install directory=repo; run_tests root=repo files=pkgs/core/src/**/test.ts, ten files a call",
       "bringIn": {
         "kind": "GitFetch",
-        "ms": 2897,
+        "ms": 2061,
         "files": 2070
       },
       "outcome": "Blocked",
       "pass": {
         "install": {
-          "installed": [],
+          "installed": [
+            "38 npm packages (23.1 MB, resolved against the registry)"
+          ],
           "missing": [],
-          "ms": 0
+          "ms": 2958
         },
         "counts": {
           "files": 253,
@@ -9845,7 +9853,7 @@
           }
         ],
         "runs": 26,
-        "ms": 34944
+        "ms": 35370
       },
       "blockers": [
         {
@@ -9862,26 +9870,28 @@
       "whatIf": {
         "kind": "NotRun"
       },
-      "peakMemoryMiB": 538,
-      "ms": 41317
+      "peakMemoryMiB": 435,
+      "ms": 42938
     },
     {
       "name": "colinhacks/zod",
       "commit": "9758cb66f47e82328f80ca59974dad0707f9ed48",
       "group": "JavaScript",
       "ci": "vitest run",
-      "command": "run_tests root=repo files=packages/zod/src/v4/classic/tests/*.test.ts, ten files a call",
+      "command": "npm_install directory=repo; run_tests root=repo files=packages/zod/src/v4/classic/tests/*.test.ts, ten files a call",
       "bringIn": {
         "kind": "GitFetch",
-        "ms": 4068,
+        "ms": 4569,
         "files": 746
       },
       "outcome": "Blocked",
       "pass": {
         "install": {
-          "installed": [],
+          "installed": [
+            "456 npm packages (261.5 MB, resolved against the registry)"
+          ],
           "missing": [],
-          "ms": 0
+          "ms": 34093
         },
         "counts": {
           "files": 91,
@@ -10352,7 +10362,7 @@
           }
         ],
         "runs": 10,
-        "ms": 22669
+        "ms": 24712
       },
       "blockers": [
         {
@@ -10374,26 +10384,28 @@
       "whatIf": {
         "kind": "NotRun"
       },
-      "peakMemoryMiB": 489,
-      "ms": 30052
+      "peakMemoryMiB": 455,
+      "ms": 66990
     },
     {
       "name": "immerjs/immer",
       "commit": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
       "group": "JavaScript",
       "ci": "vitest run",
-      "command": "run_tests root=repo files=__tests__/*.js __tests__/*.ts, ten files a call",
+      "command": "npm_install directory=repo; run_tests root=repo files=__tests__/*.js __tests__/*.ts, ten files a call",
       "bringIn": {
         "kind": "GitFetch",
-        "ms": 1248,
+        "ms": 1286,
         "files": 173
       },
       "outcome": "Blocked",
       "pass": {
         "install": {
-          "installed": [],
+          "installed": [
+            "1227 npm packages (302.8 MB, resolved against the registry)"
+          ],
           "missing": [],
-          "ms": 0
+          "ms": 39152
         },
         "counts": {
           "files": 29,
@@ -10554,7 +10566,7 @@
           }
         ],
         "runs": 3,
-        "ms": 6864
+        "ms": 6439
       },
       "blockers": [
         {
@@ -10576,26 +10588,30 @@
       "whatIf": {
         "kind": "NotRun"
       },
-      "peakMemoryMiB": 416,
-      "ms": 11679
+      "peakMemoryMiB": 415,
+      "ms": 50357
     },
     {
       "name": "iamkun/dayjs",
       "commit": "86949ca09f12ad94762ce676ba9611b44369be44",
       "group": "JavaScript",
       "ci": "jest (several time zones)",
-      "command": "run_tests root=repo files=test/**/*.test.js, ten files a call",
+      "command": "npm_install directory=repo; run_tests root=repo files=test/**/*.test.js, ten files a call",
       "bringIn": {
         "kind": "GitFetch",
-        "ms": 1174,
+        "ms": 893,
         "files": 380
       },
       "outcome": "Blocked",
       "pass": {
         "install": {
-          "installed": [],
-          "missing": [],
-          "ms": 0
+          "installed": [
+            "1801 npm packages (243.0 MB, package-lock.json)"
+          ],
+          "missing": [
+            "uws@9.14.0"
+          ],
+          "ms": 29539
         },
         "counts": {
           "files": 93,
@@ -11076,7 +11092,7 @@
           }
         ],
         "runs": 10,
-        "ms": 13769
+        "ms": 12637
       },
       "blockers": [
         {
@@ -11098,8 +11114,8 @@
       "whatIf": {
         "kind": "NotRun"
       },
-      "peakMemoryMiB": 483,
-      "ms": 18269
+      "peakMemoryMiB": 385,
+      "ms": 46513
     },
     {
       "name": "ljharb/qs",
@@ -11306,18 +11322,22 @@
       "commit": "acd7b3e2aaa6b66a7326d57c57f3f2057ab027b4",
       "group": "Larger",
       "ci": "jest",
-      "command": "run_tests root=repo files=tests/unit/*.js, ten files a call",
+      "command": "npm_install directory=repo; run_tests root=repo files=tests/unit/*.js, ten files a call",
       "bringIn": {
         "kind": "GitFetch",
-        "ms": 8563,
+        "ms": 6027,
         "files": 9880
       },
       "outcome": "Blocked",
       "pass": {
         "install": {
-          "installed": [],
-          "missing": [],
-          "ms": 0
+          "installed": [
+            "1034 npm packages (305.7 MB, resolved against the registry)"
+          ],
+          "missing": [
+            "@parcel/watcher@2.6.0"
+          ],
+          "ms": 28744
         },
         "counts": {
           "files": 23,
@@ -11448,7 +11468,7 @@
           }
         ],
         "runs": 3,
-        "ms": 5693
+        "ms": 4929
       },
       "blockers": [
         {
@@ -11480,8 +11500,8 @@
       "whatIf": {
         "kind": "NotRun"
       },
-      "peakMemoryMiB": 547,
-      "ms": 17312
+      "peakMemoryMiB": 444,
+      "ms": 42310
     },
     {
       "name": "axios/axios",

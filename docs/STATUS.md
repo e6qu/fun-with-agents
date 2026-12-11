@@ -208,6 +208,12 @@ capped at $3 in all and $0.50 per session.
 - The most common blockers: Python distributions not in the Pyodide lock (14 repositories),
   JavaScript tests for another runner (9), Node built-ins (9), npm packages (8), and subprocesses
   and threads in Python (8 each).
+- The eight repositories blocked by npm packages were run again with `npm_install` first. Every
+  install succeeded within the 60 s deadline: 38 to 1,801 packages, 23 to 306 MB, 3 to 39 s;
+  dayjs's `uws` and prettier's `@parcel/watcher` were named as native addons. No outcome changed,
+  since `run_tests` does not look in `node_modules`. Of the 314 imports stopped, 108 name a package
+  now installed; 173 are date-fns's pnpm workspace packages, 33 a package's own name or its
+  `imports`.
 - The clean runs are listed as benchmark candidates in `packages/evals/evals/reach/candidates.json`.
 - One run per repository, on the Node host only.
 
