@@ -92,7 +92,7 @@ test('H3 on the browser: a hook Worker with no answer past a hook\'s deadline an
     ['fine', 'ls', 300],
   ]);
   assert.deepEqual(stuck?.answer, { kind: 'TimedOut' });
-  assert.ok((stuck?.at ?? 0) >= 500 && (stuck?.at ?? Infinity) < 5000, `the stuck hook was answered after ${stuck?.at} ms`);
+  assert.ok((stuck?.at ?? 0) >= 490 && (stuck?.at ?? Infinity) < 5000, `the stuck hook was answered after ${stuck?.at} ms`);
   // The stuck Worker still loops unless it was ended: only a new one answers.
   assert.deepEqual(fine?.answer, ALLOW);
 });
@@ -104,7 +104,7 @@ test('H3 on the browser: a hook Worker that never says it is ready by a hook\'s 
   assert.notEqual(first, 'no answer', 'the hook waiting for a Worker that never became ready had no answer within 10 s');
   const [timedOut] = first === 'no answer' ? [] : first;
   assert.deepEqual(timedOut?.answer, { kind: 'TimedOut' });
-  assert.ok((timedOut?.at ?? 0) >= 500 && (timedOut?.at ?? Infinity) < 5000, `the hook was answered after ${timedOut?.at} ms`);
+  assert.ok((timedOut?.at ?? 0) >= 490 && (timedOut?.at ?? Infinity) < 5000, `the hook was answered after ${timedOut?.at} ms`);
   // The Worker that never became ready ticked while the hook waited, and was ended: it ticks no more.
   const ticks = await agentWorker(page).evaluate(() => (globalThis as unknown as { fwaHookWorker: HookWorkerTests }).fwaHookWorker.neverReadyTicks(300));
   assert.ok(ticks.before > 0, 'the Worker that never became ready did not tick while the hook waited');

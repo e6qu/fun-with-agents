@@ -85,7 +85,8 @@ test('H3: a thread with no answer past a hook\'s deadline and grace is ended, th
   const started = Date.now();
   assert.deepEqual(await hooks.run(name('stuck'), event('ls'), 300), { kind: 'TimedOut' });
   const took = Date.now() - started;
-  assert.ok(took >= 500 && took < 5000, `the stuck hook was answered after ${took} ms`);
+  // A timer may fire a millisecond early by the wall clock, so the lower bound allows a little.
+  assert.ok(took >= 490 && took < 5000, `the stuck hook was answered after ${took} ms`);
   assert.deepEqual(await hooks.run(name('fine'), event('ls'), 300), { kind: 'Verdict', verdict: { kind: 'Allow' } });
 });
 
@@ -103,7 +104,7 @@ test('H3: a thread that never says it is ready by a hook\'s deadline and grace i
   clearTimeout(giveUp);
   const took = Date.now() - started;
   assert.deepEqual(answer, { kind: 'TimedOut' });
-  assert.ok(took >= 500 && took < 5000, `the hook was answered after ${took} ms`);
+  assert.ok(took >= 490 && took < 5000, `the hook was answered after ${took} ms`);
   // The thread that never became ready was ended: it ticks no more.
   const ticks = Atomics.load(starts, 1);
   assert.ok(ticks > 0, 'the first thread ticked while it waited');
