@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { MAX_SUBSTITUTION_DEPTH, describeShellSyntaxError, hasGlobCharacters, parseShell } from '../src/index.ts';
+import { MAX_HERE_DOCUMENTS, MAX_SUBSTITUTION_DEPTH, describeShellSyntaxError, hasGlobCharacters, parseShell } from '../src/index.ts';
 import type { Script, ShellSyntaxError } from '../src/index.ts';
 
 function script(text: string): Script {
@@ -142,4 +142,13 @@ test('T8: command substitutions nested too deeply are refused, not a stack overf
   // Inside double quotes, and in a here-document's body, they count the same.
   assert.equal(refusal(`echo "${'$("'.repeat(20_000)}`).kind, 'Unsupported');
   assert.equal(refusal(`cat <<E\n${'$('.repeat(20_000)}\nE\n`).kind, 'Unsupported');
+});
+
+test('T8: a command line of more here-documents than the limit is refused, before their number makes it slow', () => {
+  // Found by fuzzing: each here-document is taken out of the text, so twenty thousand on one line took seconds.
+  const documents = (count: number): string => `cat${' <<E'.repeat(count)}\n${'x\nE\n'.repeat(count)}`;
+  assert.equal(script(documents(MAX_HERE_DOCUMENTS)).steps.length, 1);
+  const started = performance.now();
+  assert.deepEqual(refusal(documents(20_000)), { kind: 'Unsupported', feature: `more than ${MAX_HERE_DOCUMENTS} here-documents in one command line`, at: 3 + 4 * MAX_HERE_DOCUMENTS + 1 });
+  assert.ok(performance.now() - started < 2000);
 });
