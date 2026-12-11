@@ -226,7 +226,7 @@ review](SECURITY-REVIEW.md), have regression tests. Open:
 | V2 | Size measured; CPU and memory not | QuickJS runs in the built host's workspace facet on its SQLite; within 10 MB with numpy ([budgets](#budgets)). Local workerd enforces no limit, and the facet shares its object's thread ([details](#cloudflare-host)) |
 | V3 | Chromium and Firefox (Playwright's builds); not WebKit; Safari not run | SQLite 3.54 on OPFS (pool of access handles) in a Worker on a second origin, no cross-origin isolation, persists across loads. The host keeps the pool's files and retries an open for a bounded time; one tab per session. First open 10 to 12 s (mostly Pyodide), reload recovery about 1.5 s. `host-browser/spike/v3-opfs.ts`. WebKit refuses the sandbox origin's writes beyond a small quota |
 | V4 | Confirmed | Deno 2.9.6's SQLite passes the workspace tests in the `deno` CI job |
-| V5 | Node | 10,000 files, 50 MiB: grep in about 0.4 s cold, cache at 8 MiB. Process RSS is not bounded by the cache budget (SQLite and V8 allocate per read); to re-check on Cloudflare. `workspace-host/bench/v5.ts` |
+| V5 | Node and Deno; the realm's memory levels off, well above the cache budget | 10,000 files (50 MiB) and 50,000 files (443 MiB), cache at 8 MiB: grep over all of it in about 0.5 s and 4 s cold. Over 16 session-like turns the realm's RSS stops growing, at 409 MiB at most for 10,000 files and 491 MiB for 50,000 on Node. Above the cache, the growth is garbage not yet collected and memory the C allocator keeps after it is freed. The realm holds no more data turn after turn ([details](#the-realms-memory-on-a-large-workspace-v5)). Not measured on Cloudflare or in the browser. `workspace-host/bench/v5.ts` |
 | V6 | Size confirmed; Cloudflare heap not measured | Core 85.4 KB of 150 KB; agent Worker 799.8 KB (browser) and 418.6 KB (Cloudflare) of 1 MB |
 | V7 | Node | numpy imports from site-packages on the SQLite filesystem in a fresh interpreter |
 | V8 | Cooperative only | A deadline, and on Node a kill, through the interpreter's interrupt check, and a ceiling on wasm memory growth. Long C calls are not interrupted; the hard kill covers them (7.1). Memory outside the wasm heap is not capped |
@@ -625,6 +625,56 @@ four-core machine (2026-12-11). No budget is exceeded.
 - **Baselines** are in `scripts/budgets-baseline.json`, one per runtime and per Chromium major. A
   new major fails the check until a baseline is reviewed; the check fails above 5%.
 - `pnpm run budgets` takes 12 to 15 minutes (writing the browser's session takes about 8).
+
+### The realm's memory on a large workspace (V5)
+
+`workspace-host/bench/v5.ts`, on Node 26.15.0 and Deno 2.9.6, on a shared machine with four cores
+(Intel Xeon, 2.1 GHz) and 16 GiB (2026-12-11). Each phase runs in a fresh process that opens the
+database as the realm does, with an 8 MiB page cache. Each turn:
+
+- opens a snapshot with retention, as a turn does;
+- lists the workspace and reads every file;
+- greps the workspace three ways;
+- edits 200 files and writes 20 more of 64 KiB;
+- writes a 4 MiB program output through the synchronous view and commits it;
+- removes what the turn before last added and diffs its layer.
+
+Each request goes through the realm's protocol codecs. RSS is read after each turn without forcing a
+collection, as the realm runs. A second run collects after every turn, to show what is live.
+
+| Workspace | Turns | RSS after a turn | Peak RSS | Live after a collection |
+|---|---|---|---|---|
+| 10,000 files, 50 MiB, Node | 16 | 300 to 375 MiB from the second turn | 409 MiB, reached by the sixth | heap 11 to 13 MiB; array buffers 8.1 MiB |
+| 50,000 files, 443 MiB, Node | 16 | 335 to 470 MiB | 491 MiB, unchanged over the last four turns | heap 8.5 MiB; array buffers 8.1 MiB |
+| 10,000 files, 50 MiB, Deno | 8 | 360 to 440 MiB | 470 MiB | heap 11.7 MiB |
+
+Where the memory is, on Node with 50,000 files after 16 turns (RSS 442 MiB):
+
+- **The V8 heap, 139 MiB.** At that moment 70 MiB of it was live, and about 9 MiB after a
+  collection. The rest is replies already sent (file text and the encoded lines) that V8 had not
+  yet collected. After a collection, V8 keeps about 77 MiB of heap.
+- **Array buffers, 36 MiB.** This is the page cache's 8 MiB, plus chunks read from SQLite that have
+  not been collected yet.
+- **The C allocator (glibc), 175 MiB taken from the system, 48 MiB of it in use.** The memory in
+  use is the array buffers above and SQLite. Calling `malloc_trim` from a debugger gave back
+  97 MiB. That was memory already freed, which glibc keeps for reuse.
+- **SQLite's own cache**, at its default of 2,000 KiB. `cache_size` is not set.
+- **54 MiB of mapped files**: the Node binary and its libraries.
+
+So nothing the realm holds grows from turn to turn: its caches stay at their limits and its live
+heap stays flat. What goes past the 8 MiB budget is garbage and memory the allocator keeps. One
+turn's allocations set the size of both: here, a turn reads 443 MiB and sends 490 MiB of replies.
+Both level off. With 50,000 files, the allocator's share kept growing for about ten turns before it
+stopped. Collecting after every turn leaves RSS at 290 to 365 MiB. Deno reports no array buffers,
+so its bench counts them with the native memory.
+
+Still unknown:
+
+- Cloudflare (Durable Object SQLite, 128 MB isolate) and the browser (SQLite on OPFS in a Worker).
+- A realm that also runs programs: the wasm memory of QuickJS and Pyodide comes on top of this.
+- Runs of more than 16 turns.
+- Allocators other than glibc's.
+- Deno with 50,000 files.
 
 ### Git
 
