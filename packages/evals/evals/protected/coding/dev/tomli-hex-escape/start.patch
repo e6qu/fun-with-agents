@@ -1,0 +1,96 @@
+diff --git a/src/tomli/_parser.py b/src/tomli/_parser.py
+index 515ed72..96274bd 100644
+--- a/src/tomli/_parser.py
++++ b/src/tomli/_parser.py
+@@ -599,8 +599,6 @@ def parse_basic_str_escape(
+             pos += 1
+         pos = skip_chars(src, pos, TOML_WS_AND_NEWLINE)
+         return pos, ""
+-    if escape_id == "\\x":
+-        return parse_hex_char(src, pos, 2)
+     if escape_id == "\\u":
+         return parse_hex_char(src, pos, 4)
+     if escape_id == "\\U":
+diff --git a/tests/data/valid/_external/toml-test/valid/spec-1.1.0/common-12.json b/tests/data/valid/_external/toml-test/valid/spec-1.1.0/common-12.json
+deleted file mode 100644
+index 3402086..0000000
+--- a/tests/data/valid/_external/toml-test/valid/spec-1.1.0/common-12.json
++++ /dev/null
+@@ -1,3 +0,0 @@
+-{
+-    "str": {"type": "string", "value": "I'm a string. \"You can quote me\". Name\tJosé\nLocation\tSF."}
+-}
+diff --git a/tests/data/valid/_external/toml-test/valid/spec-1.1.0/common-12.toml b/tests/data/valid/_external/toml-test/valid/spec-1.1.0/common-12.toml
+deleted file mode 100644
+index 3c3eccc..0000000
+--- a/tests/data/valid/_external/toml-test/valid/spec-1.1.0/common-12.toml
++++ /dev/null
+@@ -1 +0,0 @@
+-str = "I'm a string. \"You can quote me\". Name\tJos\xE9\nLocation\tSF."
+diff --git a/tests/data/valid/_external/toml-test/valid/string/hex-escape.json b/tests/data/valid/_external/toml-test/valid/string/hex-escape.json
+deleted file mode 100644
+index c2200cf..0000000
+--- a/tests/data/valid/_external/toml-test/valid/string/hex-escape.json
++++ /dev/null
+@@ -1,10 +0,0 @@
+-{
+-    "bs":                {"type": "string", "value": ""},
+-    "hello":             {"type": "string", "value": "hello\n"},
+-    "higher-than-127":   {"type": "string", "value": "Sørmirbæren"},
+-    "literal":           {"type": "string", "value": "\\x20 \\x09 \\x0d\\x0a"},
+-    "multiline":         {"type": "string", "value": "  \t \u001b \r\n\n\n\u0000\nhello\n\nSørmirbæren\n"},
+-    "multiline-literal": {"type": "string", "value": "\\x20 \\x09 \\x0d\\x0a\n"},
+-    "nul":               {"type": "string", "value": "\u0000"},
+-    "whitespace":        {"type": "string", "value": "  \t \u001b \r\n"}
+-}
+diff --git a/tests/data/valid/_external/toml-test/valid/string/hex-escape.toml b/tests/data/valid/_external/toml-test/valid/string/hex-escape.toml
+deleted file mode 100644
+index 26d1668..0000000
+--- a/tests/data/valid/_external/toml-test/valid/string/hex-escape.toml
++++ /dev/null
+@@ -1,21 +0,0 @@
+-# \x for the first 255 codepoints
+-
+-whitespace      = "\x20 \x09 \x1b \x0d\x0a"
+-bs              = "\x7f"
+-nul             = "\x00"
+-hello           = "\x68\x65\x6c\x6c\x6f\x0a"
+-higher-than-127 = "S\xf8rmirb\xe6ren"
+-
+-multiline = """
+-\x20 \x09 \x1b \x0d\x0a
+-\x7f
+-\x00
+-\x68\x65\x6c\x6c\x6f\x0a
+-\x53\xF8\x72\x6D\x69\x72\x62\xE6\x72\x65\x6E
+-"""
+-
+-# Not inside literals.
+-literal = '\x20 \x09 \x0d\x0a'
+-multiline-literal = '''
+-\x20 \x09 \x0d\x0a
+-'''
+diff --git a/tests/data/valid/multiline-basic-str/replacements.json b/tests/data/valid/multiline-basic-str/replacements.json
+index 699f556..0afb39d 100644
+--- a/tests/data/valid/multiline-basic-str/replacements.json
++++ b/tests/data/valid/multiline-basic-str/replacements.json
+@@ -1,6 +1,2 @@
+-{
+-  "escape": {"type":"string","value":"\u001B"},
+-  "tab": {"type":"string","value":"\t"},
+-  "upper-j": {"type":"string","value":"J"},
+-  "upper-j-2": {"type":"string","value":"J"}
+-}
++{"escape":
++  {"type":"string","value":"\u001B"}}
+diff --git a/tests/data/valid/multiline-basic-str/replacements.toml b/tests/data/valid/multiline-basic-str/replacements.toml
+index fa5647e..10d9509 100644
+--- a/tests/data/valid/multiline-basic-str/replacements.toml
++++ b/tests/data/valid/multiline-basic-str/replacements.toml
+@@ -1,4 +1 @@
+-escape = "\e"
+-tab = "\x09"
+-upper-j = "\x4a"
+-upper-j-2 = "\x4A"
++escape = "\e"
+\ No newline at end of file

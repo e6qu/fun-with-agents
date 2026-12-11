@@ -1,0 +1,46 @@
+{
+  "id": "more-itertools-numeric-range-maxsize",
+  "repository": "more-itertools",
+  "kind": "BugFix",
+  "title": "numeric_range equality and hashing fail above sys.maxsize",
+  "origin": {
+    "kind": "Upstream",
+    "commit": "c629214760c78c0a2235e896d335cccfb3a64466",
+    "subject": "Fix numeric_range equality and hashing above sys.maxsize"
+  },
+  "start": {
+    "kind": "Patched",
+    "patch": "start.patch"
+  },
+  "reference": "reference.patch",
+  "prompt": "`more_itertools.numeric_range` objects with more than `sys.maxsize` elements, such as `numeric_range(0, 10**30)`, cannot be compared or hashed: `==` and `hash()` raise `OverflowError`, while the built-in `range` handles them. Make equality and hashing work for such ranges, giving the same results as `range` does for the same arguments. `len()` of such a range may still raise `OverflowError`, as it does for `range`.\n\nThe repository is in /workspace. Run its tests with Python's unittest (for example `python -m unittest tests.test_more` from /workspace); they need no installation. Do not change the existing tests.",
+  "checks": [
+    {
+      "kind": "HiddenTests",
+      "name": "hidden-tests",
+      "file": "hidden_test.py",
+      "minimum": 2
+    },
+    {
+      "kind": "Suite",
+      "name": "suite",
+      "minimum": 931
+    },
+    {
+      "kind": "TestsUnchanged",
+      "name": "tests-unchanged"
+    }
+  ],
+  "limits": {
+    "wallMsPerPrompt": 1200000,
+    "tokens": 3000000,
+    "spend": 3000000,
+    "modelTurnsPerUserTurn": 60
+  },
+  "expected": {
+    "input": 20000,
+    "output": 8000,
+    "cacheRead": 600000,
+    "cacheWrite": 80000
+  }
+}

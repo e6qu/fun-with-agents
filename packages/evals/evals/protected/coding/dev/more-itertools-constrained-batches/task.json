@@ -1,0 +1,45 @@
+{
+  "id": "more-itertools-constrained-batches",
+  "repository": "more-itertools",
+  "kind": "Implement",
+  "title": "Implement constrained_batches from its docstring",
+  "origin": {
+    "kind": "Written",
+    "why": "The body of constrained_batches is removed from the pinned commit, and upstream's tests of it are hidden; the reference is upstream's body."
+  },
+  "start": {
+    "kind": "Patched",
+    "patch": "start.patch"
+  },
+  "reference": "reference.patch",
+  "prompt": "`more_itertools.constrained_batches` in `more_itertools/more.py` is only a stub that raises `NotImplementedError`. Implement it as its docstring describes. Validate the arguments before anything is consumed: a `max_size` of zero or less raises `ValueError('maximum size must be greater than zero')`, and a `max_count` of zero or less raises `ValueError('maximum count must be greater than zero')`. With *strict*, an item bigger than *max_size* raises `ValueError('item size exceeds maximum size')`. Batches are tuples.\n\nThe repository is in /workspace. Run its tests with Python's unittest (for example `python -m unittest tests.test_more` from /workspace); they need no installation. Do not change the existing tests.",
+  "checks": [
+    {
+      "kind": "HiddenTests",
+      "name": "hidden-tests",
+      "file": "hidden_test.py",
+      "minimum": 8
+    },
+    {
+      "kind": "Suite",
+      "name": "suite",
+      "minimum": 925
+    },
+    {
+      "kind": "TestsUnchanged",
+      "name": "tests-unchanged"
+    }
+  ],
+  "limits": {
+    "wallMsPerPrompt": 1200000,
+    "tokens": 3000000,
+    "spend": 3000000,
+    "modelTurnsPerUserTurn": 60
+  },
+  "expected": {
+    "input": 25000,
+    "output": 15000,
+    "cacheRead": 900000,
+    "cacheWrite": 100000
+  }
+}

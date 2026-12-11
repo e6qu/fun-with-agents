@@ -1,0 +1,46 @@
+{
+  "id": "simplejson-false-parser-callbacks",
+  "repository": "simplejson",
+  "kind": "BugFix",
+  "title": "Falsy parse_int, parse_float and parse_constant callbacks are ignored",
+  "origin": {
+    "kind": "Upstream",
+    "commit": "d7bf57889fafe4a116abbc6fac7674100f9c41b1",
+    "subject": "Preserve explicitly supplied false-valued numeric parser callbacks (#394)"
+  },
+  "start": {
+    "kind": "Patched",
+    "patch": "start.patch"
+  },
+  "reference": "reference.patch",
+  "prompt": "`simplejson.loads` and `simplejson.JSONDecoder` accept `parse_int`, `parse_float` and `parse_constant` callbacks. A callback object that is callable but falsy (its class defines `__bool__` returning False) is silently replaced by the default, and the decoder tests the truth value of the callbacks it is given. Use any callback that is given (not `None`) as it is, never testing its truth value, in both the decoder and the scanner. This includes `parse_constant` when `allow_nan` is true or false.\n\nThe repository is in /workspace. Run its tests with Python's unittest (for example `python -m unittest simplejson.tests.test_decode` from /workspace); they need no installation. Do not change the existing tests.",
+  "checks": [
+    {
+      "kind": "HiddenTests",
+      "name": "hidden-tests",
+      "file": "hidden_test.py",
+      "minimum": 7
+    },
+    {
+      "kind": "Suite",
+      "name": "suite",
+      "minimum": 279
+    },
+    {
+      "kind": "TestsUnchanged",
+      "name": "tests-unchanged"
+    }
+  ],
+  "limits": {
+    "wallMsPerPrompt": 1200000,
+    "tokens": 3000000,
+    "spend": 3000000,
+    "modelTurnsPerUserTurn": 60
+  },
+  "expected": {
+    "input": 20000,
+    "output": 8000,
+    "cacheRead": 600000,
+    "cacheWrite": 80000
+  }
+}

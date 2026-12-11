@@ -1,0 +1,46 @@
+{
+  "id": "more-itertools-split-maxsplit-zero",
+  "repository": "more-itertools",
+  "kind": "BugFix",
+  "title": "split_* yield an empty list for empty input when maxsplit is 0",
+  "origin": {
+    "kind": "Upstream",
+    "commit": "ce676d24136e6efa932df8a4f3bf4801b89e1dd0",
+    "subject": "Do not yield an empty list for an empty iterable when maxsplit is 0"
+  },
+  "start": {
+    "kind": "Patched",
+    "patch": "start.patch"
+  },
+  "reference": "reference.patch",
+  "prompt": "`more_itertools.split_before`, `split_after` and `split_when` return `[]` for an empty iterable, except when `maxsplit=0`: then they yield a single empty list, `[[]]`. An empty iterable should give no groups whatever `maxsplit` is. `split_at` is consistent with `str.split` and must stay so (for example `''.split(',', 0) == ['']`).\n\nThe repository is in /workspace. Run its tests with Python's unittest (for example `python -m unittest tests.test_more` from /workspace); they need no installation. Do not change the existing tests.",
+  "checks": [
+    {
+      "kind": "HiddenTests",
+      "name": "hidden-tests",
+      "file": "hidden_test.py",
+      "minimum": 4
+    },
+    {
+      "kind": "Suite",
+      "name": "suite",
+      "minimum": 932
+    },
+    {
+      "kind": "TestsUnchanged",
+      "name": "tests-unchanged"
+    }
+  ],
+  "limits": {
+    "wallMsPerPrompt": 1200000,
+    "tokens": 3000000,
+    "spend": 3000000,
+    "modelTurnsPerUserTurn": 60
+  },
+  "expected": {
+    "input": 20000,
+    "output": 8000,
+    "cacheRead": 600000,
+    "cacheWrite": 80000
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "id": "simplejson-control-character-position",
+  "repository": "simplejson",
+  "kind": "BugFix",
+  "title": "Wrong position for an invalid control character in a string",
+  "origin": {
+    "kind": "Upstream",
+    "commit": "bded822467d955fe86a93aa3acdfe03d834f1eb3",
+    "subject": "Fix control character error position when content precedes the control char (#379)"
+  },
+  "start": {
+    "kind": "Patched",
+    "patch": "start.patch"
+  },
+  "reference": "reference.patch",
+  "prompt": "When simplejson's pure-Python decoder meets an unescaped control character inside a JSON string, the `JSONDecodeError` it raises reports the wrong position whenever other characters precede the control character in that string: `simplejson.loads('\"abc\\x01\"')` reports position 1 (the start of the run of ordinary characters), where the standard library's `json` reports 4, the control character itself. Make the error's `pos` (and so its line, column and message) point at the control character. The message must still begin `Invalid control character '\\x01' at`.\n\nThe repository is in /workspace. Run its tests with Python's unittest (for example `python -m unittest simplejson.tests.test_decode` from /workspace); they need no installation. Do not change the existing tests.",
+  "checks": [
+    {
+      "kind": "HiddenTests",
+      "name": "hidden-tests",
+      "file": "hidden_test.py",
+      "minimum": 2
+    },
+    {
+      "kind": "Suite",
+      "name": "suite",
+      "minimum": 286
+    },
+    {
+      "kind": "TestsUnchanged",
+      "name": "tests-unchanged"
+    }
+  ],
+  "limits": {
+    "wallMsPerPrompt": 1200000,
+    "tokens": 3000000,
+    "spend": 3000000,
+    "modelTurnsPerUserTurn": 60
+  },
+  "expected": {
+    "input": 20000,
+    "output": 8000,
+    "cacheRead": 600000,
+    "cacheWrite": 80000
+  }
+}

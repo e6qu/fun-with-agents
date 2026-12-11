@@ -1,0 +1,76 @@
+diff --git a/simplejson/decoder.py b/simplejson/decoder.py
+index e7f79f5..575daf9 100644
+--- a/simplejson/decoder.py
++++ b/simplejson/decoder.py
+@@ -213,7 +213,6 @@ def JSONObject(state, encoding, strict, scan_once, object_hook,
+             break
+         elif nextchar != ',':
+             raise JSONDecodeError("Expecting ',' delimiter or '}'", s, end - 1)
+-        comma_idx = end - 1
+ 
+         try:
+             nextchar = s[end]
+@@ -231,7 +230,7 @@ def JSONObject(state, encoding, strict, scan_once, object_hook,
+             if nextchar == '}':
+                 raise JSONDecodeError(
+                     "Illegal trailing comma before end of object",
+-                    s, comma_idx)
++                    s, end - 1)
+             raise JSONDecodeError(
+                 "Expecting property name enclosed in double quotes",
+                 s, end - 1)
+@@ -272,7 +271,6 @@ def JSONArray(state, scan_once, array_hook=None,
+             break
+         elif nextchar != ',':
+             raise JSONDecodeError("Expecting ',' delimiter or ']'", s, end - 1)
+-        comma_idx = end - 1
+ 
+         try:
+             if s[end] in _ws:
+@@ -285,7 +283,7 @@ def JSONArray(state, scan_once, array_hook=None,
+         if s[end:end + 1] == ']':
+             raise JSONDecodeError(
+                 "Illegal trailing comma before end of array",
+-                s, comma_idx)
++                s, end - 1)
+ 
+     if array_hook is not None:
+         values = array_hook(values)
+diff --git a/simplejson/tests/test_decode.py b/simplejson/tests/test_decode.py
+index 4203c26..819083f 100644
+--- a/simplejson/tests/test_decode.py
++++ b/simplejson/tests/test_decode.py
+@@ -231,33 +231,6 @@ class TestDecode(TestCase):
+                 self.assertIn(expected_msg, str(e),
+                     "Wrong error for %r: %s" % (doc, e))
+ 
+-    def test_trailing_comma_position(self):
+-        # The reported position is the comma itself, not the closing
+-        # bracket and not whatever whitespace happens to precede it.
+-        # Same positions as the stdlib json module. Runs on both the C
+-        # and the pure-Python scanner.
+-        test_cases = [
+-            ('[42,]', 3),
+-            ('[42, ]', 3),
+-            ('[42,\n]', 3),
+-            ('[123  , ]', 6),
+-            ('{"spam":42,}', 10),
+-            ('{"spam":42 , }', 11),
+-            ('{"spam":42,\n}', 10),
+-            ('[[1, 2],]', 7),
+-            ('{"a": {"b": 1,},}', 13),
+-        ]
+-        for doc, expected_pos in test_cases:
+-            try:
+-                json.loads(doc)
+-                self.fail("Expected JSONDecodeError for %r" % (doc,))
+-            except json.JSONDecodeError as e:
+-                self.assertEqual(doc[e.pos], ',',
+-                    "Position %d of %r is %r, not the comma"
+-                    % (e.pos, doc, doc[e.pos]))
+-                self.assertEqual(e.pos, expected_pos,
+-                    "Wrong position for %r: %d" % (doc, e.pos))
+-
+     def test_nonascii_digits_rejected(self):
+         # Non-ASCII digits (e.g. fullwidth digits) must not be accepted
+         # as JSON numbers. Matches CPython gh-125687.

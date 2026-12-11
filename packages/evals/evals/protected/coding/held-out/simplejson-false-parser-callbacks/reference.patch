@@ -1,0 +1,38 @@
+diff --git a/simplejson/decoder.py b/simplejson/decoder.py
+index b4cde83..e7f79f5 100644
+--- a/simplejson/decoder.py
++++ b/simplejson/decoder.py
+@@ -377,9 +377,11 @@ class JSONDecoder(object):
+         self.encoding = encoding
+         self.object_hook = object_hook
+         self.object_pairs_hook = object_pairs_hook
+-        self.parse_float = parse_float or float
+-        self.parse_int = parse_int or bounded_int
+-        self.parse_constant = parse_constant or (allow_nan and _CONSTANTS.__getitem__ or None)
++        self.parse_float = float if parse_float is None else parse_float
++        self.parse_int = bounded_int if parse_int is None else parse_int
++        if parse_constant is None:
++            parse_constant = allow_nan and _CONSTANTS.__getitem__ or None
++        self.parse_constant = parse_constant
+         self.strict = strict
+         self.array_hook = array_hook
+         self.parse_object = JSONObject
+diff --git a/simplejson/scanner.py b/simplejson/scanner.py
+index e6f6b34..21d5045 100644
+--- a/simplejson/scanner.py
++++ b/simplejson/scanner.py
+@@ -62,11 +62,11 @@ def py_make_scanner(context):
+             else:
+                 res = parse_int(integer)
+             return res, m.end()
+-        elif parse_constant and nextchar == 'N' and string[idx:idx + 3] == 'NaN':
++        elif parse_constant is not None and nextchar == 'N' and string[idx:idx + 3] == 'NaN':
+             return parse_constant('NaN'), idx + 3
+-        elif parse_constant and nextchar == 'I' and string[idx:idx + 8] == 'Infinity':
++        elif parse_constant is not None and nextchar == 'I' and string[idx:idx + 8] == 'Infinity':
+             return parse_constant('Infinity'), idx + 8
+-        elif parse_constant and nextchar == '-' and string[idx:idx + 9] == '-Infinity':
++        elif parse_constant is not None and nextchar == '-' and string[idx:idx + 9] == '-Infinity':
+             return parse_constant('-Infinity'), idx + 9
+         else:
+             raise JSONDecodeError(errmsg, string, idx)

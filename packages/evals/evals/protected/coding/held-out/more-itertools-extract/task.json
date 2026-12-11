@@ -1,0 +1,45 @@
+{
+  "id": "more-itertools-extract",
+  "repository": "more-itertools",
+  "kind": "Implement",
+  "title": "Implement extract from its docstring",
+  "origin": {
+    "kind": "Written",
+    "why": "The body of extract and its two helpers are removed from the pinned commit, and upstream's tests of it are hidden; the reference is upstream's code."
+  },
+  "start": {
+    "kind": "Patched",
+    "patch": "start.patch"
+  },
+  "reference": "reference.patch",
+  "prompt": "`more_itertools.extract` in `more_itertools/more.py` is only a stub that raises `NotImplementedError`. Implement it as its docstring describes. It returns an iterator. The input is consumed only as far as needed: after yielding the value at index 4 of `[4, 2, 10]` it must not have read past index 4, and it works on infinite inputs. Indices may repeat and, unless *monotonic*, come in any order; with *monotonic* a repeated index yields the same value again. Errors: a non-iterable *iterable* or *indices* raises `TypeError`; a negative or non-integer index (such as `1.0`) raises `ValueError`; a decreasing index with *monotonic* raises `ValueError`; an index beyond the end raises `IndexError`.\n\nThe repository is in /workspace. Run its tests with Python's unittest (for example `python -m unittest tests.test_more` from /workspace); they need no installation. Do not change the existing tests.",
+  "checks": [
+    {
+      "kind": "HiddenTests",
+      "name": "hidden-tests",
+      "file": "hidden_test.py",
+      "minimum": 6
+    },
+    {
+      "kind": "Suite",
+      "name": "suite",
+      "minimum": 926
+    },
+    {
+      "kind": "TestsUnchanged",
+      "name": "tests-unchanged"
+    }
+  ],
+  "limits": {
+    "wallMsPerPrompt": 1200000,
+    "tokens": 3000000,
+    "spend": 3000000,
+    "modelTurnsPerUserTurn": 60
+  },
+  "expected": {
+    "input": 25000,
+    "output": 15000,
+    "cacheRead": 900000,
+    "cacheWrite": 100000
+  }
+}

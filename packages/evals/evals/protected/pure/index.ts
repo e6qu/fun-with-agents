@@ -7,3 +7,4 @@ export * from './acceptance.ts';
 export * from './report.ts';
 export * from './regression.ts';
 export * from './verdict.ts';
+export * from './coding.ts';

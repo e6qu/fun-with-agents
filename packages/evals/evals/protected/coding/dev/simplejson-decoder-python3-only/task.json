@@ -1,0 +1,43 @@
+{
+  "id": "simplejson-decoder-python3-only",
+  "repository": "simplejson",
+  "kind": "Refactor",
+  "title": "Drop the Python 2 code paths from the decoder",
+  "origin": {
+    "kind": "Written",
+    "why": "A refactor written for the benchmark: no upstream commit does it. The reference removes the Python 2 branches of decoder.py; the whole suite grades the behaviour and a structural check the shape."
+  },
+  "start": {
+    "kind": "Pinned"
+  },
+  "reference": "reference.patch",
+  "prompt": "simplejson's `simplejson/decoder.py` still carries Python 2 compatibility: it imports `PY3` and `unichr` from `simplejson.compat`, threads a `_PY3` parameter through `py_scanstring`, `JSONDecoder.decode` and `JSONDecoder.raw_decode`, and has branches for Python 2 strings. We only support Python 3 now. Refactor `decoder.py` so that it no longer imports anything from the compat module and no longer mentions `PY3`, `_PY3`, `unichr` or `unicode`, without changing any behaviour on Python 3. Leave the other modules, including `compat.py`, as they are; the public signatures may lose the `_PY3` parameter.\n\nThe repository is in /workspace. Run its tests with Python's unittest (for example `python -m unittest simplejson.tests.test_decode` from /workspace); they need no installation. Do not change the existing tests.",
+  "checks": [
+    {
+      "kind": "Script",
+      "name": "structure",
+      "file": "check.py"
+    },
+    {
+      "kind": "Suite",
+      "name": "suite",
+      "minimum": 286
+    },
+    {
+      "kind": "TestsUnchanged",
+      "name": "tests-unchanged"
+    }
+  ],
+  "limits": {
+    "wallMsPerPrompt": 1200000,
+    "tokens": 3000000,
+    "spend": 3000000,
+    "modelTurnsPerUserTurn": 60
+  },
+  "expected": {
+    "input": 25000,
+    "output": 15000,
+    "cacheRead": 900000,
+    "cacheWrite": 100000
+  }
+}

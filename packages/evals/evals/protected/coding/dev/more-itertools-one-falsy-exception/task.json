@@ -1,0 +1,46 @@
+{
+  "id": "more-itertools-one-falsy-exception",
+  "repository": "more-itertools",
+  "kind": "BugFix",
+  "title": "one() and only() ignore a falsy custom exception",
+  "origin": {
+    "kind": "Upstream",
+    "commit": "def2dabea858b6ecb84ee0c52e6e07929f2c409c",
+    "subject": "Fix one()/only() dropping a falsy user-supplied exception"
+  },
+  "start": {
+    "kind": "Patched",
+    "patch": "start.patch"
+  },
+  "reference": "reference.patch",
+  "prompt": "`more_itertools.one` and `more_itertools.only` take `too_short` / `too_long` exceptions to raise instead of the default `ValueError`. If the exception instance given is falsy (its class defines `__bool__` returning False), they raise the default `ValueError` instead of the exception the caller passed. Also, when `too_long` is given, they still build the default error message, which calls `repr()` on the first two items; that is wasted work and fails for items whose `repr` raises. Fix both functions so that a given exception is always raised as given, and the default message is only built when it is used.\n\nThe repository is in /workspace. Run its tests with Python's unittest (for example `python -m unittest tests.test_more` from /workspace); they need no installation. Do not change the existing tests.",
+  "checks": [
+    {
+      "kind": "HiddenTests",
+      "name": "hidden-tests",
+      "file": "hidden_test.py",
+      "minimum": 4
+    },
+    {
+      "kind": "Suite",
+      "name": "suite",
+      "minimum": 929
+    },
+    {
+      "kind": "TestsUnchanged",
+      "name": "tests-unchanged"
+    }
+  ],
+  "limits": {
+    "wallMsPerPrompt": 1200000,
+    "tokens": 3000000,
+    "spend": 3000000,
+    "modelTurnsPerUserTurn": 60
+  },
+  "expected": {
+    "input": 20000,
+    "output": 8000,
+    "cacheRead": 600000,
+    "cacheWrite": 80000
+  }
+}

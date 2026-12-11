@@ -1,0 +1,46 @@
+{
+  "id": "simplejson-trailing-comma-position",
+  "repository": "simplejson",
+  "kind": "BugFix",
+  "title": "Trailing-comma errors report the wrong position",
+  "origin": {
+    "kind": "Upstream",
+    "commit": "b84ad54f39289ce81b16bcb2d0b50de581ab5b2a",
+    "subject": "Report the comma position for illegal trailing comma errors (#382)"
+  },
+  "start": {
+    "kind": "Patched",
+    "patch": "start.patch"
+  },
+  "reference": "reference.patch",
+  "prompt": "simplejson's decoder rejects a trailing comma, as in `[42, ]` or `{\"spam\": 42 , }`, with `JSONDecodeError(\"Illegal trailing comma before end of array\")` (or `... of object`). The position it reports is not the comma: when whitespace follows the comma the error points at the whitespace before the closing bracket instead. Report the position of the comma itself, as the standard library's `json` does, for arrays and objects, nested or not.\n\nThe repository is in /workspace. Run its tests with Python's unittest (for example `python -m unittest simplejson.tests.test_decode` from /workspace); they need no installation. Do not change the existing tests.",
+  "checks": [
+    {
+      "kind": "HiddenTests",
+      "name": "hidden-tests",
+      "file": "hidden_test.py",
+      "minimum": 1
+    },
+    {
+      "kind": "Suite",
+      "name": "suite",
+      "minimum": 285
+    },
+    {
+      "kind": "TestsUnchanged",
+      "name": "tests-unchanged"
+    }
+  ],
+  "limits": {
+    "wallMsPerPrompt": 1200000,
+    "tokens": 3000000,
+    "spend": 3000000,
+    "modelTurnsPerUserTurn": 60
+  },
+  "expected": {
+    "input": 20000,
+    "output": 8000,
+    "cacheRead": 600000,
+    "cacheWrite": 80000
+  }
+}
