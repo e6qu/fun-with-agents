@@ -37,15 +37,49 @@ function describe(value: unknown): string {
   return typeof value;
 }
 
-/** Parses JSON text with `codec`. Malformed JSON is a `ParseError` at the root. */
-export function parseJson<T>(codec: Codec<T>, text: string): Result<T, ParseError> {
-  let raw: unknown;
+/**
+ * How deeply JSON text may nest its lists and structures. Readers recurse on
+ * the nesting, recursive codecs (a type shape, a slot) among them, and run out
+ * of stack a few thousand levels down; nothing this agent writes comes near
+ * this.
+ */
+export const MAX_JSON_DEPTH = 512;
+
+/** Whether `text` opens more than `limit` lists and structures inside each other, outside its strings. */
+function nestsDeeperThan(text: string, limit: number): boolean {
+  let depth = 0;
+  let inString = false;
+  for (let at = 0; at < text.length; at++) {
+    const code = text.charCodeAt(at);
+    if (inString) {
+      if (code === 0x5c) at += 1;
+      else if (code === 0x22) inString = false;
+    } else if (code === 0x22) {
+      inString = true;
+    } else if (code === 0x5b || code === 0x7b) {
+      depth += 1;
+      if (depth > limit) return true;
+    } else if (code === 0x5d || code === 0x7d) {
+      depth -= 1;
+    }
+  }
+  return false;
+}
+
+/** Reads JSON text. Malformed JSON, or JSON nested deeper than `MAX_JSON_DEPTH`, is a `ParseError` at the root. */
+export function readJson(text: string): Result<unknown, ParseError> {
+  if (nestsDeeperThan(text, MAX_JSON_DEPTH)) return err({ path: '$', expected: `JSON nested at most ${MAX_JSON_DEPTH} deep`, found: 'deeper nesting' });
   try {
-    raw = JSON.parse(text);
+    return ok(JSON.parse(text));
   } catch (cause) {
     return err({ path: '$', expected: 'JSON text', found: cause instanceof Error ? cause.message : 'malformed text' });
   }
-  return codec.read(raw, '$');
+}
+
+/** Parses JSON text with `codec`. Malformed JSON, or JSON nested too deeply, is a `ParseError` at the root. */
+export function parseJson<T>(codec: Codec<T>, text: string): Result<T, ParseError> {
+  const raw = readJson(text);
+  return raw.ok ? codec.read(raw.value, '$') : raw;
 }
 
 export function parseJsonBytes<T>(codec: Codec<T>, bytes: Uint8Array): Result<T, ParseError> {

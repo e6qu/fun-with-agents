@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { ActorId, textPayload } from '@fwa/core';
 import type { Option, Payload } from '@fwa/core';
 import {
+  MAX_JSON_DEPTH,
   boolean,
   brandedText,
   conformsTo,
@@ -22,6 +23,7 @@ import {
   tagged,
   toJsonSchema,
   withDefault,
+  wire,
 } from '../src/index.ts';
 import type { Codec } from '../src/index.ts';
 
@@ -230,4 +232,16 @@ test('19.3: a described field of any shape is written as well-formed JSON Schema
     required: ['input'],
     additionalProperties: false,
   });
+});
+
+test('D23: JSON nested deeper than the limit is a typed error at the root, not a stack overflow in a recursive codec', () => {
+  // Found by fuzzing: a type shape of a few thousand nested lists ran the recursive codec out of stack.
+  const lists = (levels: number): string => `${'{"kind":"List","item":'.repeat(levels)}{"kind":"String"}${'}'.repeat(levels)}`;
+  const deep = parseJson(wire.typeShape, lists(5000));
+  assert.deepEqual(deep.ok ? deep.value : deep.error, { path: '$', expected: `JSON nested at most ${MAX_JSON_DEPTH} deep`, found: 'deeper nesting' });
+  assert.equal(parseJson(wire.typeShape, lists(MAX_JSON_DEPTH - 1)).ok, true, 'the limit itself is allowed');
+  assert.equal(parseJson(wire.typeShape, lists(MAX_JSON_DEPTH)).ok, false);
+  // Brackets inside text are not nesting.
+  const text = parseJson(string, JSON.stringify(`${'['.repeat(10_000)}"\\`));
+  assert.equal(text.ok, true);
 });
