@@ -1,8 +1,9 @@
 # Security review (M7)
 
-Five passes: the first on 2026-12-01 from `d3b74c0` ("Merge decision models"), the second after
-the merge (W), the third on 2026-12-02 (C1), the fourth on 2026-12-08 (F4, D4, E4), and the fifth
-on 2026-12-08 (H5). The reviewer read the code, not `STATUS.md`'s
+Six passes: the first on 2026-12-01 from `d3b74c0` ("Merge decision models"), the second after
+the merge (W), the third on 2026-12-02 (C1), the fourth on 2026-12-08 (F4, D4, E4), the fifth
+on 2026-12-08 (H5), and the sixth on 2026-12-11 (P6), which fuzzed the parsers of untrusted
+input. The reviewer read the code, not `STATUS.md`'s
 account of it, and tried each claim with real components: the realm process under its permission
 model, the real egress proxy and relay handler, and real sessions with the scripted model and real
 configurations.
@@ -51,6 +52,19 @@ configurations.
 | [H5.1](#h51-a-workflow-halted-by-a-fault-in-its-core-ran-again-after-a-restart-low-fixed) | A workflow halted by a fault in its core ran again after a restart | low, fixed |
 | [H5.2](#h52-a-halt-after-a-partial-recovery-did-not-cancel-the-children-started-after-the-unreadable-point-low-fixed) | A halt after a partial recovery did not cancel the children started after the unreadable point | low, fixed |
 | [H5.3](#h53-back-pressed-twice-quickly-left-an-agent-running-for-a-session-no-longer-shown-low-fixed) | Back pressed twice quickly left an agent running for a session no longer shown | low, fixed |
+| [P6.1](#p61-a-json-schema-naming-a-type-twice-at-every-level-took-exponential-time-medium-fixed) | A JSON Schema naming a type twice at every level took exponential time | medium, fixed |
+| [P6.2](#p62-a-pack-of-many-small-objects-allocated-19-gb-to-index-low-to-medium-fixed) | A pack of many small objects allocated 19 GB to index | low to medium, fixed |
+| [P6.3](#p63-a-pack-of-many-deltas-against-one-base-took-time-in-the-square-of-their-number-low-fixed) | A pack of many deltas against one base took time in the square of their number | low, fixed |
+| [P6.4](#p64-a-checkout-of-many-files-with-one-content-took-time-in-the-square-of-their-number-low-fixed) | A checkout of many files with one content took time in the square of their number | low, fixed |
+| [P6.5](#p65-json-nested-deeply-ran-a-recursive-codec-out-of-stack-low-fixed) | JSON nested deeply ran a recursive codec out of stack | low, fixed |
+| [P6.6](#p66-an-mcp-tool-schema-nested-deeply-ran-the-header-walk-out-of-stack-low-fixed) | An MCP tool schema nested deeply ran the header walk out of stack | low, fixed |
+| [P6.7](#p67-command-substitutions-nested-deeply-ran-the-shells-parser-out-of-stack-low-fixed) | Command substitutions nested deeply ran the shell's parser out of stack | low, fixed |
+| [P6.8](#p68-a-command-line-of-many-here-documents-took-time-in-their-number-times-its-length-low-fixed) | A command line of many here-documents took time in their number times its length | low, fixed |
+| [P6.9](#p69-a-glob-of-many-brace-groups-took-time-in-the-square-of-their-number-low-fixed) | A glob of many brace groups took time in the square of their number | low, fixed |
+| [P6.10](#p610-front-matter-of-many-keys-took-time-in-the-square-of-their-number-low-fixed) | Front matter of many keys took time in the square of their number | low, fixed |
+| [P6.11](#p611-stored-text-an-upgrade-could-not-read-threw-out-of-the-upgrade-low-fixed) | Stored text an upgrade could not read threw out of the upgrade | low, fixed |
+| [P6.12](#p612-a-schema-field-named-__proto__-was-left-out-of-the-schema-written-back-low-fixed) | A schema field named `__proto__` was left out of the schema written back | low, fixed |
+| [P6.13](#p613-a-signals-time-out-of-otlps-range-was-written-as-another-time-low-fixed) | A signal's time out of OTLP's range was written as another time | low, fixed |
 
 Parts built after the fifth pass have had no security review; [STATUS](STATUS.md#review) lists
 them.
@@ -878,3 +892,208 @@ the reviewer's steps with one agent asserted; it failed on the first fix.
 - Changing the model mid-session on the key path, which needs a real vendor and CORS.
 
 Each fix above has its regression test, and the full suites were run after them.
+
+## Sixth pass (P6, 2026-12-11): fuzzing the parsers
+
+### What was reviewed
+
+The parsers that read input from outside the trust boundary, at `8da71ee`, by fuzzing rather than
+by reading. Same threat: the input comes from an MCP server, a git remote, a repository's files, a
+command line a model wrote, a stored log, or a client. Every target checks one property. Any input
+parses to a value or fails with the parser's own typed error. It never throws anything else, never
+takes more than a bounded time, and stays within a bounded heap. Where there is an encoder, what was
+parsed encodes to text that parses to the same value.
+
+The inputs are of two kinds:
+
+- **Random bytes and text, and mutations of valid inputs.** The mutations cut, repeat, splice,
+  nest and swap pieces, using a dictionary of each format's tokens.
+- **Inputs made from the structure of the format.** These are values of each codec built from its
+  shape, packs and deltas built object by object, scripts from the shell's grammar, schemas, and
+  answers from MCP servers.
+
+Where a second reading exists, the target compares the two:
+
+- zlib against Node's zlib.
+- The delta format against a reference written from git's description of it.
+- Globs against a matcher written from their description.
+- Egress URLs against the WHATWG URL parser.
+- Path order against UTF-8 byte order.
+
+The generator and the mutator are our own (`scripts/fuzz`), with no library. A seed and an input's
+number make that input again. Long runs (`pnpm run fuzz`) give each target a worker thread of its
+own, with a bounded heap and a watchdog for hangs. The run times are in
+[STATUS](STATUS.md#fuzzing).
+
+| Area | Design | Code fuzzed |
+|---|---|---|
+| Codecs | D23, X16, 19.3, 30.2, OB4 | `codec/src` (every codec in `wire`, `client` and `otlp`, the wire upgrades, `json-schema`, `front-matter`), `git/src/model/codecs.ts`, `ports/src/realm/realm-protocol.ts`, `host-node/src/sandbox/sandbox-protocol.ts` |
+| Git | 24.1 | `git/src/pack` (`indexPack`, `applyDelta`, `inflateZlib`), `git/src/model` (trees, commits), `git/src/wire` (pkt-lines), `workspace-host/src/realm/git.ts` (checkout) |
+| Shell and paths | T8 | `workspace-core/src/shell`, `workspace-core/src/paths`, `workspace-host/src/shell` (command lines run on a real workspace) |
+| Egress and MCP | E3, A5, I3 | `egress/src/pure` (`parseHttpsUrl`, `resolveLocation`, `redirectStep`), `ext/src/mcp` (the readers of a server's answers, `paramHeaders`, `paramHeaderValues`) |
+
+### Findings
+
+Each fix has a regression test that holds the minimised input, and failed before the change. None
+of the findings lets an input reach something it should not. Each one is a parser that crashed,
+stalled or wrote back something other than what it read. The stalls were measured on one core.
+
+#### P6.1. A JSON Schema naming a type twice at every level took exponential time (medium, fixed)
+
+**The attack.** `parseJsonSchema` read a schema again for each entry in its `type` list. A list
+that names a type more than once, at every level of a nested schema, made the work grow
+exponentially with the depth. 681 bytes, eight levels of eight names each, took eight seconds. Two
+more levels would take minutes, and the shape would be held in memory. An MCP server's tool list
+is the obvious source of such a schema, and the agent reads it before any model turn.
+
+**Done.** Each type in the list is read once (`codec/src/json-schema/json-schema.ts`). Test:
+`codec/test/codec.test.ts`, "19.3: a schema naming a type twice at every level…".
+
+#### P6.2. A pack of many small objects allocated 19 GB to index (low to medium, fixed)
+
+**The attack.** `inflateZlib` made a 32 KiB window and a 64 KiB output buffer for every stream,
+whatever its size. A pack holds one stream per object. A 3.7 MB pack of 200,000 objects of a few
+bytes each, from a remote, allocated and cleared 19 GB and took seventeen seconds to index.
+
+**Done.** The window and the buffer are no longer than the output the stream is allowed
+(`git/src/pack/zlib.ts`). The same pack takes about a second. Test: `git/test/git-pure.test.ts`.
+
+#### P6.3. A pack of many deltas against one base took time in the square of their number (low, fixed)
+
+**The attack.** `indexPack` kept the deltas waiting for each base in a list that it copied, with
+the new delta added, for every delta. A pack of 150,000 deltas against one base took more than two
+minutes.
+
+**Done.** The delta is added to the list in place (`git/src/pack/pack.ts`). Test:
+`git/test/git-pure.test.ts`.
+
+#### P6.4. A checkout of many files with one content took time in the square of their number (low, fixed)
+
+**The attack.** The realm's checkout copied the list of paths for each content, for every file. A
+tree of 60,000 files with the same content took twenty seconds to write.
+
+**Done.** The path is added in place (`workspace-host/src/realm/git.ts`). The same tree takes four
+seconds. Test: `workspace-host/test/git.test.ts`.
+
+#### P6.5. JSON nested deeply ran a recursive codec out of stack (low, fixed)
+
+**The attack.** `parseJson` handed any JSON that `JSON.parse` accepts to the codec. A recursive
+codec, such as a type shape or a slot, recurses once per level. About 1,900 nested lists threw a
+`RangeError` where a `ParseError` belongs.
+
+**Done.** JSON nested more than 512 deep is a `ParseError` at the root. A scan of the text finds
+it before the text is parsed. `readJson` does that reading on its own, for readers that take JSON
+before a codec does (`codec/src/combinators/codec.ts`). Test: `codec/test/codec.test.ts`.
+
+#### P6.6. An MCP tool schema nested deeply ran the header walk out of stack (low, fixed)
+
+**The attack.** `paramHeaders` walked a tool's input schema by recursion, with no bound. A schema
+whose `properties` nested 10,000 deep threw a `RangeError` while the catalogue was being read.
+The tool should have been left out, with the reason.
+
+**Done.** The schema is read with `readJson`, so a schema nested more than 512 deep makes the tool
+unusable over HTTP, with the reason (`ext/src/mcp/mcp-headers.ts`). Test: `ext/test/mcp.test.ts`.
+
+#### P6.7. Command substitutions nested deeply ran the shell's parser out of stack (low, fixed)
+
+**The attack.** The parser read `$(` by recursing into the script inside it, with no bound. A few
+thousand nested substitutions threw a `RangeError` out of `parseShell` and `runShell`.
+
+**Done.** Substitutions nested more than 64 deep are refused as `Unsupported`. This includes
+substitutions inside double quotes and here-documents
+(`workspace-core/src/shell/shell-syntax.ts`). Tests: `workspace-core/test/shell-syntax.test.ts`
+and `workspace-host/test/shell.test.ts`, which runs the deepest allowed.
+
+#### P6.8. A command line of many here-documents took time in their number times its length (low, fixed)
+
+**The attack.** Each here-document was taken out of the text by copying the text. 20,000 `<<E` on
+one line took seconds to parse, before the shell's wall-clock limit applies.
+
+**Done.** One command line holds at most 1,000 here-documents, counting those in its
+substitutions. One more is refused as `Unsupported`. Test:
+`workspace-core/test/shell-syntax.test.ts`.
+
+#### P6.9. A glob of many brace groups took time in the square of their number (low, fixed)
+
+**The attack.** The braces were expanded one group at a time, and each expansion was read again
+from the start. `{a}` written 20,000 times took 25 seconds.
+
+**Done.** The braces are read once into groups and expanded once. Braces nested more than 32 deep,
+and a pattern longer than 65,536 characters, are a `GlobError`
+(`workspace-core/src/paths/glob.ts`). Test: `workspace-core/test/glob.test.ts`.
+
+#### P6.10. Front matter of many keys took time in the square of their number (low, fixed)
+
+**The attack.** A key written twice was found by searching all the keys before it. Front matter of
+200,000 keys took more than five minutes. A skill or a command template can come from a repository
+the agent does not trust.
+
+**Done.** The keys seen are held in a set (`codec/src/front-matter/front-matter.ts`). Test:
+`codec/test/front-matter.test.ts`.
+
+#### P6.11. Stored text an upgrade could not read threw out of the upgrade (low, fixed)
+
+**The attack.** The upgrades of stored events, effects and messages from older wire versions
+parsed the text with `JSON.parse`. They threw wherever a part they change was not a structure.
+Text that is not JSON, or an effect whose body is a number, threw a `SyntaxError` or an `Error`
+before the codec could report it. This needs a store the agent did not write.
+
+**Done.** The text is read once with `readJson`. Text that is not JSON, or not the structure an
+upgrade changes, is left as it is, and the codec reports it as a `ParseError`
+(`codec/src/wire/upgrades.ts`, `domain.ts`). Test: `codec/test/domain.test.ts`.
+
+#### P6.12. A schema field named `__proto__` was left out of the schema written back (low, fixed)
+
+**The attack.** `toJsonSchema` assigned each field to the properties by name. A field named
+`__proto__` set the object's prototype instead, so it was missing from the text, though still
+listed as required.
+
+**Done.** The properties are built from entries. Test: `codec/test/codec.test.ts`.
+
+#### P6.13. A signal's time out of OTLP's range was written as another time (low, fixed)
+
+**The attack.** The signal codec read any finite number as a time, and the OTLP writer clamped and
+truncated what it was given. A signal at 1e21 ms was written as nanoseconds that the OTLP reader
+refuses. A negative or fractional time was written as some other time.
+
+**Done.** A signal's times are whole milliseconds from 0 to the latest that OTLP's 20 digits can
+say. The writer throws on any other value instead of changing it (`codec/src/otlp/otlp.ts`). Test:
+`codec/test/otlp.test.ts`.
+
+### Claims tried and not broken
+
+- **Every codec round-trips.** This covers the 98 codecs of the session's wire, the 41 of the
+  client protocol, the 7 of OTLP, git's 6, the realm protocol's 2 and the named-sandbox protocol's
+  3. Any text reads to a value or a `ParseError`, and a value read encodes to text that reads to the
+  same value. Values built from each codec's shape pass, and so do mutations of them.
+- **What the egress proxy judges is what a transport sends.** For every URL the proxy accepts, the
+  WHATWG URL parser reads the same host and path from the text the proxy forms. The fuzzer
+  produced dot segments, percent-encoded dots and slashes, backslashes, user info, ports and IP
+  literals in every spelling it has. Normalising a path a second time changes nothing.
+- **A redirect does not carry credentials to another host.** Every redirect location resolves to a
+  normal URL or a denial. A redirect to another host never carries the `Authorization` header.
+- **No tool argument can add a header line.** Every `Mcp-Param-*` value made from the arguments a
+  schema declares is a valid header value. The readers of an MCP server's answers return a value
+  or a typed error, whether the answer is JSON or an event stream.
+- **Git agrees with a second reading.** `applyDelta` agrees with the reference on every delta:
+  both give the same result, or both refuse. `inflateZlib` agrees with Node's zlib within its
+  limit. Trees and pkt-lines that are read write back to the same bytes. Packs index or fail with
+  a typed error.
+- **Paths stay inside the root.** Resolving a path is idempotent and stays inside the root, and
+  the path helpers agree with each other. The order of paths is the order of their UTF-8 bytes.
+- **Globs match as described.** The matcher agrees with a matcher written from the description.
+- **The shell parses and runs within its limits.** Command lines, random and from the grammar,
+  parse or fail with a `ShellSyntaxError`. Run on a real workspace with the built-ins, they end
+  with a status and never throw.
+
+### Not tried
+
+- Egress response bodies: their decoding, size limits and event streams, other than an MCP
+  server's.
+- The model vendors' streaming answers (`provider-anthropic`, `provider-openai`).
+- The WebSocket frame reader, the zip reader and the wheel reader. These have bound tests of their
+  own but were not fuzzed.
+- The browser, Cloudflare and wasmtime hosts' own protocols.
+- Fuzzing guided by coverage. The generator knows each format, but it does not learn which inputs
+  reach new code.
+- Runs longer than a few minutes per target, and more than one core.

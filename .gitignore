@@ -9,3 +9,4 @@ build/
 *.sqlite-shm
 /.toolchains/
 /.claude/
+/fuzz-findings/

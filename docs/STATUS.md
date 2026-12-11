@@ -112,6 +112,8 @@ Parts that cannot yet be used alone:
 ### Checks and observability
 
 - **Budgets (3.8)**: `pnpm run budgets`, on every push ([figures](#budgets)).
+- **Fuzzing**: `pnpm run fuzz`, by hand, and a few hundred inputs per target in `pnpm run test`
+  ([targets, runs and findings](#fuzzing)).
 - **Conformance (13, 17.1)**: the suites in `@fwa/runtime/conformance`, and the BlockStore suite in
   `@fwa/workspace-host`, run against every implementation on Node, Deno
   (`evals/test/conformance.test.ts`, `workspace-host/test/node.test.ts`), Chromium, Firefox and
@@ -216,7 +218,9 @@ review](SECURITY-REVIEW.md), have regression tests. Open:
 - Security findings still open: H1's remainder (accepted under D15), L2, the rest of W4 (a Local
   candidate under `SameUser` can read the session's secrets) and W7. The fifth pass (2026-12-08)
   covered the reports a halted workflow sends (K6, K7) and the demo's sessions in one document
-  (32.6); what it did not try is listed in [its section](SECURITY-REVIEW.md#not-tried-3).
+  (32.6); what it did not try is listed in [its section](SECURITY-REVIEW.md#not-tried-3). The sixth
+  (2026-12-11) fuzzed the parsers of untrusted input ([fuzzing](#fuzzing)); what it did not try is
+  listed in [its section](SECURITY-REVIEW.md#not-tried-4).
 
 ## Assumptions (design section 15)
 
@@ -675,6 +679,72 @@ Still unknown:
 - Runs of more than 16 turns.
 - Allocators other than glibc's.
 - Deno with 50,000 files.
+
+### Fuzzing
+
+- **What is fuzzed.** `pnpm run fuzz` (`scripts/fuzz.ts`) runs 22 targets, covering the parsers
+  that read input from outside the trust boundary:
+  - every codec of the session's wire, the client protocol, OTLP, git, the realm protocol and the
+    named-sandbox protocol;
+  - the wire upgrades, JSON Schema, front matter and OTLP lines;
+  - git's packs, deltas, zlib, trees, commits and pkt-lines;
+  - the shell's parser, and command lines run on a real workspace;
+  - paths and globs;
+  - the URLs and redirect locations that egress judges;
+  - the answers of MCP servers.
+- **The property.** Each target checks that any input gives a value or the parser's typed error,
+  in bounded time and heap, and that a value read encodes back to the same value. Inputs are random
+  text and bytes, mutations of valid inputs, and inputs built from each format's structure. Where a
+  second reading exists, the target compares against it: Node's zlib, a delta and a glob matcher
+  written from their descriptions, the WHATWG URL parser, and UTF-8 byte order.
+- **The harness.** The generator and the mutator are our own, seeded: a seed and an input's
+  number make that input again. Each target runs in a worker thread of its own, with a 1 GB heap
+  and a 1 MB stack, one target after another. A watchdog ends a worker that hangs. Each finding is
+  saved with its input and a minimised input, and `--replay` runs it again.
+- **In the suite.** `test/fuzz.test.ts` in `codec`, `git`, `workspace-host`, `host-node`, `egress`
+  and `ext` runs 60 to 300 inputs per target, with two fixed seeds.
+- **Long runs (2026-12-11).** Seed 20261211, 300 s per target, on one core shared with other work:
+
+  | Target | Inputs | Found |
+  |---|---|---|
+  | `codec.wire` (98 codecs) | 710,861 | nothing |
+  | `codec.client` (41 codecs) | 1,109,354 | nothing (a first run's generator ran its own stack out; fixed) |
+  | `codec.otlp` | 1,411,766 | nothing |
+  | `git.codecs` | 1,076,533 | nothing |
+  | `ports.realm` | 1,404,351 | nothing |
+  | `host-node.sandbox` | 3,847,097 | nothing |
+  | `codec.upgrades` | 407,176 | nothing |
+  | `codec.json-schema` | 268,459 | nothing |
+  | `codec.front-matter` | 846,555 | nothing |
+  | `codec.otlp-line` | 185,461 | nothing |
+  | `git.delta` | 7,667,922 | nothing |
+  | `git.zlib` | 8,381,725 | nothing |
+  | `git.pack` | 144,839 | one input over 2 s (below) |
+  | `git.tree` | 14,003,941 | nothing |
+  | `git.commit` | 40,334,439 | nothing |
+  | `git.pkt-line` | 4,957,878 | nothing |
+  | `shell.parse` | 1,351,014 | nothing |
+  | `shell.run` | 106,597 | nothing |
+  | `paths` | 260,340 | nothing |
+  | `glob` | 5,201,216 | nothing |
+  | `egress.url` | 17,502,348 | nothing |
+  | `mcp` | 49,177 | nothing |
+
+  The slow `git.pack` input is a 3 MB pack of 155,045 one-byte deltas against one base. It is
+  indexed in about 1.9 s, about 12 µs per object, spent in SHA-1, inflate and applying deltas:
+  linear, not a fault.
+
+- **Findings.** Shorter runs while the harness was being written, of one to five minutes per
+  target, found thirteen faults, all fixed with regression tests ([security review P6](SECURITY-REVIEW.md#sixth-pass-p6-2026-12-11-fuzzing-the-parsers)):
+  - three stack overflows: deep JSON in a recursive codec, a deep MCP tool schema, and deep
+    command substitutions;
+  - one exponential time: a JSON Schema naming a type twice;
+  - five quadratic times: packs of many deltas, checkouts of many files with one content, front
+    matter, here-documents and glob braces;
+  - packs of many small objects, which allocated 96 KiB per object;
+  - upgrades that threw on stored text that was not JSON;
+  - a `__proto__` field lost from a written schema;
+  - OTLP times written as other times.
 
 ### Git
 

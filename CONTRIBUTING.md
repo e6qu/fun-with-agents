@@ -106,6 +106,7 @@ that imports `node:` anything needs an entry of its own, out of reach of the bun
 | `pnpm run test` | Every `test/` and `test-node/` file, on Node, four at a time | `check` |
 | `sha256sum --check` | The committed QuickJS and WASI tool binaries match their pins | `check` |
 | `pnpm run budgets` | The budgets of DESIGN 3.8 (below) | `check` |
+| `pnpm run fuzz` | Fuzzes the parsers of untrusted input, one target after another on one core, 60 s each (`--target`, `--seconds`, `--seed`, `--list`). It prints the seed, saves each finding with its input to `fuzz-findings/`, and `--replay` runs a saved one again. A few hundred inputs per target, with fixed seeds, run in `pnpm run test` (`test/fuzz.test.ts`) | None: run it by hand, for minutes per target, after changing a parser |
 | `pnpm run test:deno` | The workspace, the Node host and the end-to-end tests on Deno | `deno` |
 | `pnpm run test:cloudflare` | The Cloudflare host in local workerd | `cloudflare` |
 | The scripted evaluation | Every task under every arm once, with a scripted model; must solve 19 of 19 | `evaluation` |
