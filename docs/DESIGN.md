@@ -1950,14 +1950,52 @@ As built:
     sandbox already refuses such a write, so this is a backstop.
   - Once the commit is planned the change is fixed: a file that differs from what was
     recorded is not sent.
-- **Tests in the sandbox (step 5).** `run_tests` runs `node:test` files in the
-  JavaScript engine.
+- **Tests in the sandbox (step 5).** `run_tests` runs JavaScript and TypeScript test
+  files in the JavaScript engine.
   - The TypeScript compiler is loaded there; each imported module is read from the
-    workspace under the caller's path rules and compiled to CommonJS. `node:test`,
-    `node:assert` and UTF-8 text coding are provided.
-  - A test may import relative paths, `@fwa/<name>` (from
-    `packages/<component>/<name>/src/index.ts` of the named checkout) and those two
-    modules. It has no timers, files, network or processes.
+    workspace under the caller's path rules and compiled to CommonJS. A module that uses
+    `import.meta` gets the file's URL, path and directory; one with top-level await, or
+    importing one, is run as an async module, and `require` of it fails as in Node.
+  - Modules are found as Node finds them: relative and absolute paths with `.js`, `.mjs`,
+    `.cjs`, `.json` and the TypeScript extensions added, a `.js` import served by its
+    `.ts` source, a directory by its `package.json` `main` or `index`; the package's own
+    name and its `imports` (`#name`); packages in `node_modules` up the directory tree,
+    with `exports` (conditions `node`, `import` or `require`, `default`, subpath
+    patterns) and `main`; and `@fwa/<name>` from `packages/<component>/<name>/src` of the
+    named checkout. JSON modules load as values.
+  - Node's built-ins are there as far as the sandbox can serve them: `fs` and
+    `fs/promises` on the workspace (read, write, stat, list, make, remove, rename, under
+    the same path rules as the agent's own file tools, so a write is a change of the run);
+    `path`, `url`, `querystring`, `util`, `events`, `buffer`, `string_decoder`, `assert`
+    and `assert/strict`, `timers` and `timers/promises`, `os` (which says it is the
+    sandbox), `process`, `module` (`createRequire`), `perf_hooks`, `tty`, `console` and
+    `crypto` (md5, sha1 and sha256 hashes and HMACs, random bytes and UUIDs). A function
+    the sandbox does not have throws "X is not available in the sandbox: why" when
+    called, never doing nothing.
+  - `child_process`, `cluster`, `net`, `http`, `https`, `http2`, `dgram`, `dns`, `tls`,
+    `worker_threads`, `vm`, `v8`, `inspector` and `sqlite` fail at import, with the code
+    `ERR_NOT_IN_SANDBOX` and the reason (no processes, no network, ...); so do `stream`,
+    `zlib` and `readline`, which are not there yet.
+  - The globals are Node's: `Buffer`, `process` (`env`, `argv`, `cwd`, `nextTick`,
+    `platform`; `exit` fails the test that calls it), the timers, `queueMicrotask`,
+    `structuredClone`, `TextEncoder`/`TextDecoder`, `URL`, `AbortController`, `EventTarget`
+    and `performance`. A global a file sets is removed before the next file.
+  - Time is virtual: the runner owns the timers, and when nothing else can run it moves
+    the clock to the next timer. A test waiting on a timer takes no real time; one
+    waiting on nothing that can happen fails at its timeout.
+  - The interfaces: `node:test` (suites, subtests, `before`/`after`/`beforeEach`/
+    `afterEach`, `skip`, `todo`, `only`, timeouts, done callbacks, `mock.fn` and
+    `mock.method`); mocha's, jest's and vitest's (globals, and the `vitest`,
+    `@jest/globals` and `mocha` modules: `describe`/`it`/`test` with `skip`, `only`,
+    `todo`, `each`, the hooks, `expect` with its matchers, `resolves`/`rejects` and
+    asymmetric matchers, `jest.fn`/`vi.fn`/`spyOn`); and `tape` and `tap`, each test's
+    assertions counted into one result. jest's interface is chosen unless the nearest
+    `package.json` lists vitest and neither jest nor mocha. Snapshots, fake timers, module
+    mocks and `test.extend` fixtures say they are not available.
+  - A suite whose body is async is built before the file's tests run, so its tests stay
+    in its file.
+  - What is reported is unchanged: each file, whether it loaded and why not, and each
+    test's name, outcome and message.
   - The pure packages' tests run this way; the shell's do not. `/self` holds only the
     packages' `src` directories (17.2), so the checkout's only tests are the regression
     case and what the agent writes, run against the checked-out code.

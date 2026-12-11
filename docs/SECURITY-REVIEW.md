@@ -277,7 +277,7 @@ port (W1, W8), and a candidate commit under evaluation, whose code the agent wro
 | WebSocket transport | 21.4 | `host-node/src/websocket`, `host-node/src/server/server.ts`, `runtime/src/client/client-channel.ts`, `host-node/src/cli/cli-serve.ts`, `ui-web/src/dom/main.ts` |
 | Shared-library wheels | 7.2, S10 | `python/src/runtime/libraries.ts`, `interpreter.ts`, `python/src/install/zip.ts`, `workspace-host/src/realm/wheels.ts`, `process-runner.ts`, `runtime/src/session/install.ts` |
 | Evaluation port | 17.2, 17.3, 18.3, D19, X12 | `runtime/src/evaluation/github-actions.ts`, `host-node/src/evaluation`, `evals/protected/harness/proposal.ts`, `run.ts`, `evals/protected/pure/acceptance.ts`, `verdict.ts`, `self/src/proposal/repository-rules.ts`, `.github/workflows/evaluate.yml` |
-| `run_tests` | 18.3 step 5 | `workspace-host/src/realm/test-runner.ts`, `process-runner.ts` (`runTests`) |
+| `run_tests` | 18.3 step 5 | `workspace-host/src/realm/test-runner.ts`, `test-files.ts`, `tests/`, `process-runner.ts` (`runTests`) |
 | CI | 18.4 | `.github/workflows/ci.yml`, `protected-paths.yml`, `evaluate.yml` |
 | Cloudflare host | 7.3, 11, 24.4 | all of `host-cloudflare/src` |
 | wasmtime host | 7.3, P5 | `host-wasmtime/host/host.py`, `wit/world.wit`, `src/guest` |
@@ -430,8 +430,12 @@ the evaluator sends and refuses the others; both fail on the code before).
   installs with the base's lockfile; the CI evaluator takes only the configured workflow's
   dispatched runs on the default branch.
 - **D19 in the verdict's text**: reasons drop held-out task and arm names (`describeForAgent`).
-- **`run_tests`**: a test that tried every host call, timers, the network, processes and a path
-  outside its rules found only `read` (`evals/test/run-tests.test.ts`, commit `11d5a64`).
+- **`run_tests`**: a test that tried every host call, the network, processes and a path outside
+  its rules found only the file calls (`read`, `stat`, `list`, `write`, `mkdir`, `remove`,
+  `rename`), each through the run's guarded view: a path outside the role's rules is not there and
+  cannot be written, and what a test writes is a change of the run like any other tool's
+  (`evals/test/run-tests.test.ts`). `node:child_process`, `node:net`, `node:http` and
+  `node:worker_threads` fail at import; the engine has no other way out.
 - **CI jobs and tokens**: no job in `ci.yml` names a secret and its token can only read; the
   labelling job runs the base branch's code; the evaluation's key is used only in the two harness
   steps.

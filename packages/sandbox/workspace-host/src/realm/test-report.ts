@@ -18,7 +18,7 @@ interface TestFileReport {
   readonly tests: readonly TestOutcome[];
 }
 
-interface TestReport {
+export interface TestReport {
   readonly revision: number;
   readonly files: readonly TestFileReport[];
 }

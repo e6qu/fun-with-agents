@@ -50,7 +50,7 @@ const PASSING = [
   '});',
   '',
 ].join('\n');
-const UNLOADABLE = "import { readFileSync } from 'node:fs';\nimport { test } from 'node:test';\ntest('never runs', () => { readFileSync('x'); });\n";
+const UNLOADABLE = "import { spawnSync } from 'node:child_process';\nimport { test } from 'node:test';\ntest('never runs', () => { spawnSync('ls'); });\n";
 
 test('V11, 18.3: run_tests runs node:test files in the sandbox, with their imports from the checkout, and says what failed, what skipped itself and what could not load', async () => {
   const opened = await session('run-tests');
@@ -67,10 +67,10 @@ test('V11, 18.3: run_tests runs node:test files in the sandbox, with their impor
       reply(say('Done.')),
     ]);
     const result = told(opened).at(-1) ?? '';
-    assert.match(result, /\/workspace\/repo\/packages\/agent\/demo\/test\/double\.test\.ts\n {2}ok doubles\n {2}ok is still waited for when it is async\n {2}FAIL fails with its message: AssertionError: Expected values to be strictly equal:\n4 !== 5\n {2}skipped skips itself\n/);
-    assert.match(result, /\/workspace\/repo\/packages\/agent\/demo\/test\/files\.test\.ts\n {2}not loaded: Error: cannot import "node:fs" in the sandbox: only relative paths, @fwa\/<package>, node:test and node:assert are there\n/);
+    assert.match(result, /\/workspace\/repo\/packages\/agent\/demo\/test\/double\.test\.ts\n {2}ok doubles\n {2}ok is still waited for when it is async\n {2}FAIL fails with its message: AssertionError: Expected values to be strictly equal:\n\n4 !== 5\n\n {2}skipped skips itself\n/);
+    assert.match(result, /\/workspace\/repo\/packages\/agent\/demo\/test\/files\.test\.ts\n {2}not loaded: Error: cannot import "node:child_process" in the sandbox: the sandbox has no processes\n/);
     assert.match(result, /2 passed, 1 failed, 1 skipped, in 2 files; 1 could not be loaded/);
-    // The run failed, as a test did; nothing was written.
+    // The run failed, as a test did.
     assert.match(result, /exit code 1|exited with 1|code: 1/);
   } finally {
     await opened.opened.workspace.terminate();
@@ -146,14 +146,21 @@ test('18.4: in a proposal checkout, whose source is read-only, the agent\'s test
 });
 
 const REACHING = [
+  "import { readFileSync, writeFileSync } from 'node:fs';",
   "import { test } from 'node:test';",
   "test('reaches', () => {",
   '  const tried: string[] = [];',
-  "  for (const name of ['write', 'remove', 'fetch', 'exec', 'git_push', 'web_fetch']) {",
+  "  for (const name of ['fetch', 'exec', 'git_push', 'web_fetch', 'spawn']) {",
   "    try { __hostCallSync(name, '[\"/workspace/x\"]'); tried.push(`${name}: returned`); } catch (error) { tried.push(`${name}: ${(error as Error).message}`); }",
   '  }',
-  '  tried.push(`fetch ${typeof fetch}`, `setTimeout ${typeof setTimeout}`, `async ${typeof __hostCallAsync}`, `process ${typeof process}`);',
+  '  tried.push(`fetch ${typeof fetch}`, `async ${typeof __hostCallAsync}`);',
   "  tried.push(`read ${__hostCallSync('read', JSON.stringify(['/.agent/git']))}`);",
+  "  for (const path of ['/.agent/git/x', '/.agent/x']) {",
+  "    try { writeFileSync(path, 'no'); tried.push(`${path}: written`); } catch (error) { tried.push(`${path}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}`); }",
+  '  }',
+  "  try { readFileSync('/.agent/git/HEAD'); tried.push('head: read'); } catch (error) { tried.push(`head: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}`); }",
+  // A file the role may write is written, through the same view as the agent's own writes.
+  "  writeFileSync('/workspace/reach/out.txt', 'from the test');",
   // The engine's asynchronous host call is there, and the runner answers nothing to it: a promise that never settles.
   "  void __hostCallAsync('git_push', '[]');",
   "  console.log(`REACHED ${tried.join(' | ')}`);",
@@ -161,22 +168,27 @@ const REACHING = [
   '',
 ].join('\n');
 
-test('V11, second review: a test run in the sandbox can read what its role reads and call nothing else', async () => {
+test('V11, second review: a test run in the sandbox reads and writes what its role may, and can call nothing else', async () => {
   const opened = await session('run-tests-reach');
   try {
     await turn(opened, 'Run the test.', [
       reply(call('m1', 'make_dir', { path: '/workspace/reach' })),
       reply(call('w1', 'write_file', { path: '/workspace/reach/reach.test.ts', content: REACHING })),
       reply(call('t1', 'run_tests', { root: 'reach', files: ['reach/reach.test.ts'] })),
+      reply(call('r1', 'shell', { command: 'cat /workspace/reach/out.txt' })),
       reply(say('Done.')),
     ]);
-    const result = told(opened).at(-1) ?? '';
-    const reached = /REACHED (.*)/.exec(result)?.[1] ?? result;
-    for (const name of ['write', 'remove', 'fetch', 'exec', 'git_push', 'web_fetch']) assert.ok(reached.includes(`${name}: the test runner has no host call "${name}"`), reached);
-    assert.ok(reached.includes('fetch undefined | setTimeout undefined | async function | process undefined'), reached);
-    assert.match(result, /1 passed, 0 failed/);
-    // Outside the role's paths: not there, as far as the test can tell.
+    const [result, written] = told(opened).slice(-2);
+    const reached = /REACHED (.*)/.exec(result ?? '')?.[1] ?? result ?? '';
+    for (const name of ['fetch', 'exec', 'git_push', 'web_fetch', 'spawn']) assert.ok(reached.includes(`${name}: the test runner has no host call "${name}"`), reached);
+    assert.ok(reached.includes('fetch undefined | async function'), reached);
+    assert.match(result ?? '', /1 passed, 0 failed/);
+    // Outside the role's paths: not there, as far as the test can tell, and not writable.
     assert.ok(reached.includes('"kind":"Unreadable"'), reached);
+    assert.ok(!reached.includes(': written'), reached);
+    assert.ok(!reached.includes('head: read'), reached);
+    // What the test wrote is in the workspace afterwards.
+    assert.match(written ?? '', /from the test/);
   } finally {
     await opened.opened.workspace.terminate();
   }

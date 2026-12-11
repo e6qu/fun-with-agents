@@ -82,7 +82,7 @@ export const runTests = coreTool<TestsInput>(
   describe(
     'run_tests',
     'Mutating',
-    'Run TypeScript test files written for node:test and node:assert in the sandbox, as the repository\'s own tests are. `root` is a checkout of the repository: an import of @fwa/<name> is read from root/packages/<component>/<name>/src/index.ts. A test may import relative paths, @fwa/<name>, node:test and node:assert (or node:assert/strict), and nothing else; it has no timers, files, network or processes, so the tests of the pure packages run and those of the shell do not. Reports each test as ok or FAIL with its message, and each file that could not be loaded with why. The run fails unless every test passed. It reads, and writes nothing.',
+    'Run JavaScript or TypeScript test files in the sandbox: node:test, mocha, jest, vitest, tape or tap tests. `root` is the repository\'s directory, or a checkout, from which @fwa/<name> is read as root/packages/<component>/<name>/src/index.ts. Imports are found as Node finds them, packages from node_modules included (it installs nothing). Node\'s fs works on the workspace under your path rules, and path, url, util, events, buffer, assert, timers, os, process and crypto hashes are there; child_process, net, http and worker_threads fail at import, and the sandbox has no network or processes. Timers run on a virtual clock. Snapshots, fake timers and module mocks are not available. Reports each test as ok or FAIL with its message, and each file that could not be loaded with why. The run fails unless every test passed. What the tests write stays in the workspace.',
   ),
   fields<TestsInput>(
     { root: string, files: list(string) },
