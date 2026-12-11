@@ -721,12 +721,50 @@ file operation (L1), as the core does for a tool call.
   installed. Nothing the user or agent writes goes to Pyodide's in-memory filesystem.
 - **JavaScript bridge:** the interpreter starts with an empty object as its `js`
   globals. This is hygiene, not containment (section 11).
-- **Packages (S10):** the `install` tool takes package names.
-  - *Agent side:* resolves them and their requirements against the pinned Pyodide lock
-    file (only packages built for the pinned interpreter, each with one version and one
-    hash), downloads each wheel from `pythonWheels.baseUrl` (section 12) with the egress
-    proxy's fetch for the calling role, so egress rules decide whether the role may
-    install and every download is recorded, and checks the hash.
+- **Packages (S10):** the `install` tool takes requirements as pip takes them
+  (PEP 508: a name, extras and a version specifier), and checkouts to install as
+  editable. Taking requirements rather than names, the package index and editable
+  installs extend the original design, which took names from the lock file only.
+  - *Agent side:* resolves what is asked for, and what that requires, before anything
+    is unpacked:
+    - a requirement that a package of the pinned Pyodide lock file satisfies (a package
+      built for the pinned interpreter, with one version and one hash) comes from
+      `pythonWheels.baseUrl` (section 12);
+    - any other comes from the package index of `pythonWheels.index`, if one is
+      configured: the index's JSON simple API (PEP 691) is asked for the project, and
+      the newest version that satisfies the requirement, has a pure-Python wheel
+      (`py3-none-any` or `py2.py3-none-any`) and whose Requires-Python this
+      interpreter meets is taken, with the index's sha256. A file outside the index's
+      file address is refused. Nothing is built from a source distribution, and a
+      package with no pure wheel is refused by name. With no index configured, a
+      package the lock file does not have is refused with `index_not_configured`;
+    - each wheel's METADATA is read, and its Requires-Dist followed, with markers
+      evaluated for the interpreter (sys_platform `emscripten`, platform_machine
+      `wasm32`, Python 3.14). For a lock file package this adds what its METADATA
+      requires and the lock file leaves out (pytest's `packaging`);
+    - resolution is greedy: a package gets the first version that satisfies the first
+      requirement that names it, and a later requirement that version does not meet is
+      an error, not a reason to look again. An installed package is not replaced.
+
+    Every download goes through the egress proxy's fetch for the calling role, so egress
+    rules decide whether the role may reach the lock file's host, the index and its file
+    host, and every download is recorded. Each wheel's hash is checked. All the wheels of
+    one install are held in memory until the last has been downloaded, then unpacked in
+    dependency order.
+  - *Editable installs:* `install` with `editable` reads a checkout's `pyproject.toml`
+    (its `[project]` table: name, dependencies, optional dependencies, Requires-Python,
+    entry points) and installs a wheel made for it: METADATA, a `.pth` file that puts the
+    checkout's source directory on `sys.path` (the build backend's package directory, or
+    `src` when there is one, else the checkout), `direct_url.json` and entry points. Its
+    dependencies are installed as above. A version that setuptools-scm, hatch-vcs,
+    pdm's scm source or setuptools-git-versioning would take from git is the commit
+    `git_fetch` recorded for the checkout (`0.1.dev1+g<commit>`), or `0+unknown` when
+    there is none; the version file such a backend writes is written into the checkout,
+    under the calling role's write rules. A version read from a file of the checkout
+    (hatch's `path`, setuptools' `attr` or `file`, flit's `__version__`) is read from
+    it. Only a checkout inside the working directory can be installed, since that is
+    what Python sees as `/workspace`. A checkout with no `[project]` table (a `setup.py`
+    only) is refused.
   - *Workspace side:* the realm checks the hash again and unpacks the wheel into
     `/.agent/site-packages` of the calling agent's layer. An entry name that would leave
     `site-packages` fails the install; a failed install removes what it wrote.
@@ -735,6 +773,9 @@ file operation (L1), as the core does for a tool call.
     wheel with the second is not unpacked again. With the first, the next install writes
     over what it finds; without it, a file already there belongs to something else and
     the install fails.
+  - The second record says what was installed: the name, the version, the sha256 and
+    where it came from (`lock <url>`, `index <url>` or `editable <directory>`). Nothing is
+    pinned beyond that: a later install resolves again.
   - A package lives in the layer it was installed in: a subagent sees what its parent
     had at spawn, and what it installs reaches the parent only by merge.
   - The whole wheel is in memory while it is downloaded, sent and unpacked; its files are
@@ -1466,7 +1507,8 @@ of the agent's reach.
   shown; browser model access (`relay` or `local-key`).
 - **Tools:** calling style per tool source; shell on or off*; tool-output offload size;
   code-mode limits on host calls, wall time and output*; the `https://` directory Python
-  wheels are downloaded from*, which an egress rule must also allow; image types and sizes;
+  wheels are downloaded from*, and the Python package index, `None` or the addresses of
+  its simple API and of its files*, which egress rules must also allow; image types and sizes;
   the limits of `typecheck` and `diff`; the git tools' limits and commit identity (7.5);
   the npm registry (an `https://` URL an egress rule must also allow) and the limits of
   `npm_install`*, or `Off` (7.6).

@@ -172,6 +172,48 @@ fwa turns 3 --config examples/config.claude.json --dir ./session
 fwa rewind 3 --config examples/config.claude.json --dir ./session
 ```
 
+### Python packages
+
+The agent installs Python packages with the `install` tool; code in the sandbox cannot install
+anything itself. A package built for the interpreter comes from the Pyodide release's lock file, at
+`pythonWheels.baseUrl`. Any other comes from a package index, as a pure-Python wheel, if
+`pythonWheels.index` names one. The examples use PyPI:
+
+```json
+"pythonWheels": {
+  "baseUrl": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/",
+  "index": { "kind": "Simple", "url": "https://pypi.org/simple/", "filesUrl": "https://files.pythonhosted.org/packages/" }
+},
+```
+
+`url` is the index's simple API, which must answer in JSON (PEP 691), as PyPI and most mirrors do.
+`filesUrl` is where its wheels are; a wheel the index keeps anywhere else is refused. Both must be
+`https://` addresses that end with `/`. `"index": { "kind": "None" }` turns the index off: then only
+the lock file's packages can be installed.
+
+The downloads go through the egress proxy, so each address also needs an egress rule for the roles
+that may install. A role without one is told its request was denied:
+
+```json
+{ "id": "python-index", "roles": ["lead", "implementer"], "host": "pypi.org", "methods": ["GET"], "pathPrefix": "/simple/" },
+{ "id": "python-index-files", "roles": ["lead", "implementer"], "host": "files.pythonhosted.org", "methods": ["GET"], "pathPrefix": "/packages/" }
+```
+
+For a private index, give its addresses and bind its token to its hosts in `egress.bindings`
+(Secrets and tokens, below); the agent never sees the token.
+
+What the agent can ask for:
+
+| Call | What it does |
+|---|---|
+| `install {"packages": ["pytest-mock>=3", "requests[socks]"]}` | Installs each, with what it requires. A version from the lock file is taken when it satisfies the requirement |
+| `install {"editable": ["repo[test]"]}` | Installs the checkout in `repo` as `pip install -e` does, from its `pyproject.toml`, with its dependencies and those of the extra `test` |
+| `install {"packages": ["x"], "no_deps": true}` | Installs only what is named |
+
+A package with compiled code that the lock file does not have cannot be installed: nothing is built
+from source. Each install is recorded under `/.agent/site-packages/.installed-wheels`, with the
+name, version, sha256 and source; a later install does not replace a package already there.
+
 ## Named sandboxes
 
 Each session has a sandbox of its own unless it is put in a named one (section 28). Sessions in a

@@ -41,7 +41,7 @@ there.
 | The workspace realm in a confined child process: SQLite filesystem with layers, QuickJS, Pyodide, limits, hard kill | Works |
 | The shell: pipes, redirections, here-documents, variables, command substitution, about forty built-ins | Works |
 | WASI tools (D5): `awk`, `diff`, `sqlite3`. Node, Deno, Chromium | Pinned in `sandbox/wasm-tools/pins.json`, rebuilt bit for bit by `build/wasi/build.sh`, hashes checked in CI and at realm start ([details](#wasi-tools)) |
-| Python packages: `install` from the pinned Pyodide lock file. Node, Deno, Chromium | End to end with numpy, scipy's `scipy.linalg.solve`, and libopenblas through `ctypes` ([details](#python-and-wheels)) |
+| Python packages: `install` from the pinned Pyodide lock file, pure-Python wheels from a configured package index, and `install -e` for a checkout. Node, Deno, Chromium | End to end with numpy, scipy's `scipy.linalg.solve`, and libopenblas through `ctypes`; index and editable installs against a stand-in index behind the real proxy in `evals/test/install-index.test.ts` and the browser's `m2.test.ts`, and one opt-in run against PyPI (`FWA_PYPI_LIVE=1`) ([details](#python-and-wheels)) |
 | Git over HTTPS (7.5): `git_fetch`, `git_push` | Against the system's `git upload-pack` and `receive-pack` under the real proxy, checked with `git fsck`; `BranchNotCreatedHere` (L1) in `evals/test/git.test.ts`; the agent process killed once the remote has served a push or a fetch, on Node and Deno, in `evals/test/git-kill.test.ts` |
 | npm packages (7.6): `npm_install` from `package.json` and `package-lock.json`. Node, Deno, Chromium | A stand-in registry behind the real proxy in `evals/test/npm-install.test.ts` (Node and Deno) and `host-browser/test-browser/npm.test.ts`; semver against node-semver and the layout rules in `npm/test`; placing, undoing and records in `workspace-host/test/npm.test.ts`; registry.npmjs.org in `pnpm run test:npm-live` ([details](#npm-packages)) |
 | Named sandboxes (28, D49): `fwa sandbox create`, `start`, `stop`, `status`, `list`, `verify`; `--sandbox --sandboxes` on every session command. Node and Deno | `evals/test/sandbox-shared.test.ts` (two and four sessions at once, a rewind announced, hard kills, a SIGKILLed sandbox restarted, the refusals), `test-node/sandbox-socket.test.ts` (C1), `test-node/cli-sandbox.test.ts`, `test-deno/sandbox-cli.test.ts` |
@@ -202,15 +202,19 @@ capped at $3 in all and $0.50 per session.
 `git_fetch` and their tests run with the agent's own tools on the Node host, with no model
 (`pnpm run reach`; it needs the network, so it is not run in CI).
 
-- 4 ran their whole suite clean (tomli, simplejson, msgpack-python, uuid), 29 partly, 17 were
-  blocked. 42,590 Python tests passed. 14 of 18 JavaScript repositories ran at least partly, with
-  4,479 tests passing, after `run_tests` was given Node's resolution, built-ins and the other
-  runners' interfaces, and with `npm_install` before the tests (in the first run, 2 ran).
-- The most common blockers: Python distributions not in the Pyodide lock (14 repositories),
-  subprocesses (14: 8 Python, 6 JavaScript), threads (10: 8 Python, 2 JavaScript), and
-  JavaScript tests of build output (5).
-- `npm_install` succeeded in 17 of the 18 JavaScript repositories, within its 60 s deadline;
-  node-semver's stopped at a dependency that tap bundles, which it seems to place twice.
+- 8 ran their whole suite clean (itsdangerous, attrs, tomli, packaging, arrow, simplejson,
+  msgpack-python, uuid), 28 partly, 14 were blocked (the first run: 3, 18, 29).
+- Python, rerun after `install` took pure wheels from a package index and `install -e` a
+  checkout: 105,308 tests passed (99.7% of those that ran to a result), up from 42,590. No
+  repository is now blocked by a missing distribution.
+- JavaScript: 14 of 18 repositories ran at least partly, with 4,479 tests passing, after
+  `run_tests` was given Node's resolution, built-ins and the other runners' interfaces, and with
+  `npm_install` before the tests (in the first run, 2 ran). `npm_install` succeeded in 17 of the
+  18; node-semver's stopped at a dependency that tap bundles, which it seems to place twice.
+- The most common blockers now: subprocesses (14 repositories), threads (11), JavaScript tests of
+  build output (5), pytest plugins the test requirements do not name or that cannot be installed
+  (5), Node built-ins (4) and extensions to compile (4); trio's `unsupported platform` stops jinja
+  and httpx, and sockets werkzeug.
 - The clean runs are listed as benchmark candidates in `packages/evals/evals/reach/candidates.json`.
 - One run per repository, on the Node host only.
 
@@ -439,6 +443,33 @@ already describes is not repeated.
   needs an experimental option.
 
 ### Python and wheels
+
+- **Install takes pure-Python wheels from a package index (extends 7.2)**, which the design did not
+  plan: it named only the Pyodide lock. The index is the setting `pythonWheels.index`, with no
+  default; without it, or without an egress rule for the index and its file host, `install`
+  refuses with a typed denial. A lock package wins whenever it satisfies the requirement.
+  Requirements follow `Requires-Dist` with markers evaluated for Pyodide (emscripten, wasm32,
+  Python 3.14.2). Resolution is greedy: the first version that satisfies what is known so far is
+  kept, with no backtracking, so a later conflict is refused, not resolved. A package with only
+  platform wheels or an sdist is refused by name, since nothing is built from source.
+- **`install -e` for a checkout** writes a dist-info, a `.pth` putting the checkout's import roots on
+  `sys.path`, and, for setuptools-scm, hatch-vcs and the like, the version file. A checkout has no
+  tags (`git_fetch` brings one commit), so such a version is `0.1.dev1+g<commit>`, as setuptools-scm
+  writes it, and does not satisfy a dependency's lower bound. A checkout with only `setup.py` is
+  refused.
+- **Install does not replace an installed package.** When a test dependency needs the checkout's
+  own distribution (hypothesis needs attrs, freezegun needs python-dateutil), the released wheel is
+  installed first and `install -e` is refused; the checkout then has to be put first on `sys.path`
+  by hand, as the reach study does.
+- **Every install is recorded** with name, version, sha256 and source (lock, index with its file
+  address, or editable with its directory), and the index's hash is checked before a wheel is
+  unpacked.
+- **`/tmp` is not writable** (7.2's hygiene): `tempfile` falls back to the working directory.
+- **Writing to an open file after it is unlinked fails** with `ENOENT` (Pyodide's filesystem
+  forgets it), so `tempfile.TemporaryFile` cannot be written.
+- **One click test file ends the interpreter** (`tests/test_utils/test_echo_via_pager.py`, with
+  `capfd` and a patched `subprocess.Popen`): an `EACCES` from Pyodide's filesystem escapes to
+  JavaScript. The cause is not found.
 
 - **A wheel is held in memory** while downloaded and unpacked, bounded by
   `egress.maxResponseBytes` (32,000,000 in the examples; scipy's wheel is 14,029,750 bytes).
