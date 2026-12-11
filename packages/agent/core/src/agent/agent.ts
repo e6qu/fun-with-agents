@@ -2065,6 +2065,11 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     // R1: a judge that answered too late was still paid for. Its reply is recorded, and so counted at the judge's rates,
     // the way an answer in time is; it is not in the agent's conversation, and nothing follows from it.
     if (message.kind === 'JudgeResult' && message.result.kind === 'Completed') emit(tx, { kind: 'judge_message', effect: message.effect, message: message.result.message });
+    // A snapshot the agent stopped waiting for (a stop while a turn's snapshot, or a spawn's, was taken) still sealed the
+    // layer the agent works in. The agent moves to the layer it opened, or every later write would be refused as sealed.
+    if (message.kind === 'WorkspaceResult' && message.body.kind === 'Fs' && message.body.reply.kind === 'Snapshotted' && message.body.reply.sealed === state.layer) {
+      emit(tx, { kind: 'layer_changed', layer: message.body.reply.opened, sealed: message.body.reply.sealed, cause: 'Snapshot' });
+    }
     // K4: an answer to something no longer awaited is an error event, never a silent success.
     fail(tx, { kind: 'LateAnswer', effect: message.effect, message: message.kind });
   }

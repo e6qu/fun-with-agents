@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { listTurns, makeAgent, none, some, turnSnapshotDue } from '../src/index.ts';
 import type { AgentState, TurnSnapshots } from '../src/index.ts';
-import { Driver, actorId, layer, millis, parameters, text } from './support.ts';
+import { Driver, actorId, layer, millis, parameters, text, use, write } from './support.ts';
 
 const RETENTION = { keepRecent: 2, olderEveryMs: 60_000, maxBytes: 1_000_000 };
 
@@ -130,4 +130,28 @@ test('30.4: the turns listed from a log are the turns the agent counted: late in
   stopped.user('again');
   assert.deepEqual(listTurns(stopped.log).map((record) => record.opening), ['go', 'again']);
   assert.equal(listTurns(stopped.log).length, stopped.state.counters.userTurns);
+});
+
+test('30.4, K4: a stop while a turn\'s snapshot is taken leaves the agent on the layer the snapshot opened, not on the one it sealed, so later turns can write', () => {
+  const driver = new Driver(parameters({ turnSnapshots: { kind: 'EachTurn' }, retention: RETENTION }));
+  driver.user('one');
+  const first = driver.last('WorkspaceOp');
+  driver.send({ kind: 'StopRequested', at: driver.at() });
+  driver.user('two');
+  const second = driver.last('WorkspaceOp');
+  assert.ok(second.body.kind === 'WorkspaceOp' && second.body.op.kind === 'Fs' && second.body.op.request.kind === 'SnapshotRetained');
+  assert.deepEqual(second.body.op.request.layer, layer('L1'));
+
+  // The workspace took the first snapshot all the same: it sealed L1 and opened L2, and says so after the stop.
+  const late = driver.fs(first.id, { kind: 'Snapshotted', sealed: layer('L1'), opened: layer('L2') });
+  assert.deepEqual(late.events.map((event) => event.kind), ['layer_changed', 'error']);
+  assert.deepEqual(driver.state.layer, layer('L2'));
+  // The second turn's snapshot was of the layer the first sealed, and is refused.
+  driver.fs(second.id, { kind: 'FsFailed', error: { kind: 'LayerSealed', layer: layer('L1') } }, 'layer is sealed: L1');
+  const writing = driver.reply([use('w', write('/workspace/a.txt', 'x'))]);
+  const op = writing.effects.find((effect) => effect.body.kind === 'WorkspaceOp');
+  assert.ok(op?.body.kind === 'WorkspaceOp' && op.body.op.kind === 'Fs' && op.body.op.request.kind === 'Write', JSON.stringify(writing.effects));
+  assert.deepEqual(op.body.op.request.layer, layer('L2'));
+  // Turn two opened on what L1 holds: nothing was written between the stop and its opening.
+  assert.deepEqual(listTurns(driver.log).map((record) => record.start), [none, some(layer('L1'))]);
 });
