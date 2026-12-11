@@ -100,7 +100,7 @@ Grouped by outcome. "Blockers" names what stopped tests, files or runs, with how
 | ai/nanoid | JavaScript | **Partial** | 75 passed, 2 failed | 97% | 4, 1 broken | 16 s | 329 MiB | Subprocesses (1); other failures (2) |  |
 | chalk/chalk | JavaScript | **Partial** | 42 passed | 100% | 6, 2 broken | 26 s | 335 MiB | Subprocesses (2) |  |
 | nodeca/js-yaml | JavaScript | **Partial** | 19 passed, 4 failed | 82% | 32, 28 broken | 23 s | 352 MiB | NeedsBuildStep (32) |  |
-| npm/node-semver | JavaScript | **Partial** | 132 passed | 100% | 54, 2 broken | 49 s | 387 MiB | Subprocesses (2); other failures (1) |  |
+| npm/node-semver | JavaScript | **Partial** | 132 passed | 100% | 54, 2 broken | 53 s | 395 MiB | Subprocesses (2) |  |
 | ramda/ramda | JavaScript | **Partial** | 1244 passed, 9 failed | 99% | 272, 3 broken | 262 s | 568 MiB | NodeBuiltin (1); Subprocesses (1); other failures (10) |  |
 | date-fns/date-fns | JavaScript | **Partial** | 322 passed, 9 failed, 5 skipped | 97% | 253, 195 broken | 62 s | 384 MiB | NpmPackage (195); NodeTestFeature (8); other failures (1) |  |
 | colinhacks/zod | JavaScript | **Partial** | 1555 passed, 6 failed | 99% | 91, 3 broken | 221 s | 687 MiB | NodeBuiltin (3); NodeGlobal (3); MemoryLimit (1); Threads (1); other failures (1) |  |
@@ -184,7 +184,7 @@ Taken together:
 
 ## npm install
 
-`npm_install` (DESIGN 7.6) was added after the first run. In the JavaScript rerun the driver called it as the agent would, once on `/workspace/repo` before `run_tests`, from registry.npmjs.org through the egress proxy, for every JavaScript repository. 17 of the 18 installs succeeded inside the 60-second tool deadline:
+`npm_install` (DESIGN 7.6) was added after the first run. In the JavaScript rerun the driver called it as the agent would, once on `/workspace/repo` before `run_tests`, from registry.npmjs.org through the egress proxy, for every JavaScript repository. 17 of the 18 installs succeeded inside the 60-second tool deadline; the 18th, node-semver's, succeeded once a bug was fixed and the repository was run again (below):
 
 | Repository | From | Packages | Unpacked | Not usable | Time | Passed without it | With it |
 |---|---|---|---|---|---|---|---|
@@ -195,7 +195,7 @@ Taken together:
 | chalk/chalk | resolved | 427 | 110.0 MB | | 14.4 s | 42 | 42 |
 | nodeca/js-yaml | `package-lock.json` | 395 | 95.8 MB | | 7.9 s | 19 | 19 |
 | acornjs/acorn | `package-lock.json` | 420 | 81.9 MB | | 8.2 s | 0 | 0 |
-| npm/node-semver | resolved | (stopped) | | | 21.7 s | 132 | 132 |
+| npm/node-semver | resolved | 749 | 219.4 MB | | 24.0 s | 132 | 132 |
 | jashkenas/underscore | `package-lock.json` | 1,071 | 84.3 MB | | 11.9 s | 0 | 0 |
 | ramda/ramda | `package-lock.json` | 970 | 100.3 MB | | 12.3 s | 1,097 | 1,244 |
 | date-fns/date-fns | resolved | 38 | 23.1 MB | | 3.4 s | 322 | 322 |
@@ -209,7 +209,7 @@ Taken together:
 
 "Resolved" means the repository has no `package-lock.json` or `npm-shrinkwrap.json`, so the ranges in `package.json` were resolved against the registry. "Passed without it" is the same runner without the install, in a run an hour earlier (dayjs's 4 is before the `jest.genMockFunction` fix).
 
-**node-semver's install stopped** after placing 736 of 755 packages: `node_modules/tap/node_modules/balanced-match is already there and was not put there by npm_install`. The checkout has no `node_modules`, and tap 16 publishes its dependencies bundled inside its own tarball, so this is most likely `npm_install` placing a bundled dependency a second time. Its tests do not need the packages, and ran as before.
+**node-semver's install stopped** at first after placing 736 of 755 packages: `node_modules/tap/node_modules/balanced-match is already there and was not put there by npm_install`. tap 16 bundles ink, treport and react, and its tarball brings what they need under its own `node_modules`, glob 7 and minimatch 3 among them. tap also needs glob 7 and minimatch 3 itself, and the project's other packages hold the top places with newer ones, so the resolved tree put them inside `node_modules/tap`, where the bundle had already written them. npm keeps the bundle's copy at such a place (arborist's reify unpacks a bundling package first and keeps what its tarball brought in place of what it resolved), and `npm_install` now does too: it left 6 of the 755 (balanced-match, brace-expansion, glob, minimatch, minipass, yallist) as tap's tarball has them and placed `which`, which the bundle lacks. Rerun alone with `pnpm run reach --only npm/node-semver`, the install placed 749 packages in 24.0 s. The tests did not need them: 132 passed, as before, and the 2 files that import `child_process` still cannot load.
 
 **The install added 826 passing tests** in seven repositories, and NpmPackage went from 11 repositories to 1. What it left:
 

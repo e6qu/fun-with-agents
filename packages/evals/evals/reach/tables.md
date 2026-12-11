@@ -32,7 +32,7 @@
 | ai/nanoid | JavaScript | **Partial** | 75 passed, 2 failed | 97% | 4, 1 broken | 16 s | 329 MiB | Subprocesses (1); other failures (2) |  |
 | chalk/chalk | JavaScript | **Partial** | 42 passed | 100% | 6, 2 broken | 26 s | 335 MiB | Subprocesses (2) |  |
 | nodeca/js-yaml | JavaScript | **Partial** | 19 passed, 4 failed | 82% | 32, 28 broken | 23 s | 352 MiB | NeedsBuildStep (32) |  |
-| npm/node-semver | JavaScript | **Partial** | 132 passed | 100% | 54, 2 broken | 49 s | 387 MiB | Subprocesses (2); other failures (1) |  |
+| npm/node-semver | JavaScript | **Partial** | 132 passed | 100% | 54, 2 broken | 53 s | 395 MiB | Subprocesses (2) |  |
 | ramda/ramda | JavaScript | **Partial** | 1244 passed, 9 failed | 99% | 272, 3 broken | 262 s | 568 MiB | NodeBuiltin (1); Subprocesses (1); other failures (10) |  |
 | date-fns/date-fns | JavaScript | **Partial** | 322 passed, 9 failed, 5 skipped | 97% | 253, 195 broken | 62 s | 384 MiB | NpmPackage (195); NodeTestFeature (8); other failures (1) |  |
 | colinhacks/zod | JavaScript | **Partial** | 1555 passed, 6 failed | 99% | 91, 3 broken | 221 s | 687 MiB | NodeBuiltin (3); NodeGlobal (3); MemoryLimit (1); Threads (1); other failures (1) |  |
@@ -146,7 +146,7 @@
 | chalk/chalk | `72110019e147` | git_fetch, 35 files, 2 s | 427 npm packages (110.0 MB, resolved against the registry) |  | npm_install directory=repo; run_tests root=repo files=test/*.js (not test/_*), ten files a call | `node --test 'test/[!_]*.js'` |
 | nodeca/js-yaml | `0f55ac6f54c3` | git_fetch, 131 files, 1 s | 395 npm packages (95.8 MB, package-lock.json) |  | npm_install directory=repo; run_tests root=repo files=test/core/**/*.test.mjs, ten files a call | `npm run build && node --test 'test/core/**/*.test.mjs'` |
 | acornjs/acorn | `a6778602db10` | git_fetch, 127 files, 1 s | 420 npm packages (81.9 MB, package-lock.json) |  | npm_install directory=repo; run_tests root=repo files=test/run.js, ten files a call | `node test/run.js` |
-| npm/node-semver | `b37b033b585a` | git_fetch, 158 files, 1 s |  |  | npm_install directory=repo; run_tests root=repo files=test/**/*.js (not test/fixtures/**), ten files a call | `tap` |
+| npm/node-semver | `b37b033b585a` | git_fetch, 158 files, 1 s | 749 npm packages (219.4 MB, resolved against the registry) |  | npm_install directory=repo; run_tests root=repo files=test/**/*.js (not test/fixtures/**), ten files a call | `tap` |
 | jashkenas/underscore | `5c1e5f686f85` | git_fetch, 400 files, 1 s | 1071 npm packages (84.3 MB, package-lock.json) |  | npm_install directory=repo; run_tests root=repo files=test/*.js, ten files a call | `qunit test/` |
 | ramda/ramda | `f4b2e35ff433` | git_fetch, 716 files, 1 s | 970 npm packages (100.3 MB, package-lock.json) |  | npm_install directory=repo; run_tests root=repo files=test/*.js, ten files a call | `mocha --require @babel/register` |
 | date-fns/date-fns | `a9739fb3e538` | git_fetch, 2070 files, 2 s | 38 npm packages (23.1 MB, resolved against the registry) |  | npm_install directory=repo; run_tests root=repo files=pkgs/core/src/**/test.ts, ten files a call | `vitest run` |

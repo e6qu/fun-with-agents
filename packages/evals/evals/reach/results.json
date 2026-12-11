@@ -7321,15 +7321,17 @@
       "command": "npm_install directory=repo; run_tests root=repo files=test/**/*.js (not test/fixtures/**), ten files a call",
       "bringIn": {
         "kind": "GitFetch",
-        "ms": 642,
+        "ms": 589,
         "files": 158
       },
       "outcome": "Partial",
       "pass": {
         "install": {
-          "installed": [],
+          "installed": [
+            "749 npm packages (219.4 MB, resolved against the registry)"
+          ],
           "missing": [],
-          "ms": 21699
+          "ms": 24017
         },
         "counts": {
           "files": 54,
@@ -7344,11 +7346,6 @@
         },
         "failures": [
           {
-            "scope": "Run",
-            "where": "npm_install",
-            "message": "NotPlacedHere: /workspace/repo/node_modules/tap/node_modules/balanced-match is already there and was not put there by npm_install; remove it, then install again. 736 of 755 packages were placed before it stopped, each whole; calling npm_install again continues from there"
-          },
-          {
             "scope": "File",
             "where": "test/bin/semver.js",
             "message": "Error: cannot import \"node:child_process\" in the sandbox: the sandbox has no processes"
@@ -7360,25 +7357,20 @@
           }
         ],
         "runs": 6,
-        "ms": 23906
+        "ms": 25750
       },
       "blockers": [
         {
           "blocker": "Subprocesses",
           "count": 2,
           "example": "test/bin/semver.js: Error: cannot import \"node:child_process\" in the sandbox: the sandbox has no processes"
-        },
-        {
-          "blocker": "TestFailure",
-          "count": 1,
-          "example": "npm_install: NotPlacedHere: /workspace/repo/node_modules/tap/node_modules/balanced-match is already there and was not put there by npm_install; remove it, then install again. 736 of 755 packages were placed before it stopped, each whole; calling npm_install again continues from there"
         }
       ],
       "whatIf": {
         "kind": "NotRun"
       },
-      "peakMemoryMiB": 387,
-      "ms": 49239
+      "peakMemoryMiB": 395,
+      "ms": 53481
     },
     {
       "name": "jashkenas/underscore",
