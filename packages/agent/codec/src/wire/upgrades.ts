@@ -7,12 +7,15 @@
 // An upgrade only adds what is missing, so text already at the later version
 // passes through it unchanged. That lets text that records no version (a
 // mailbox entry, a regression case) be read as the oldest and upgraded.
+//
+// Each is given JSON text (`upgradeText` in `domain.ts` reads it first). Where
+// the text is not the structure an upgrade changes, the upgrade leaves it as it
+// is, and the codec that reads the upgraded text reports what is wrong.
 
 type Bag = { readonly [key: string]: unknown };
 
-function bag(value: unknown, what: string): Bag {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error(`stored ${what} is not a structure`);
-  return Object.fromEntries(Object.entries(value));
+function isBag(value: unknown): value is Bag {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function withEmpty(value: Bag, keys: readonly string[]): Bag {
@@ -28,16 +31,19 @@ function withEmpty(value: Bag, keys: readonly string[]): Bag {
  * A log written before had none of these.
  */
 export function addImagesAndReads(text: string): string {
-  const event = bag(JSON.parse(text), 'event');
+  const event: unknown = JSON.parse(text);
+  if (!isBag(event)) return text;
   switch (event['kind']) {
     case 'user_message':
       return JSON.stringify(withEmpty(event, ['images']));
     case 'tool_result': {
-      const outcome = bag(event['outcome'], 'outcome');
-      return outcome['kind'] === 'Succeeded' ? JSON.stringify({ ...event, outcome: withEmpty(outcome, ['seen', 'images']) }) : text;
+      const outcome = event['outcome'];
+      return isBag(outcome) && outcome['kind'] === 'Succeeded' ? JSON.stringify({ ...event, outcome: withEmpty(outcome, ['seen', 'images']) }) : text;
     }
-    case 'checkpoint':
-      return JSON.stringify({ ...event, state: withDeliveryImages(withEmpty(bag(event['state'], 'state'), ['files'])) });
+    case 'checkpoint': {
+      const state = event['state'];
+      return isBag(state) ? JSON.stringify({ ...event, state: withDeliveryImages(withEmpty(state, ['files'])) }) : text;
+    }
     default:
       return text;
   }
@@ -50,15 +56,15 @@ export function addImagesAndReads(text: string): string {
  */
 function withDeliveryImages(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withDeliveryImages);
-  if (typeof value !== 'object' || value === null) return value;
-  const inner = Object.fromEntries(Object.entries(bag(value, 'state')).map(([key, item]) => [key, withDeliveryImages(item)]));
+  if (!isBag(value)) return value;
+  const inner = Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withDeliveryImages(item)]));
   return inner['kind'] === 'Deliver' ? withEmpty(inner, ['images']) : inner;
 }
 
 /** Version 4 to 5 of an agent message (PJ3): a user message carries the images given with it. */
 export function addMessageImages(text: string): string {
-  const message = bag(JSON.parse(text), 'message');
-  if (message['kind'] !== 'UserMessage') return text;
+  const message: unknown = JSON.parse(text);
+  if (!isBag(message) || message['kind'] !== 'UserMessage') return text;
   return JSON.stringify(withEmpty(message, ['images']));
 }
 
@@ -68,13 +74,14 @@ export function addMessageImages(text: string): string {
  * then was made with none, which is what `Unguarded` says.
  */
 export function addWriteGuards(text: string): string {
-  const effect = bag(JSON.parse(text), 'effect');
-  const body = bag(effect['body'], 'effect body');
-  if (body['kind'] !== 'WorkspaceOp') return text;
-  const op = bag(body['op'], 'workspace operation');
-  if (op['kind'] !== 'Fs') return text;
-  const request = bag(op['request'], 'file request');
-  if ((request['kind'] !== 'Write' && request['kind'] !== 'Edit') || 'guard' in request) return text;
+  const effect: unknown = JSON.parse(text);
+  if (!isBag(effect)) return text;
+  const body = effect['body'];
+  if (!isBag(body) || body['kind'] !== 'WorkspaceOp') return text;
+  const op = body['op'];
+  if (!isBag(op) || op['kind'] !== 'Fs') return text;
+  const request = op['request'];
+  if (!isBag(request) || (request['kind'] !== 'Write' && request['kind'] !== 'Edit') || 'guard' in request) return text;
   return JSON.stringify({ ...effect, body: { ...body, op: { ...op, request: { ...request, guard: { kind: 'Unguarded' } } } } });
 }
 
@@ -84,8 +91,8 @@ const UNRECORDED_ASK = { kind: 'Unrecorded' };
 /** `value` with `asked` added to every hook gate in it that has none. */
 function withUnrecordedAsks(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withUnrecordedAsks);
-  if (typeof value !== 'object' || value === null) return value;
-  const inner = Object.fromEntries(Object.entries(bag(value, 'state')).map(([key, item]) => [key, withUnrecordedAsks(item)]));
+  if (!isBag(value)) return value;
+  const inner = Object.fromEntries(Object.entries(value).map(([key, item]) => [key, withUnrecordedAsks(item)]));
   const isGate = 'effect' in inner && 'current' in inner && 'rest' in inner && 'event' in inner;
   return isGate && !('asked' in inner) ? { ...inner, asked: UNRECORDED_ASK } : inner;
 }
@@ -99,7 +106,8 @@ function withUnrecordedAsks(value: unknown): unknown {
  * the state at the restart, as it was then.
  */
 export function addHookAsks(text: string): string {
-  const event = bag(JSON.parse(text), 'event');
+  const event: unknown = JSON.parse(text);
+  if (!isBag(event)) return text;
   switch (event['kind']) {
     case 'hook_call':
       return 'asked' in event ? text : JSON.stringify({ ...event, asked: UNRECORDED_ASK });
@@ -117,11 +125,12 @@ export function addHookAsks(text: string): string {
  * build that reads this version has started, since a restart re-sends what was awaited (8.6).
  */
 export function addModelCalls(text: string): string {
-  const event = bag(JSON.parse(text), 'event');
-  if (event['kind'] !== 'checkpoint') return text;
-  const state = bag(event['state'], 'state');
-  if ('modelCalls' in state) return text;
-  const phase = bag(state['phase'], 'phase');
+  const event: unknown = JSON.parse(text);
+  if (!isBag(event) || event['kind'] !== 'checkpoint') return text;
+  const state = event['state'];
+  if (!isBag(state) || 'modelCalls' in state) return text;
+  const phase = state['phase'];
+  if (!isBag(phase)) return text;
   const awaited = phase['kind'] === 'AwaitingModel' || phase['kind'] === 'Compacting' ? [{ effect: phase['effect'], model: state['model'] }] : [];
   return JSON.stringify({ ...event, state: { ...state, modelCalls: awaited } });
 }
@@ -132,8 +141,9 @@ export function addModelCalls(text: string): string {
  * it has loaded; the call as read is never performed, and the empty list is never offered to a model.
  */
 export function addCallTools(text: string): string {
-  const effect = bag(JSON.parse(text), 'effect');
-  const body = bag(effect['body'], 'effect body');
-  if (body['kind'] !== 'CallModel' || 'tools' in body) return text;
+  const effect: unknown = JSON.parse(text);
+  if (!isBag(effect)) return text;
+  const body = effect['body'];
+  if (!isBag(body) || body['kind'] !== 'CallModel' || 'tools' in body) return text;
   return JSON.stringify({ ...effect, body: { ...body, tools: [] } });
 }

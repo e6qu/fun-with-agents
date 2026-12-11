@@ -544,3 +544,15 @@ test('X16, 8.6: version 11 gives a model call waiting in an outbox the tools it 
   assert.ok(parsed.ok && parsed.value.body.kind === 'CallModel');
   assert.deepEqual(parsed.value.body.tools, []);
 });
+
+test('X16: stored text that is not JSON, or not the structure an upgrade changes, upgrades to text whose parse is a typed error', () => {
+  // Found by fuzzing: the upgrades threw a SyntaxError on text that is not JSON ("8?"), and an Error on an effect whose body is not a structure.
+  const texts = ['8?', '', '[]', 'null', '"text"', '{"body":5}', '{"body":{"kind":"WorkspaceOp","op":[]}}', '{"kind":"tool_result","outcome":1}', '{"kind":"checkpoint","state":"x"}', '{"kind":"checkpoint","state":{"phase":null}}', `${'['.repeat(100_000)}${']'.repeat(100_000)}`];
+  for (const text of texts) {
+    for (const version of [wire.OLDEST_WIRE_VERSION, 4, 9, wire.EVENT_SCHEMA_VERSION]) {
+      assert.equal(parseJson(wire.agentEvent, wire.upgradedEventText(text, version)).ok, false, text);
+      assert.equal(parseJson(wire.effect, wire.upgradedEffectText(text, version)).ok, false, text);
+      assert.equal(parseJson(wire.agentMessage, wire.upgradedMessageText(text, version)).ok, false, text);
+    }
+  }
+});
