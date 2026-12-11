@@ -41,19 +41,33 @@ const int64: Codec<number> = {
   encode: (value) => JSON.stringify(String(Math.trunc(value))),
 };
 
+/**
+ * The latest time, in milliseconds since 1970, that OTLP/JSON's nanoseconds
+ * say: a fixed64 is written in at most 20 digits, so the milliseconds have at
+ * most 14 and are held exactly.
+ */
+const LATEST_MS = 99_999_999_999_999;
+
+function isSignalTime(ms: number): boolean {
+  return Number.isSafeInteger(ms) && ms >= 0 && ms <= LATEST_MS;
+}
+
 /** A time in whole milliseconds, written as nanoseconds since 1970 in decimal text. */
 const nanos: Codec<number> = {
   shape: { kind: 'String' },
   read: (input, path) => {
-    // A fixed64 has at most 20 digits, so the milliseconds have at most 14 and are held exactly.
     if (typeof input !== 'string' || !/^[0-9]{1,20}$/.test(input)) return err(parseError(path, 'nanoseconds as decimal text', input));
     return ok(input.length <= 6 ? 0 : Number(input.slice(0, -6)));
   },
   encode: (ms) => {
-    const whole = Math.max(0, Math.trunc(ms));
-    return JSON.stringify(whole === 0 ? '0' : `${whole}000000`);
+    // A signal's times are read as `signalTime`; any other is not a time OTLP can say.
+    if (!isSignalTime(ms)) throw new Error(`cannot write ${ms} ms as OTLP nanoseconds`);
+    return JSON.stringify(ms === 0 ? '0' : `${ms}000000`);
   },
 };
+
+/** A signal's time: whole milliseconds since 1970, no later than OTLP can say. */
+const signalTime: Codec<number> = refine(integer, (ms) => (isSignalTime(ms) ? ok(ms) : err(brandError('time', `whole milliseconds from 0 to ${LATEST_MS}`, String(ms)))), (ms) => ms);
 
 /** OTLP's AnyValue, for the values an attribute here can have: text, a number, or a truth value. */
 const anyValue: Codec<SignalValue> = {
@@ -594,19 +608,19 @@ const signalComponent: Codec<SignalComponent> = oneOf(SIGNAL_COMPONENTS);
 
 /** A signal as the client protocol and the command line give it: flat, with its attributes as OTLP writes them. */
 export const signal: Codec<Signal> = tagged<Signal, 'kind'>('kind', {
-  Log: { component: signalComponent, timeMs: number, level: oneOf(LOG_LEVELS), message: string, attributes, trace: optional(traceContext) },
+  Log: { component: signalComponent, timeMs: signalTime, level: oneOf(LOG_LEVELS), message: string, attributes, trace: optional(traceContext) },
   Span: {
     component: signalComponent,
     name: string,
     spanKind: oneOf(SPAN_KINDS),
     context: traceContext,
     parent: optional(spanId),
-    startMs: number,
-    endMs: number,
+    startMs: signalTime,
+    endMs: signalTime,
     status: spanStatus,
     attributes,
   },
-  Metric: { component: signalComponent, name: string, unit: string, timeMs: number, attributes, point: metricPoint },
+  Metric: { component: signalComponent, name: string, unit: string, timeMs: signalTime, attributes, point: metricPoint },
 });
 
 /** What a reader asks for (OB6). */
