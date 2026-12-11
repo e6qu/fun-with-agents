@@ -172,7 +172,7 @@ function messagesIn(path: string): readonly string[] {
     });
 }
 
-test('a file is rotated when an append takes it past maxFileBytes, and not before: whole lines move to the next numbered file (31)', () => {
+test('a file is rotated when an append takes it past maxFileBytes, and not before: whole lines move to the next numbered file, and an empty one takes its name at once (31, OB4)', () => {
   const directory = tempDirectory('signal-rotate');
   try {
     // Every line the same size, so the boundary is known: two lines fill a file exactly.
@@ -189,9 +189,13 @@ test('a file is rotated when an append takes it past maxFileBytes, and not befor
     assert.equal(statSync(active).size, 2 * line);
     assert.deepEqual(listed(), [name('.logs.jsonl')]);
     log.info('line 3');
-    // Past it: the file, with the line that took it past, is the first rotated file. The next line begins a new one.
-    assert.deepEqual(listed(), [name('.logs.1.jsonl')]);
+    // Past it: the file, with the line that took it past, is the first rotated file.
     assert.deepEqual(messagesIn(join(directory, name('.logs.1.jsonl'))), ['line 1', 'line 2', 'line 3']);
+    // An empty file takes the name at once, with the same mode: a Collector that listed the name just before the rename
+    // opens it rather than failing to (OB4).
+    assert.deepEqual(listed(), [name('.logs.1.jsonl'), name('.logs.jsonl')]);
+    assert.equal(statSync(active).size, 0);
+    assert.equal(statSync(active).mode & 0o777, 0o600);
     for (const message of ['line 4', 'line 5', 'line 6', 'line 7']) log.info(message);
     assert.deepEqual(listed(), [name('.logs.1.jsonl'), name('.logs.2.jsonl'), name('.logs.jsonl')]);
     assert.deepEqual(messagesIn(join(directory, name('.logs.2.jsonl'))), ['line 4', 'line 5', 'line 6']);
@@ -214,7 +218,7 @@ test('past maxFiles rotated files of a kind, the oldest are deleted, and a reade
     let clock = 100;
     const log = observer(files, 'relay', () => clock++);
     for (const message of ['one', 'two', 'three', 'four', 'five']) log.info(message);
-    assert.deepEqual(readdirSync(directory).sort(), [`relay-${process.pid}-7.logs.4.jsonl`, `relay-${process.pid}-7.logs.5.jsonl`]);
+    assert.deepEqual(readdirSync(directory).sort(), [`relay-${process.pid}-7.logs.4.jsonl`, `relay-${process.pid}-7.logs.5.jsonl`, `relay-${process.pid}-7.logs.jsonl`]);
     assert.deepEqual(
       readSignalDirectory(directory, ALL).map((signal) => signal.kind === 'Log' && signal.message),
       ['four', 'five'],
@@ -222,7 +226,7 @@ test('past maxFiles rotated files of a kind, the oldest are deleted, and a reade
     // A process that starts again under the same name goes on from the numbers it finds, and keeps deleting the oldest.
     const again = signalFiles({ directory, role: 'relay', startedMs: 7, version: 'test', maxFileBytes: 1, maxFiles: 2 });
     observer(again, 'relay', () => clock++).info('six');
-    assert.deepEqual(readdirSync(directory).sort(), [`relay-${process.pid}-7.logs.5.jsonl`, `relay-${process.pid}-7.logs.6.jsonl`]);
+    assert.deepEqual(readdirSync(directory).sort(), [`relay-${process.pid}-7.logs.5.jsonl`, `relay-${process.pid}-7.logs.6.jsonl`, `relay-${process.pid}-7.logs.jsonl`]);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

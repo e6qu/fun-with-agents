@@ -394,17 +394,23 @@ with `self_traces` and `self_metrics`. The browser, Cloudflare and wasmtime host
 console as a line of JSON instead.
 
 To ship the files to a tracing or metrics backend, run an OpenTelemetry Collector (the contrib
-build) beside the agent, with its `otlpjsonfile` receiver:
+build) beside the agent, with its `otlp_json_file` receiver (called `otlpjsonfile` before, a name
+the Collector still takes but warns about):
 
 ```yaml
-receivers: { otlpjsonfile: { include: ["/path/to/session/signals/*.jsonl"], start_at: beginning } }
-exporters: { otlphttp: { endpoint: "https://otel.example.com:4318" } }
+receivers: { otlp_json_file: { include: ["/path/to/session/signals/*.jsonl"], start_at: beginning } }
+exporters: { otlp_http: { endpoint: "https://otel.example.com:4318" } }
 service:
   pipelines:
-    logs: { receivers: [otlpjsonfile], exporters: [otlphttp] }
-    traces: { receivers: [otlpjsonfile], exporters: [otlphttp] }
-    metrics: { receivers: [otlpjsonfile], exporters: [otlphttp] }
+    logs: { receivers: [otlp_json_file], exporters: [otlp_http] }
+    traces: { receivers: [otlp_json_file], exporters: [otlp_http] }
+    metrics: { receivers: [otlp_json_file], exporters: [otlp_http] }
 ```
+
+`*.jsonl` takes the rotated files too: the receiver knows a renamed file by its first bytes and reads
+on from where it was. It cannot read a file the agent has deleted, so keep `observability.maxFiles`
+high enough that the Collector reads a rotated file before it goes. A test runs Collector 0.166.0
+with this receiver on a session's files (`pnpm run test:otel`).
 
 The Collector is the only thing that sends them, and it is outside the agent and its egress rules. A
 secret's value never reaches the files: every signal passes the egress redaction first.

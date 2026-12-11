@@ -1,5 +1,5 @@
 // OTLP/JSON (design 31, D55): the OpenTelemetry protocol's JSON encoding of
-// logs, traces and metrics, as an OpenTelemetry Collector's `otlpjsonfile`
+// logs, traces and metrics, as an OpenTelemetry Collector's `otlp_json_file`
 // receiver reads it, one export request per line. Written here, small, rather
 // than taken from the OpenTelemetry SDK, which opens connections of its own.
 //

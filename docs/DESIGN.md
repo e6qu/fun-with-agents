@@ -4578,7 +4578,7 @@ PJ9, as built (the turn-end notice is in 30.3):
 ## 31. Observability (OB1 to OB6, D55)
 
 Signals are written as OTLP JSON lines files, one set per process, in a directory the
-configuration names; an OpenTelemetry Collector's `otlpjsonfile` receiver can ship them
+configuration names; an OpenTelemetry Collector's `otlp_json_file` receiver can ship them
 on. Spans keep the OpenTelemetry GenAI names (O5). A test per component checks that a
 bound secret never appears in a signal.
 
@@ -4602,7 +4602,8 @@ bound secret never appears in a signal.
     not parse, naming the file and line.
 - **Rotation.** When an append takes a file past `observability.maxFileBytes`, the
   file is renamed to the next numbered file of its kind
-  (`<role>-<pid>-<started ms>.logs.1.jsonl`, then `.2`) and the next signal begins a
+  (`<role>-<pid>-<started ms>.logs.1.jsonl`, then `.2`) and an empty file takes its
+  name at once, so a Collector that listed the file just before the rename opens the
   new one.
   - A rotated file holds whole lines, so it may pass the limit by the line that took
     it past. Rotated names still end in `.jsonl`.

@@ -1,0 +1,7 @@
+{
+  "version": "0.166.0",
+  "url": "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v0.166.0/otelcol-contrib_0.166.0_linux_amd64.tar.gz",
+  "archiveSha256": "928cb39c115d428c53211818b7e33cd8b26810b8896dc74e0bd13b8d1457c391",
+  "binary": "otelcol-contrib",
+  "binarySha256": "036082c2c2f777abcaa7a29d73440bf4818bf4277436303b147d63e7938a4e27"
+}

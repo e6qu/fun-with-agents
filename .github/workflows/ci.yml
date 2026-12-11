@@ -173,6 +173,24 @@ jobs:
       - run: pnpm run site:build
       - run: pnpm run test:a11y
 
+  # A real OpenTelemetry Collector (design 31, OB4): the contrib build pinned
+  # with its hashes in scripts/otelcol.json reads the signal files a session
+  # writes, while they are written and rotated. The test downloads nothing; the
+  # fetch script checks the archive and the binary against their pins.
+  otel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Fetch the pinned OpenTelemetry Collector
+        run: FWA_OTELCOL_CACHE="$RUNNER_TEMP/otelcol" bash scripts/fetch-otelcol.sh
+      - run: FWA_OTELCOL_CACHE="$RUNNER_TEMP/otelcol" pnpm run test:otel
+
   # The wasmtime host (design P5, 7.3): the agent and the realm built as two
   # WebAssembly components and run by the Python host under wasmtime. The
   # component toolchain is installed on its own, from its lock file, and the

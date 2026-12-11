@@ -127,6 +127,17 @@ Parts that cannot yet be used alone:
   The browser, Cloudflare and wasmtime hosts write to the console. Tests:
   `evals/test/observability.test.ts`, `host-node/test/signal-files.test.ts`,
   `test-node/cli-signals.test.ts`, `codec/test/otlp.test.ts`.
+- **A real OpenTelemetry Collector reads the files** (`pnpm run test:otel`, job `otel`):
+  `host-node/test-otel/collector.test.ts` runs Collector 0.166.0 (contrib, pinned with its hashes
+  in `scripts/otelcol.json`) with the `otlp_json_file` receiver on `*.jsonl` of a session's signal
+  directory while `fwa run` writes it (a file written, a program run, three refused requests), and
+  the `file` exporter. Every log, span and metric written arrives exactly once, with every field
+  equal to what was written once the fields OTLP/JSON may leave out as defaults are set aside, and
+  the Collector logs no warning or error. The same holds with `maxFileBytes` at 1500, where every
+  kind is rotated while the Collector follows it, except for one error the test allows: the
+  Collector lists the files, then opens each, and a file rotated in between is not there to open
+  (it reads the renamed file on its next poll). That error came in 2 of 20 runs; nothing was lost
+  or doubled in any of them.
 
 ### Other hosts
 
@@ -796,6 +807,11 @@ Decided where the owner did not answer; each is easy to change.
   so do no redaction of their own.
 - **In a browser** there is no `Signals` call: signals are on the console and in memory.
 - **A rotated file may pass `observability.maxFileBytes` by one line.**
+- **An empty file takes a rotated file's name at once**, as logrotate's `create` does. Before, the
+  name was free until the next signal, and a Collector that listed the file just before the rename
+  failed to open it and logged an error, though no record was lost: in 11 of 20 rotated runs of
+  `test-otel/collector.test.ts` (25 errors), against 2 of 20 (2 errors) with the empty file. A
+  process that rotates and then ends leaves an empty file.
 
 ### Code layout
 
@@ -827,9 +843,12 @@ Decided where the owner did not answer; each is easy to change.
   2026-07-28 MCP server was called by our client. See [INTEROP.md](INTEROP.md) per client.
 - **Git**: a real hosting service (redirects, wrong credentials, size limits, servers other than
   git 2.43); packs near the limit over a slow network.
-- **Observability**: an OpenTelemetry Collector reading the files (a test checks the fields it
-  reads), also across rotation; Workers Logs and `wrangler tail`; the volume of a long session's
-  files; the cost of a synchronous append per signal on a slow disk.
+- **Observability**: a Collector other than 0.166.0, or on a system other than Linux, or one
+  exporting to a backend (the test exports to files); a file deleted past `maxFiles` before the
+  Collector read it, whose lines are lost (the test keeps every file); two files whose first
+  kilobyte is the same, which the receiver takes for one file (our lines carry times and ids, so
+  none was seen); Workers Logs and `wrangler tail`; the volume of a long session's files; the cost
+  of a synchronous append per signal on a slow disk.
 - **Budgets**: the check on a quiet machine (scaled figures vary as much as recent changes saved);
   one of eight browser reopens took 3.2 s, 2.2 s in the mount check, cause not found.
 - **wasmtime**: an answered wasi:http request (direct connections are refused here; the Egress
