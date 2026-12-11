@@ -26,6 +26,8 @@
     "budgets":"node scripts/with-temp.ts node --no-warnings scripts/budgets.ts",
     "reach": "node --no-warnings packages/evals/evals/src/reach/cli.ts",
     "fuzz": "node scripts/with-temp.ts node scripts/fuzz.ts",
+    "bench": "node --no-warnings packages/evals/evals/protected/harness/bench-node.ts",
+    "bench:live": "node --no-warnings packages/evals/evals/protected/harness/bench-node.ts live",
     "check": "pnpm run typecheck && pnpm run lint && pnpm run test"
   },
   "devDependencies": {

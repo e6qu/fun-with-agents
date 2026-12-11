@@ -13,3 +13,4 @@ export * from './proposal.ts';
 export * from './cli.ts';
 export { agentEnvironment } from './options.ts';
 export * from './coding.ts';
+export * from './bench.ts';
