@@ -1,6 +1,7 @@
-// What the parts of the browser host say to each other (7.3). There are four
-// places code runs: the page and the agent's Worker on the app origin, and the
-// frame and the realm's Worker on the sandbox origin.
+// What the parts of the browser host say to each other (7.3). There are five
+// places code runs: the page, the agent's Worker and the hook Worker the agent
+// starts on the app origin, and the frame and the realm's Worker on the
+// sandbox origin.
 //
 //   page  <->  agent     the client protocol (21.4), and the few things only a
 //                        page can do: make the sandbox frame, ask a person for
@@ -14,6 +15,11 @@
 //                        input and is parsed by the realm client.
 //   realm <->  page      only where the page keeps an opaque realm's workspace
 //                        (the demo): the database to keep, and whether it was.
+//   agent <->  hooks     QuickJS to start with (`HookWorkerStart`), then the
+//                        hook thread's messages of every host with threads
+//                        (`@fwa/host-node/hook-queue`), posted as they are: the
+//                        Worker is the agent's own, of its origin, and runs
+//                        nothing but hooks in QuickJS with no capabilities.
 //
 // Nothing here uses a browser type, so the server that builds the pages can
 // read the same definitions.
@@ -45,6 +51,7 @@ export const PATHS = {
   frame: 'frame.html',
   frameScript: 'frame.js',
   realmWorker: 'realm.js',
+  hookWorker: 'hooks.js',
 } as const;
 
 /**
@@ -288,6 +295,31 @@ export function readRealmInitTools(value: unknown): readonly RealmInitTool[] | u
     tools.push({ name, wasm });
   }
   return tools;
+}
+
+// --- agent -> hook Worker ---------------------------------------------------------------------------
+
+/**
+ * What the hook Worker is started with (H3): QuickJS, which it compiles once,
+ * and the limits of each hook's instance. Posted, not encoded: it carries the
+ * binary, which the Worker does not fetch.
+ */
+export interface HookWorkerStart {
+  readonly quickjsWasm: ArrayBuffer;
+  readonly memoryBytes: number;
+  readonly stackBytes: number;
+}
+
+/** Reads a posted value as a `HookWorkerStart`, or says what is wrong with it. */
+export function readHookWorkerStart(value: unknown): HookWorkerStart | string {
+  if (typeof value !== 'object' || value === null) return 'the start message is not an object';
+  const quickjsWasm: unknown = Reflect.get(value, 'quickjsWasm');
+  const memoryBytes: unknown = Reflect.get(value, 'memoryBytes');
+  const stackBytes: unknown = Reflect.get(value, 'stackBytes');
+  if (!(quickjsWasm instanceof ArrayBuffer)) return 'quickjsWasm is not a buffer';
+  if (typeof memoryBytes !== 'number' || !Number.isSafeInteger(memoryBytes)) return 'memoryBytes is not a whole number';
+  if (typeof stackBytes !== 'number' || !Number.isSafeInteger(stackBytes)) return 'stackBytes is not a whole number';
+  return { quickjsWasm, memoryBytes, stackBytes };
 }
 
 // --- realm <-> page, through the frame, where the page keeps an opaque realm's workspace ----------------

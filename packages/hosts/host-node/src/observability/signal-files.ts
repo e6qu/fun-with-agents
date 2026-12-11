@@ -7,7 +7,7 @@
 //   <role>-<pid>-<started>.metrics.jsonl
 //
 // Each line is one OTLP/JSON export request holding one signal, so an
-// OpenTelemetry Collector's `otlpjsonfile` receiver can read the files as
+// OpenTelemetry Collector's `otlp_json_file` receiver can read the files as
 // they are. A line is appended whole with one synchronous write, so a reader
 // sees every signal emitted before it read; no file is held open, so a
 // process that opens many sessions holds no descriptor for any of them. Nothing here opens a connection:
@@ -15,8 +15,10 @@
 //
 // When an append takes a file past `maxFileBytes`, the file is renamed to the
 // next numbered file of its kind (`<role>-<pid>-<started>.logs.1.jsonl`, then
-// `.2`, and so on) and the next signal begins a new one. A rename moves whole
-// lines, so no line is lost or split. Past `maxFiles` numbered files of a kind,
+// `.2`, and so on) and an empty one is made in its place at once, as
+// logrotate's `create` does: a Collector that listed the file just before the
+// rename then opens the new one, rather than finding nothing and logging an
+// error. A rename moves whole lines, so no line is lost or split. Past `maxFiles` numbered files of a kind,
 // the oldest are deleted. A reader reads a process's numbered files in order,
 // then the one being written.
 
@@ -131,8 +133,9 @@ export function signalFiles(options: SignalFilesOptions): SignalFiles {
       appendFileSync(path, line, { mode: 0o600 });
       state.bytes += Buffer.byteLength(line);
       if (state.bytes <= options.maxFileBytes) return;
-      // The file has passed its size: it is renamed whole, and the next signal begins a new one.
+      // The file has passed its size: it is renamed whole, and an empty one takes its name at once.
       renameSync(path, rotatedSignalFile(prefix, signal.kind, state.next));
+      appendFileSync(path, '', { mode: 0o600 });
       state.kept.push(state.next);
       state.next += 1;
       state.bytes = 0;

@@ -16,7 +16,7 @@ import { get as getSecret } from 'fwa:host/secrets@0.1.0';
 import { Millis, err, none, ok } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
-import { createCredentialMint, createEgressProxy, fetchTransport, signalRedactor } from '@fwa/egress';
+import { signalRedactor } from '@fwa/egress';
 import type { Secrets } from '@fwa/egress';
 import { QUICKJS_STACK_BYTES, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
 import type { AssembledSession } from '@fwa/host-node/assemble';
@@ -24,6 +24,7 @@ import { MAIN_AGENT, RealmClient, consoleTelemetry, observed, sqlStore } from '@
 import type { Config, OpenedRealm, RealmLinkEvents, StartRealm } from '@fwa/runtime';
 import type { ModelProvider, Timers } from '@fwa/ports';
 import { selfBundle } from '@fwa/host-browser/messages';
+import { guestEgress } from './egress.ts';
 import { FACTS_DATABASE, SESSION_DATABASE, realmOptions } from './realm-options.ts';
 import { factStore, openDatabase, storeConnection } from './sql.ts';
 
@@ -162,15 +163,14 @@ export function sessionExport(providers: readonly ModelProvider[]): {
       hostSecrets(config),
     );
     const telemetry = observed(consoleTelemetry(console, SIGNALS_KEPT), config.observability, redact);
-    const transport = fetchTransport(outbound);
-    const mint = createCredentialMint({ transport, now: timers.now });
+    const egress = guestEgress(outbound, timers.now);
     const assembled = await assembleSession({
       session: opening.session,
       config,
       self: self.value,
       store,
       facts,
-      egress: (recovered) => createEgressProxy({ parameters: config.egress, secrets: hostSecrets(config), transport, mint, initialUsage: recovered.usage, handedOut: recovered.handedOut }),
+      egress: (recovered) => egress({ parameters: config.egress, secrets: hostSecrets(config), initialUsage: recovered.usage, handedOut: recovered.handedOut }),
       // No executors run here (7.3): no WASI tools, no compiled Python package can load, and no type check.
       profile: {
         wasiTools: 'NotOnThisHost',

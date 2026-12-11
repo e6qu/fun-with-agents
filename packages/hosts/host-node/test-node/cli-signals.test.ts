@@ -115,7 +115,7 @@ test('with small signal files, `fwa run` rotates them and `fwa logs`, `traces` a
     // Every line, of the rotated files and the ones being written, as the files hold them.
     const written = files
       .filter((name) => name.endsWith(`.${part}.jsonl`) || rotated.includes(name))
-      .flatMap((name) => readFileSync(join(signals, name), 'utf8').trimEnd().split('\n'))
+      .flatMap((name) => readFileSync(join(signals, name), 'utf8').split('\n').slice(0, -1))
       .flatMap((line) => {
         const parsed = otlp.readOtlpLine(line);
         if (!parsed.ok) throw new Error(`not a whole line: ${line}`);

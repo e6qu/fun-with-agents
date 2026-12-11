@@ -6,9 +6,10 @@
 
 import { readFileSync } from 'node:fs';
 import { parentPort, workerData } from 'node:worker_threads';
-import { runHookProgram } from '@fwa/ext';
 import { compileQuickJs } from '@fwa/wasm-tools';
-import type { HookRunMessage, HookThreadData, HookThreadMessage } from './hook-thread.ts';
+import { answerHookRun } from './hook-queue.ts';
+import type { HookRunMessage, HookThreadMessage } from './hook-queue.ts';
+import type { HookThreadData } from './hook-thread.ts';
 
 const port = parentPort;
 if (port === null) throw new Error('the hook thread is started as a worker thread');
@@ -16,10 +17,6 @@ const data = workerData as HookThreadData;
 const quickjs = await compileQuickJs(readFileSync(data.quickjsPath));
 const program = { quickjs, memoryBytes: data.memoryBytes, stackBytes: data.stackBytes, now: () => Date.now() };
 
-port.on('message', (message: HookRunMessage) => {
-  const answer = runHookProgram(program, message.hook, message.source, message.eventJson, message.deadlineMs);
-  const reply: HookThreadMessage = { kind: 'Answer', id: message.id, answer };
-  port.postMessage(reply);
-});
+port.on('message', (message: HookRunMessage) => port.postMessage(answerHookRun(program, message)));
 const ready: HookThreadMessage = { kind: 'Ready' };
 port.postMessage(ready);

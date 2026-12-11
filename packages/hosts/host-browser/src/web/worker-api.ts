@@ -1,4 +1,4 @@
-// The parts of a browser Worker's API the two Workers of this host use, as
+// The parts of a browser Worker's API the Workers of this host use, as
 // small hand-written types. The repository compiles without the DOM library
 // (see `wasm-api.ts` in the Python package for the same choice), so the
 // globals are read here once and checked, instead of being declared for every
@@ -59,6 +59,32 @@ export function workerScope(): WorkerScope {
   const scope: unknown = globalThis;
   if (isWorkerScope(scope)) return scope;
   throw new Error('this module runs in a dedicated Worker of a browser');
+}
+
+/** What a Worker reports of an error it did not handle, or of a script it could not load (then a plain event, with no message). */
+export interface WorkerErrorEvent {
+  readonly message?: unknown;
+  /** Keeps the error from going on to the scope that started the Worker, as an error of its own. */
+  preventDefault(): void;
+}
+
+/** A dedicated Worker this Worker started. */
+export interface StartedWorker {
+  postMessage(message: unknown, transfer?: readonly unknown[]): void;
+  addEventListener(type: 'message', listener: (event: PortMessage) => void): void;
+  addEventListener(type: 'error' | 'messageerror', listener: (event: WorkerErrorEvent) => void): void;
+  terminate(): void;
+}
+
+function isWorkerConstructor(value: unknown): value is new (script: string, options: { readonly name: string }) => StartedWorker {
+  return typeof value === 'function';
+}
+
+/** Starts a classic Worker from `script`, relative to this Worker's own script. */
+export function startWorker(script: string, name: string): StartedWorker {
+  const constructor: unknown = Reflect.get(globalThis, 'Worker');
+  if (isWorkerConstructor(constructor)) return new constructor(script, { name });
+  throw new Error('this Worker cannot start a Worker of its own');
 }
 
 interface Channel {

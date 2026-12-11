@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { DEFAULT_EXAMPLE, exampleConfig } from '@fwa/evals';
-import { sqlStoreConformanceCases, storeConformanceCases } from '@fwa/runtime/conformance';
+import { egressConformanceCases, sqlStoreConformanceCases, storeConformanceCases } from '@fwa/runtime/conformance';
 import { HOST, host, hostFails, script, session, tempDirectory, testBuild, toolResults, writeConfig } from './support.ts';
 
 const config = exampleConfig(DEFAULT_EXAMPLE);
@@ -259,7 +259,7 @@ function unused(): never {
   throw new Error('a case was run while its suite was counted');
 }
 
-test('V4 on wasmtime: the workspace, Store and fact graph conformance suites pass on the connections the components use, over the host\'s SQLite', { timeout: 900_000 }, async () => {
+test('V4 on wasmtime: the workspace, Store and fact graph conformance suites pass on the connections the components use, over the host\'s SQLite; the Egress suite on the agent\'s egress proxy', { timeout: 900_000 }, async () => {
   const build = await testBuild();
   const lines = host(['conformance', '--component', build.conformance.path, '--dir', tempDirectory('conformance')]);
   const cases = lines.filter((line): line is { name: string; passed: boolean; error?: string } => typeof line === 'object' && line !== null && 'passed' in line);
@@ -268,11 +268,17 @@ test('V4 on wasmtime: the workspace, Store and fact graph conformance suites pas
   // Every case of each suite ran: as many as the suite has on Node.
   const store = cases.filter((entry) => entry.name.startsWith('Store: ')).length;
   const facts = cases.filter((entry) => entry.name.startsWith('SqlStore: ')).length;
-  const workspace = cases.length - store - facts;
+  // Its cases wait (on the stand-in network, on streams, on a timer): each runs to its end inside one call.
+  const egress = cases.filter((entry) => entry.name.startsWith('Egress: ')).length;
+  const workspace = cases.length - store - facts - egress;
   assert.equal(store, storeConformanceCases(unused).length, 'the Store suite');
   assert.equal(facts, sqlStoreConformanceCases(unused).length, 'the fact graph\'s suite');
+  assert.equal(egress, egressConformanceCases(unused).length, 'the Egress suite');
+  // The suite's stand-in is the only network its cases had: the component could reach no other.
+  const imports = host(['imports', '--component', build.conformance.path]).map((line) => String(line));
+  assert.ok(!imports.some((name) => name.startsWith('wasi:http') || name.startsWith('wasi:sockets')), imports.join(', '));
   assert.ok(workspace >= 38, `only ${workspace} workspace cases ran`);
-  process.stderr.write(`wasmtime conformance: ${cases.length} of ${cases.length} cases passed (workspace ${workspace}, Store ${store}, fact graph ${facts})\n`);
+  process.stderr.write(`wasmtime conformance: ${cases.length} of ${cases.length} cases passed (workspace ${workspace}, Store ${store}, fact graph ${facts}, Egress ${egress})\n`);
 });
 
 test('24.3 on wasmtime: a secret named with --secret and not set is refused before anything starts, not left out', () => {

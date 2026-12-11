@@ -119,8 +119,9 @@ export const HOOK_MEMORY_BYTES = 16 * 1024 * 1024;
 /**
  * Program hooks run on the thread that asks for them (H3): while one runs,
  * nothing else on that thread does, up to the hook's deadline. For a host
- * with no thread to give them; the Node host runs them on a thread of their
- * own (hook-thread.ts).
+ * with no thread to give them (Cloudflare); the Node host runs them on a
+ * thread of their own (hook-thread.ts), and the browser host on a Worker of
+ * their own, through the same queue (hook-queue.ts).
  */
 export function hooksOnThisThread(quickjs: WasmModule): (hooks: readonly HookSource[]) => Hooks {
   return (hooks) => createHookRunner({ quickjs, hooks, memoryBytes: HOOK_MEMORY_BYTES, stackBytes: QUICKJS_STACK_BYTES, now: () => Date.now() });

@@ -8,7 +8,7 @@
 // files, in a pool of their own so that the session's databases are left
 // alone; the actor runner's suite (DESIGN 8.4) runs over the event store
 // there, killed before and after its commits. The other suites make each port as `agent.ts` and `assembleSession`
-// do. The decision service's adapter is given an egress proxy over a stand-in
+// do. The Hooks port runs twice: in place, as the Cloudflare host runs it, and on the hook Worker, as this host does. The decision service's adapter is given an egress proxy over a stand-in
 // network, as on Node: what is checked here is that it runs in a browser's
 // Worker. So are the egress proxy and a relay's client, joined to a relay's
 // handler in this Worker. The workspace is the session's realm, reached as the session
@@ -18,7 +18,7 @@ import { WorkspacePath, none } from '@fwa/core';
 import { ZERO_USAGE, createCredentialMint, createEgressProxy, environmentSecrets, fetchTransport, relayEgressProxy, relayHandler } from '@fwa/egress';
 import { DEFAULT_EXAMPLE, HOSTED_DECISION_SERVICE, exampleConfig, exampleDecisionHooks } from '@fwa/evals';
 import { createHookRunner } from '@fwa/ext';
-import { parseSessionConfig } from '@fwa/host-node/assemble';
+import { HOOK_MEMORY_BYTES, QUICKJS_STACK_BYTES, parseSessionConfig } from '@fwa/host-node/assemble';
 import { MAIN_AGENT, sqlStore, systemOneDecisions } from '@fwa/runtime';
 import type { Session } from '@fwa/runtime';
 import type { ModelProvider, Workspace } from '@fwa/ports';
@@ -44,6 +44,7 @@ import type { WasmModule } from '@fwa/wasm-tools';
 import type { Database } from '@sqlite.org/sqlite-wasm';
 import { PATHS } from '../../src/messages/messages.ts';
 import { browserTelemetry, browserTimers, startAgent } from '../../src/web/agent.ts';
+import { hookWorker } from '../../src/web/agent-hooks.ts';
 import { appOriginSecrets, readSecret, writeSecret } from '../../src/web/secrets.ts';
 import { factStore, openSqlitePool, storeConnection } from '../../src/web/sqlite.ts';
 import type { SqlitePool } from '../../src/web/sqlite.ts';
@@ -85,6 +86,8 @@ function onPool(suite: readonly ConformanceCase[]): readonly ConformanceCase[] {
 
 let quickjs: Promise<WasmModule> | undefined;
 let compiled: WasmModule | undefined;
+let quickjsBytes: Promise<Uint8Array> | undefined;
+let fetched: Uint8Array | undefined;
 
 /** Runs each case of the hooks suite once QuickJS is compiled, from the binary the host serves. */
 function onQuickJs(suite: readonly ConformanceCase[]): readonly ConformanceCase[] {
@@ -93,6 +96,18 @@ function onQuickJs(suite: readonly ConformanceCase[]): readonly ConformanceCase[
     run: async () => {
       quickjs ??= bytes(PATHS.quickjsWasm).then((wasm) => compileQuickJs(new Uint8Array(wasm)));
       compiled ??= await quickjs;
+      await one.run();
+    },
+  }));
+}
+
+/** Runs each case of the hooks suite once QuickJS's bytes are read, for the hook Worker to compile. */
+function onQuickJsBytes(suite: readonly ConformanceCase[]): readonly ConformanceCase[] {
+  return suite.map((one) => ({
+    name: one.name,
+    run: async () => {
+      quickjsBytes ??= bytes(PATHS.quickjsWasm).then((wasm) => new Uint8Array(wasm));
+      fetched ??= await quickjsBytes;
       await one.run();
     },
   }));
@@ -154,6 +169,16 @@ register(
       if (compiled === undefined) throw new Error('QuickJS is not compiled yet');
       // As `assembleSession` makes it.
       return createHookRunner({ quickjs: compiled, hooks: programs, memoryBytes: 16 * 1024 * 1024, stackBytes: 256 * 1024, now: () => Date.now() });
+    }),
+  ),
+);
+register(
+  'the hook Worker',
+  onQuickJsBytes(
+    hooksConformanceCases((programs) => {
+      if (fetched === undefined) throw new Error("QuickJS's bytes are not read yet");
+      // As `agent.ts` makes it; the grace past a hook's deadline is the example configuration's `processKillGraceMs`.
+      return hookWorker({ script: PATHS.hookWorker, quickjsWasm: fetched, memoryBytes: HOOK_MEMORY_BYTES, stackBytes: QUICKJS_STACK_BYTES }).runner(programs, 2_000);
     }),
   ),
 );

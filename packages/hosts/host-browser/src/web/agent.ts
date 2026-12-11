@@ -15,13 +15,14 @@ import { parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { createCredentialMint, createEgressProxy, fetchTransport, relayEgressProxy, signalRedactor } from '@fwa/egress';
 import type { EgressProxy, RecoveredEgress, Transport } from '@fwa/egress';
-import { QUICKJS_STACK_BYTES, RUN_TIME_PROFILE, SITE_PACKAGES, assembleSession, hooksOnThisThread, parseSessionConfig } from '@fwa/host-node/assemble';
+import { HOOK_MEMORY_BYTES, QUICKJS_STACK_BYTES, RUN_TIME_PROFILE, SITE_PACKAGES, assembleSession, parseSessionConfig } from '@fwa/host-node/assemble';
 import { ClientService, NoticeFanout, RealmClient, consoleTelemetry, observed, observer, sqlStore } from '@fwa/runtime';
 import type { Config, Observer, OpenedRealm, Redact, Session, StartRealm, TraceBook } from '@fwa/runtime';
 import type { ModelProvider, Telemetry, Timers, Workspace } from '@fwa/ports';
-import { compileQuickJsNow, wasiToolPins } from '@fwa/wasm-tools';
+import { wasiToolPins } from '@fwa/wasm-tools';
 import { PATHS, bootInfo, fromAgent, fromFrame, selfBundle, toAgent, wasiToolPath } from '../messages/messages.ts';
 import type { FromAgent, REALM_INIT_BINARIES, RealmInit, ToAgent } from '../messages/messages.ts';
+import { hookWorker } from './agent-hooks.ts';
 import { serveClient } from './client-serve.ts';
 import { RELAY_TOKEN_NAME, appOriginSecrets, readSecret, writeSecret } from './secrets.ts';
 import { closeSqlitePools, factStore, openSqlitePool, storeConnection } from './sqlite.ts';
@@ -408,9 +409,8 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
   const port = control.port;
   if (port === undefined) throw new Error('the page said the sandbox frame is open and sent no port to it');
   const start = realmStarter(port, config, log.as('realm'), early, step);
-  // On this thread: an asynchronous compile here once left the session at this step until the page gave up (WebKit).
-  step('compiling the JavaScript engine of the hooks');
-  const quickjs = compileQuickJsNow(quickjsWasm);
+  // Started with the session's runner, when the configuration has a program hook; it compiles QuickJS itself.
+  const hooks = hookWorker({ script: PATHS.hookWorker, quickjsWasm, memoryBytes: HOOK_MEMORY_BYTES, stackBytes: QUICKJS_STACK_BYTES });
   step('assembling the session');
 
   const fanout = new NoticeFanout();
@@ -422,8 +422,8 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
     facts,
     egress,
     profile: RUN_TIME_PROFILE,
-    // On this Worker: while a hook runs, what the page sends it waits (H3).
-    programHooks: some(hooksOnThisThread(quickjs)),
+    // On a Worker of their own: while a hook runs, this Worker goes on (H3).
+    programHooks: some((sources) => hooks.runner(sources, config.processKillGraceMs)),
     pyodideLock: async () => (await own(PATHS.pyodideLock)).text(),
     openWorkspace: async (prelude, realmLog): Promise<OpenedRealm> => {
       const realm = await RealmClient.open({ start, prelude, hardKillGraceMs: config.processKillGraceMs, log: realmLog });

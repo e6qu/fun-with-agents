@@ -174,9 +174,11 @@ from the milestone that delivers the component it measures.
 |---|---|
 | Core bundle, browser | 150 KB gzipped or less |
 | Agent Worker script | 1 MB compressed or less |
+| Realm Worker script, browser host (without Pyodide and its packages, which are fetched apart) | 2.5 MB compressed or less |
 | Workspace code on Cloudflare (shell, filesystem, QuickJS, Pyodide, declared packages) | 10 MB compressed or less |
 | Agent Durable Object steady heap | 64 MB or less of the 128 MB isolate limit |
 | Workspace isolate heap, including the running process | 112 MB or less |
+| Named sandbox process heap (section 28), four sessions joined, its realm not counted | 32 MB or less |
 | Filesystem page cache | 8 MB |
 | Startup heap before first request | Measured per commit; regression fails the build |
 | Recovery, from start to ready | 1 second or less for a session of 10,000 events |
@@ -792,7 +794,9 @@ The browser profile, as built:
   that starts it). The page hands the agent and the frame the two ends of one message
   channel, then stays out of their traffic. The frame listens only to the page that
   embeds it, on its app origin. The server gives the agent the configuration and the
-  `/self` sources as files of the app origin.
+  `/self` sources as files of the app origin. The agent starts one more Worker of its
+  own, on the app origin, for program hooks (H3): it is handed QuickJS's bytes, and
+  its script is served with a policy that lets it connect to nothing.
 - **Storage.** SQLite compiled to WebAssembly on OPFS, with the virtual file system that
   keeps a pool of synchronous access handles (needs neither cross-origin isolation nor
   `SharedArrayBuffer`). The agent holds the event log and project memory in the app
@@ -4576,7 +4580,7 @@ PJ9, as built (the turn-end notice is in 30.3):
 ## 31. Observability (OB1 to OB6, D55)
 
 Signals are written as OTLP JSON lines files, one set per process, in a directory the
-configuration names; an OpenTelemetry Collector's `otlpjsonfile` receiver can ship them
+configuration names; an OpenTelemetry Collector's `otlp_json_file` receiver can ship them
 on. Spans keep the OpenTelemetry GenAI names (O5). A test per component checks that a
 bound secret never appears in a signal.
 
@@ -4600,7 +4604,8 @@ bound secret never appears in a signal.
     not parse, naming the file and line.
 - **Rotation.** When an append takes a file past `observability.maxFileBytes`, the
   file is renamed to the next numbered file of its kind
-  (`<role>-<pid>-<started ms>.logs.1.jsonl`, then `.2`) and the next signal begins a
+  (`<role>-<pid>-<started ms>.logs.1.jsonl`, then `.2`) and an empty file takes its
+  name at once, so a Collector that listed the file just before the rename opens the
   new one.
   - A rotated file holds whole lines, so it may pass the limit by the line that took
     it past. Rotated names still end in `.jsonl`.

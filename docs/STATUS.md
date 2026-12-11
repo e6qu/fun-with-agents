@@ -119,13 +119,25 @@ Parts that cannot yet be used alone:
   OPFS), and in local workerd the Store and actor-runner suites on a Durable Object's SQL storage, the
   Egress suite in a Durable Object, and the workspace suite on its journaled store (`host-cloudflare/test-workerd/runner.test.ts`,
   `journal.test.ts`), and on wasmtime the workspace, Store and fact graph suites in a component over
-  the host's SQLite (`host-wasmtime/test-wasmtime/wasmtime.test.ts`). Which ports have none:
+  the host's SQLite, and the Egress suite on the agent component's egress proxy, in the same
+  component (`host-wasmtime/test-wasmtime/wasmtime.test.ts`). Which ports have none:
   [conformance suites](#conformance-suites).
 - **Observability (31, OB1 to OB6)**: OTLP/JSON lines by our own encoder; read by `fwa logs`,
   `traces`, `metrics`, `POST /v3/signals`, the channel's `Signals`, `self_traces`, `self_metrics`.
   The browser, Cloudflare and wasmtime hosts write to the console. Tests:
   `evals/test/observability.test.ts`, `host-node/test/signal-files.test.ts`,
   `test-node/cli-signals.test.ts`, `codec/test/otlp.test.ts`.
+- **A real OpenTelemetry Collector reads the files** (`pnpm run test:otel`, job `otel`):
+  `host-node/test-otel/collector.test.ts` runs Collector 0.166.0 (contrib, pinned with its hashes
+  in `scripts/otelcol.json`) with the `otlp_json_file` receiver on `*.jsonl` of a session's signal
+  directory while `fwa run` writes it (a file written, a program run, three refused requests), and
+  the `file` exporter. Every log, span and metric written arrives exactly once, with every field
+  equal to what was written once the fields OTLP/JSON may leave out as defaults are set aside, and
+  the Collector logs no warning or error. The same holds with `maxFileBytes` at 1500, where every
+  kind is rotated while the Collector follows it, except for one error the test allows: the
+  Collector lists the files, then opens each, and a file rotated in between is not there to open
+  (it reads the renamed file on its next poll). That error came in 2 of 20 runs; nothing was lost
+  or doubled in any of them.
 
 ### Other hosts
 
@@ -142,8 +154,8 @@ Parts that cannot yet be used alone:
   test:cloudflare`.
 - **wasmtime (P5, stretch)**: the agent and the realm as two components (ComponentizeJS 0.24,
   SpiderMonkey) under a Python host on wasmtime 51. A scripted session edits a file and a second
-  process reads it back; the workspace, Store and fact graph conformance suites pass in a component;
-  a host killed while a program runs reopens the session from its log, the program recorded as
+  process reads it back; the workspace, Store, fact graph and Egress conformance suites pass in a
+  component; a host killed while a program runs reopens the session from its log, the program recorded as
   killed and started again (8.6). No programs inside the component ([details](#wasmtime-host)). `pnpm run test:wasmtime`.
 - **Chromium (7.3, 24.4)**: the agent and the realm in Workers on two origins, SQLite on OPFS;
   `install` of numpy, scipy and libopenblas through the relay; model access by `relay` or
@@ -199,7 +211,7 @@ review](SECURITY-REVIEW.md), have regression tests. Open:
 | V3 | Chromium and Firefox (Playwright's builds); not WebKit; Safari not run | SQLite 3.54 on OPFS (pool of access handles) in a Worker on a second origin, no cross-origin isolation, persists across loads. The host keeps the pool's files and retries an open for a bounded time; one tab per session. First open 10 to 12 s (mostly Pyodide), reload recovery about 1.5 s. `host-browser/spike/v3-opfs.ts`. WebKit refuses the sandbox origin's writes beyond a small quota |
 | V4 | Confirmed | Deno 2.9.6's SQLite passes the workspace tests in the `deno` CI job |
 | V5 | Node | 10,000 files, 50 MiB: grep in about 0.4 s cold, cache at 8 MiB. Process RSS is not bounded by the cache budget (SQLite and V8 allocate per read); to re-check on Cloudflare. `workspace-host/bench/v5.ts` |
-| V6 | Size confirmed; Cloudflare heap not measured | Core 46.6 KB of 150 KB; agent Worker 667.6 KB (browser) and 330.4 KB (Cloudflare) of 1 MB |
+| V6 | Size confirmed; Cloudflare heap not measured | Core 85.2 KB of 150 KB; agent Worker 799.4 KB (browser) and 418.4 KB (Cloudflare) of 1 MB |
 | V7 | Node | numpy imports from site-packages on the SQLite filesystem in a fresh interpreter |
 | V8 | Cooperative only | A deadline, and on Node a kill, through the interpreter's interrupt check, and a ceiling on wasm memory growth. Long C calls are not interrupted; the hard kill covers them (7.1). Memory outside the wasm heap is not capped |
 | V9 | **False on Node 24**; true on Node 25+ and Deno 2.9 with stated denials | Node 24 does not deny network, so Node 26 is required (P3). On Deno, imports from default hosts work without network permission, a bare `--deny-import` does nothing, and `localStorage` and the Cache API need no permission: the realm states each denial, names import hosts and checks itself at start (S6) |
@@ -221,7 +233,7 @@ Each milestone's exit criterion is in DESIGN 14.
 | M4 | Met on Node with scripted models, including a workflow killed at each of twelve points. **Not done:** a judge on a real model; MA16's comparison beyond scripted replies |
 | M5 | Node and Deno: server, client protocol, web client, CLI; the exit criterion's graph check is a test. Cloudflare passes its end-to-end tests in local workerd, and a deployment is written that Wrangler's dry run takes. **Not done:** deployed to an account |
 | M6 | Met: a wasm tool not written here runs sandboxed on its declared paths (`evals/test/extensions.test.ts`). No real MCP server was called |
-| M7 | Conformance holds on Node, Deno and Chromium (Firefox and WebKit run the browser's suites); wasmtime for the workspace filesystem, Store and fact graph suites; Cloudflare (local workerd) through its own tests, the Store, actor-runner and Egress suites, and the workspace suite on its journaled store. Security review done |
+| M7 | Conformance holds on Node, Deno and Chromium (Firefox and WebKit run the browser's suites); wasmtime for the workspace filesystem, Store, fact graph and Egress suites; Cloudflare (local workerd) through its own tests, the Store, actor-runner and Egress suites, and the workspace suite on its journaled store. Security review done |
 | M8 | Met on Node with a scripted model and a stand-in repository host: a seeded fault is recorded and a reviewed pull request opened; a seeded change to the evaluator ends the proposal. **Not done:** a live model; a real repository host or Actions run (`evaluate.yml` has never run); the repository's suites in `/self` |
 
 ## Departures from the design, and decisions it left open
@@ -418,10 +430,20 @@ already describes is not repeated.
   to `deadlines.runHook`. A thread with no answer `processKillGraceMs` past a hook's deadline is
   ended and replaced. `test/hook-thread.test.ts` (Node and Deno), `test-node/cli-session.test.ts`,
   `test-node/cli-interop.test.ts`.
-- **In the browser and on Cloudflare, a program hook runs on the agent's thread**: while one runs,
-  what the page sends the agent's Worker, or a request to the Durable Object, waits for it, up to
-  `deadlines.runHook`. The browser could give hooks a Worker of their own; a Durable Object has no
-  thread to give them.
+- **In the browser, program hooks run on a Worker of their own** (H3), which the agent's Worker
+  starts and hands QuickJS's bytes to compile there. Hooks run one at a time in the order asked for,
+  with the same queue as the Node thread (`host-node/src/session/hook-queue.ts`); a hook Worker with
+  no answer `processKillGraceMs` past a hook's deadline is ended, the hook times out and the next
+  hook gets a new Worker; a hook Worker that fails answers each waiting hook with the reason.
+  `host-browser/test-browser/hook-worker.test.ts` checks, in Chromium, that the hook Worker's answers
+  equal those of hooks run in place, that a timer in the agent's Worker fires on time while a hook
+  loops, that a stuck hook Worker is ended and replaced, that a Worker which cannot compile QuickJS
+  answers each waiting hook with the reason, and that the page's reads are answered quickly while a
+  configured hook loops to its deadline. With the hooks run in place again, all but the first of
+  these fail. `conformance.test.ts` runs the hooks suite on the hook Worker too.
+- **On Cloudflare, a program hook runs on the agent's thread**: while one runs, a request to the
+  Durable Object waits for it, up to `deadlines.runHook`. A Durable Object has no thread to give
+  them.
 - **A hook told of a stop never stops a later turn** (H4): a `Notification` or `SessionEnd` hook that
   fails after the next message opened a turn, or one asked again as the session opens after a crash,
   is an error in the log. `core/test/agent.test.ts`.
@@ -521,25 +543,34 @@ already describes is not repeated.
 
 ### Budgets
 
-`scripts/budgets.ts`, on Node 26.13.1, Deno 2.9.6 and Chrome Headless Shell 158, on a shared
-four-core machine. No budget is exceeded.
+`scripts/budgets.ts`, on Node 26.15.0, Deno 2.9.6 and Chrome Headless Shell 158, on a shared
+four-core machine (2026-12-11). No budget is exceeded.
 
 | Budget | Measured | Limit |
 |---|---|---|
-| Core bundle, browser | 46.6 KB gzipped | 150 KB |
-| Agent Worker script, browser host | 667.6 KB gzipped, not minified | 1 MB |
-| Agent Worker script, Cloudflare host | 330.4 KB gzipped, minified, both SDKs | 1 MB |
+| Core bundle, browser | 85.2 KB gzipped | 150 KB |
+| Agent Worker script, browser host | 799.4 KB gzipped, not minified; the hook Worker's script, 91.6 KB, has no budget | 1 MB |
+| Realm Worker script, browser host | 1,992.1 KB gzipped, 6,762.1 KB as served; Pyodide not in it | 2.5 MB |
+| Agent Worker script, Cloudflare host | 418.4 KB gzipped, minified, both SDKs | 1 MB |
 | Filesystem page cache | 8 MiB in every shipped configuration | 8 MiB |
-| Recovery, 10,000 events, Node | 0.79 s scaled (1.03 s here) | 1 s |
-| Recovery, Deno | 0.42 s scaled | 1 s |
-| Recovery, browser (Chromium) | 0.76 s scaled | 1 s |
-| Startup heap, Node | 19.63 MiB, 90% of the limit | baseline 20.72 MiB + 5% |
-| Startup heap, Deno | 13.26 MiB, 88% | baseline 14.38 MiB + 5% |
-| Startup heap, browser agent Worker | 3.62 MiB, 92% | baseline 3.75 MiB + 5% (Chromium 158), 3.67 MiB (153, CI) |
+| Recovery, 10,000 events, Node | 0.81 s scaled (1.12 s here) | 1 s |
+| Recovery, Deno | 0.43 s scaled | 1 s |
+| Recovery, browser (Chromium) | 0.68 s scaled | 1 s |
+| Startup heap, Node | 20.36 MiB, 94% of the limit | baseline 20.72 MiB + 5% |
+| Startup heap, Deno | 14.48 MiB, 96% | baseline 14.38 MiB + 5% |
+| Startup heap, browser agent Worker | 3.85 MiB, 98%; the hook Worker's heap not counted | baseline 3.75 MiB + 5% (Chromium 158), 3.67 MiB (153, CI) |
+| Named sandbox process heap, Node | 13.25 MiB with four sessions joined (12.90 MiB with none) | 32 MiB |
+| Named sandbox process heap, Deno | 22.49 MiB with four sessions joined (22.15 MiB with none) | 32 MiB |
 | Workspace code on Cloudflare | 9.29 MB gzipped, numpy included | 10 MB |
 | Agent Durable Object steady heap | Not measured: local workerd reports no isolate heap | 64 MB |
 | Workspace isolate heap | Not measured, the same | 112 MB |
 
+- **The two newest limits** (2026-12-11) were set from these measurements, with about a fifth of
+  headroom for the realm's script, as the agent's has, and one figure for both runtimes for the
+  sandbox's process. The sandbox's heap is read through the inspector of its process, started as
+  `fwa sandbox start` starts it with `--inspect` added, after forced collections; the realm is a
+  process of its own and is not counted. It is measured idle: what programs passing through it
+  hold is not.
 - **The browser agent's Worker is a classic script**, not a module: a module keeps its top level's
   bytecode alive (about 290 KB here). About 150 KB of the browser figure is "(script line ends)",
   which V8 keeps only while DevTools is attached, as during the measurement; it is in the baseline
@@ -639,7 +670,8 @@ What Firefox and WebKit do differently, and what the host or the tests do about 
   a blank page open.
 - **WebKit's `WebAssembly.compile` in a Worker once never settled**: an open in CI stopped at
   "assembling the session", whose only wait before the realm starts is that compile of QuickJS.
-  Both browser Workers compile QuickJS on their own thread, as a step of its own. Earlier opens hung
+  The realm and the hook Worker each compile QuickJS on their own thread; the agent's Worker no
+  longer compiles it. Earlier opens hung
   at "Opening…" with nothing logged, so each step of opening is now named and bounded at 60 s; the
   realm says `fwa-realm-listening` before it gets its start, and a realm silent for 30 s is ended.
   `host-browser/test-browser/opening.test.ts`.
@@ -664,7 +696,7 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
 | Secrets | `environmentSecrets` | `appOriginSecrets` | not run |
 | Timers, Telemetry | Node's | the browser's | not run |
 | Workspace realm | a confined Node or Deno process | the realm's Worker behind the frame | not run |
-| Egress | `createEgressProxy`, the same in a named sandbox (`SandboxTokens.through`), `relayEgressProxy` | `createEgressProxy`, `relayEgressProxy` | not run |
+| Egress | `createEgressProxy`, the same in a named sandbox (`SandboxTokens.through`), `relayEgressProxy` | `createEgressProxy`, `relayEgressProxy` | `createEgressProxy`, made as the agent component makes it (`guestEgress`) |
 
 - The actor runner's suite (8.4) runs over each host's Store: Node, Deno, OPFS, and a Durable
   Object's SQL storage in local workerd, where the Store suite runs too. Its cases with a database
@@ -676,9 +708,15 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
   network beyond it. A relay client is joined to the relay's own handler (`relayHandler`) without a
   socket: in the browser's Worker the relay is handed the `Origin` a browser would state, which a
   page cannot set; in local workerd, in a Durable Object, through the agent object's own fetch to
-  the egress Worker (`egressWorkerFetch`). It does not run on wasmtime: its cases are asynchronous,
-  and the guest runs a case synchronously. Minted credentials and hand-outs of them are tested by
-  the egress package's own tests.
+  the egress Worker (`egressWorkerFetch`). On wasmtime it runs in the conformance component, which
+  has no wasi:http: the proxy is made by the same function as in the agent component
+  (`src/guest/egress.ts`), given the suite's stand-in network in place of wasi:http. The
+  component's `run` export returns a promise, and ComponentizeJS runs the component's event loop
+  (timers, streams) until it settles, so each case ends within one call from the host. Checked by
+  breaking the proxy twice, by hand: with the redaction count of response headers dropped, and with
+  the transport reading the whole answer before handing it on, one Egress case failed under
+  wasmtime each time (the redaction count; the streaming case, after its five-second timer).
+  Minted credentials and hand-outs of them are tested by the egress package's own tests.
 - **No suite of their own**: the PackageInstaller (in the Workspace suite), and the Workspace `git`
   request (needs a remote).
 
@@ -734,6 +772,12 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
   Unicode property escapes, so asserting a fact about a concept or literal, or searching text,
   fails. For the same reason a protected path matches in any letter case but only in the Unicode
   composition it is written in (18.4, 30.1); this matters only for names outside ASCII.
+- **Conformance in a component**: a test-only component (`test-wasmtime/guest/conformance.ts`)
+  runs the workspace, Store, fact graph and Egress suites, one case per call of its `run` export
+  from the host. A case that waits (all the Egress cases) returns a promise, and ComponentizeJS
+  runs the component's event loop until it settles. The Egress suite runs on the egress proxy as
+  `src/guest/egress.ts` makes it, the function the agent component uses too, over the suite's
+  stand-in network; the conformance component imports no wasi:http (a test checks).
 - **Slow**: an engine that compiles ahead (weval) was not reachable here.
 
   | Measure | Value |
@@ -774,6 +818,11 @@ Decided where the owner did not answer; each is easy to change.
   so do no redaction of their own.
 - **In a browser** there is no `Signals` call: signals are on the console and in memory.
 - **A rotated file may pass `observability.maxFileBytes` by one line.**
+- **An empty file takes a rotated file's name at once**, as logrotate's `create` does. Before, the
+  name was free until the next signal, and a Collector that listed the file just before the rename
+  failed to open it and logged an error, though no record was lost: in 11 of 20 rotated runs of
+  `test-otel/collector.test.ts` (25 errors), against 2 of 20 (2 errors) with the empty file. A
+  process that rotates and then ends leaves an empty file.
 
 ### Code layout
 
@@ -805,13 +854,17 @@ Decided where the owner did not answer; each is easy to change.
   2026-07-28 MCP server was called by our client. See [INTEROP.md](INTEROP.md) per client.
 - **Git**: a real hosting service (redirects, wrong credentials, size limits, servers other than
   git 2.43); packs near the limit over a slow network.
-- **Observability**: an OpenTelemetry Collector reading the files (a test checks the fields it
-  reads), also across rotation; Workers Logs and `wrangler tail`; the volume of a long session's
-  files; the cost of a synchronous append per signal on a slow disk.
+- **Observability**: a Collector other than 0.166.0, or on a system other than Linux, or one
+  exporting to a backend (the test exports to files); a file deleted past `maxFiles` before the
+  Collector read it, whose lines are lost (the test keeps every file); two files whose first
+  kilobyte is the same, which the receiver takes for one file (our lines carry times and ids, so
+  none was seen); Workers Logs and `wrangler tail`; the volume of a long session's files; the cost
+  of a synchronous append per signal on a slow disk.
 - **Budgets**: the check on a quiet machine (scaled figures vary as much as recent changes saved);
   one of eight browser reopens took 3.2 s, 2.2 s in the mount check, cause not found.
-- **wasmtime**: an answered wasi:http request (direct connections are refused here); a model
-  through the SDKs in the component; memory use; the Egress suite, whose cases are asynchronous.
+- **wasmtime**: an answered wasi:http request (direct connections are refused here; the Egress
+  suite runs the agent's proxy over a stand-in network, not over wasi:http); a model through the
+  SDKs in the component; memory use.
 
 ### Named sandboxes
 
@@ -821,7 +874,8 @@ Decided where the owner did not answer; each is easy to change.
 - `fwa sandbox verify` on macOS; a realm that could reach the network failing the network checks.
 - macOS and Windows: the socket path limit is Linux's 107 bytes; macOS allows 103.
 - Fairness under load (four sessions at once are tested, not timed); two builds in one sandbox; a
-  notice delivered twice after a crash; the sandbox process's heap (no budget covers it). Sessions
+  notice delivered twice after a crash; the sandbox process's heap while programs run (its budget
+  is measured idle, with four sessions joined). Sessions
   in a workspace served by `fwa serve --sessions --sandboxes` are opened and chatted with in a
   browser (`evals/test-browser/sessions-workspace.test.ts`).
 
@@ -864,8 +918,8 @@ limits only the platform applies, are later work.
   header, and that OpenAI accepts one at all.
 - A relay on another machine behind TLS.
 - Eviction: whether a browser keeps the storage the page asked it to keep.
-- The realm's script, 6.5 MB as served, has no budget; heap and recovery are measured in Chromium
-  for the agent's Worker only.
+- Heap and recovery are measured in Chromium for the agent's Worker only, not for the realm's
+  (whose script has a size budget, [3.8](#budgets)).
 - A `/self` replacement by another build.
 
 ### The site and the demo
@@ -889,9 +943,7 @@ limits only the platform applies, are later work.
 1. **The repository's test suites in `/self`** (17.2 builds it from `src` only): adding the pure
    suites would take about 470 KB and 46 files, and would let the agent run them on its checkout
    (V11).
-2. **Budgets 3.8 does not set**: the browser realm's script (6.5 MB as served, printed by
-   `pnpm run budgets`) and a named sandbox process's heap. Each would need a limit to check against.
-3. **Open security findings that need the owner**: W4's rest (a fresh user per side and per
+2. **Open security findings that need the owner**: W4's rest (a fresh user per side and per
    evaluation), W7 (a ruleset requiring the protected-path workflow), and a limit on the HTTP
    routes' connections (C1.2).
 

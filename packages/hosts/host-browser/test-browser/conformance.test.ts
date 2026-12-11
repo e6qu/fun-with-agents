@@ -1,7 +1,7 @@
 // The conformance suites of the ports (13, 17.1) against the browser host's
 // implementations, in the browser engine FWA_BROWSER names: in the agent's Worker on the app origin (the
 // Store and the fact store on OPFS, the timers, telemetry, the secrets in the
-// app origin's storage, the hook runner, the decision service's adapter, the
+// app origin's storage, the hook runner in place and on the hook Worker, the decision service's adapter, the
 // egress proxy and a relay's client, and the workspace realm as the session reaches it) and in the realm's Worker on
 // the sandbox origin (the workspace filesystem over its BlockStore on OPFS).
 // The same suites run on Node and Deno in `evals/test/conformance.test.ts` and

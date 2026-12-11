@@ -12,17 +12,22 @@
 | Deno | 2.9.6 | `pnpm run test:deno` and `pnpm run budgets` (on `PATH`) |
 | Chromium | The build the pinned Playwright runs | `test:browser`, `test:a11y`, `budgets`. `FWA_BROWSER=firefox` or `webkit` runs `test:browser` in that engine, after `pnpm --filter @fwa/host-browser exec playwright install --with-deps firefox` (or `webkit`) |
 | Python | 3.13 | `test:wasmtime` |
+| OpenTelemetry Collector | 0.166.0, the contrib build for Linux x86-64, pinned with its hashes in `scripts/otelcol.json` | `test:otel`; `fetch-otelcol.sh` fetches it |
 
 ```bash
 pnpm install
 pnpm --filter @fwa/host-browser exec playwright install --with-deps --only-shell chromium
 bash scripts/fetch-test-wheels.sh
+bash scripts/fetch-otelcol.sh
 npm ci --ignore-scripts --prefix packages/hosts/host-wasmtime/toolchain
 pip install --require-hashes -r packages/hosts/host-wasmtime/host/requirements.txt
 ```
 
 `fetch-test-wheels.sh` caches the numpy, scipy and libopenblas wheels the Python tests install
-(`FWA_PYODIDE_WHEEL_CACHE` moves the cache). The last two lines are the wasmtime host's toolchain.
+(`FWA_PYODIDE_WHEEL_CACHE` moves the cache). `fetch-otelcol.sh` puts the OpenTelemetry Collector
+`test:otel` runs in `/opt/toolchains/otelcol/v<version>` (`FWA_OTELCOL_CACHE` moves it), after
+checking the archive and the binary against their pins. Neither test downloads anything: a missing
+wheel or Collector fails it, saying how to fetch it. The last two lines are the wasmtime host's toolchain.
 `.npmrc` saves exact versions, runs no install scripts and enforces the engines.
 
 ## House rules
@@ -61,7 +66,8 @@ Packages are grouped by component (D53): `packages/agent/*`, `packages/sandbox/*
 `packages/evals/evals`. [docs/HARNESS.md](docs/HARNESS.md#the-parts) says what each holds. In a
 package, `src/` holds `index.ts` and one directory per concern; a new file never goes directly under
 `src/`. Tests are beside `src/`: `test/` runs on Node; `test-node`, `test-deno`, `test-browser`,
-`test-workerd`, `test-wasmtime` and `test-a11y` each need what their name says.
+`test-workerd`, `test-wasmtime`, `test-otel` (the OpenTelemetry Collector) and `test-a11y` each need
+what their name says.
 
 | Package | Directories of `src/` |
 |---|---|
@@ -101,6 +107,7 @@ that imports `node:` anything needs an entry of its own, out of reach of the bun
 | `FWA_BROWSER=firefox pnpm run test:browser`, and `webkit` | The same tests in Firefox and in WebKit, the engine of Safari. WebKit skips, saying why, the tests its storage quota cannot hold | `browser-engines` |
 | `pnpm run storybook:build`, `demo:build`, `site:build`, `test:a11y` | Storybook, the demo and the site (built, not deployed), and the accessibility tests (below) | `a11y` |
 | `pnpm run test:wasmtime` | The wasmtime host's components under the Python host | `wasmtime` |
+| `pnpm run test:otel` | A real OpenTelemetry Collector reads the signal files of `fwa run`, also while they are rotated | `otel` |
 
 `pnpm run check` runs the first three. `node scripts/with-temp.ts node --test <file>` runs one test
 file in a temporary directory of its own, and removes it. Run as root, `pnpm run test` also checks
