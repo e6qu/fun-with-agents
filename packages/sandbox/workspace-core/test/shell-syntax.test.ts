@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { describeShellSyntaxError, hasGlobCharacters, parseShell } from '../src/index.ts';
+import { MAX_SUBSTITUTION_DEPTH, describeShellSyntaxError, hasGlobCharacters, parseShell } from '../src/index.ts';
 import type { Script, ShellSyntaxError } from '../src/index.ts';
 
 function script(text: string): Script {
@@ -131,4 +131,15 @@ test('file-name patterns are recognised by their characters', () => {
   assert.ok(hasGlobCharacters('a?c'));
   assert.ok(hasGlobCharacters('[ab]'));
   assert.ok(!hasGlobCharacters('plain.ts'));
+});
+
+test('T8: command substitutions nested too deeply are refused, not a stack overflow', () => {
+  // Found by fuzzing: a few thousand nested `$(` ran the parser out of stack.
+  const nested = (levels: number): string => `echo ${'$('.repeat(levels)}x${')'.repeat(levels)}`;
+  assert.equal(script(nested(MAX_SUBSTITUTION_DEPTH)).steps.length, 1);
+  assert.deepEqual(refusal(nested(MAX_SUBSTITUTION_DEPTH + 1)), { kind: 'Unsupported', feature: `command substitutions nested more than ${MAX_SUBSTITUTION_DEPTH} deep`, at: 5 + 2 * MAX_SUBSTITUTION_DEPTH });
+  assert.equal(refusal(nested(20_000)).kind, 'Unsupported');
+  // Inside double quotes, and in a here-document's body, they count the same.
+  assert.equal(refusal(`echo "${'$("'.repeat(20_000)}`).kind, 'Unsupported');
+  assert.equal(refusal(`cat <<E\n${'$('.repeat(20_000)}\nE\n`).kind, 'Unsupported');
 });

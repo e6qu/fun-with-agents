@@ -10,6 +10,7 @@ import { after, test } from 'node:test';
 import { LayerId, Millis, utf8Decode, WorkspacePath } from '@fwa/core';
 import type { ProcessEnd } from '@fwa/core';
 import { WorkspaceFs } from '../src/index.ts';
+import { MAX_SUBSTITUTION_DEPTH } from '@fwa/workspace-core';
 import { openNodeBlockStore } from '../src/fs/node-store.ts';
 import { runShell } from '../src/shell/shell.ts';
 import type { ShellLimits } from '../src/shell/shell.ts';
@@ -102,4 +103,12 @@ test('T8, principle 1: rmdir and touch refuse an option they do not have, and sa
   // After `--`, a name that starts with a dash is a name.
   assert.deepEqual(sh('touch -- -n; ls -- -n'), { end: { kind: 'Exited', code: 0 }, out: '-n\n', err: '' });
   assert.deepEqual(sh('mkdir -- -d && rmdir -- -d && echo gone'), { end: { kind: 'Exited', code: 0 }, out: 'gone\n', err: '' });
+});
+
+test('T8: command substitutions nested as deeply as the parser allows run, and one more is refused', () => {
+  const run = shell();
+  const nested = (levels: number): string => `echo ${'$(echo '.repeat(levels)}x${')'.repeat(levels)}`;
+  assert.deepEqual(run(nested(MAX_SUBSTITUTION_DEPTH)), { end: { kind: 'Exited', code: 0 }, out: 'x\n', err: '' });
+  const refused = run(nested(MAX_SUBSTITUTION_DEPTH + 1));
+  assert.match(refused.err, /command substitutions nested more than 64 deep/);
 });
