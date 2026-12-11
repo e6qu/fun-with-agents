@@ -29,6 +29,8 @@
   },
   "devDependencies": {
     "@fwa/design": "workspace:*",
+    "@modelcontextprotocol/server-everything": "2.4.1",
+    "mcp-server-everything-2025": "npm:@modelcontextprotocol/server-everything@2026.1.26",
     "playwright": "1.63.0"
   }
 }

@@ -83,7 +83,7 @@ New chunks written for a one-line edit in mid-file:
 | `fwa mcp serve` (29.3, I3): one role's tools over MCP on stdio. Node | `test-node/cli-mcp.test.ts` (with containment), `test/mcp-stdio-server.test.ts` (Node and Deno), `ext/test/mcp.test.ts`. Works in a named sandbox |
 | `fwa egress serve` (29.4, I5): a loopback proxy for Messages and Responses under one role's rules, hooks, budgets and key, with a ledger. Node | `egress/test/edge.test.ts`, `output-limit.test.ts`, `test-node/cli-egress.test.ts` |
 | `examples/interop/` for pi, Claude Code, opencode, Qwen Code and Codex CLI ([INTEROP.md](INTEROP.md)) | On 2026-12-03 `try.sh` passed with each, against fake vendors only |
-| The interfaces for other programs (29.5): `fwa rpc --dialect fwa` and `pi`, `fwa acp`, `run --events jsonl`, `export --pi-session`; `Models` and `ChangeModel`. Node | Driven as child processes (`test-node/cli-rpc.test.ts`, `cli-acp.test.ts`, `cli-interop.test.ts`). The pi shapes are from pi's documentation; no pi read them |
+| The interfaces for other programs (29.5): `fwa rpc --dialect fwa` and `pi`, `fwa acp`, `run --events jsonl`, `export --pi-session`; `Models` and `ChangeModel`. Node | Driven as child processes (`test-node/cli-rpc.test.ts`, `cli-acp.test.ts`, `cli-interop.test.ts`). pi 1.9.1's own `RpcClient` drives `rpc --dialect pi`, and pi's library and program open an export (`pi-rpc-client.test.ts`); the ACP library 2.14.0's client drives `acp` (`acp-sdk-client.test.ts`) |
 | Parts that work alone (29, I1, I6): `@fwa/ports`, `@fwa/git`, the providers and `workspace-host` without `@fwa/runtime`; `examples/foreign-loop` on `@fwa/core` alone | `evals/test/parts-alone.test.ts`; `evals/test/foreign-loop.test.ts` restarts the loop twice mid-turn. `fwa sandbox create` takes realm settings only, `fwa relay` egress and browser settings only |
 
 Parts that cannot yet be used alone:
@@ -232,7 +232,7 @@ Each milestone's exit criterion is in DESIGN 14.
 | M3 | Built on Node. **Not done:** prompt-cache measurements; the with/without-facts comparison run beyond scripted replies and one live run per task |
 | M4 | Met on Node with scripted models, including a workflow killed at each of twelve points. **Not done:** a judge on a real model; MA16's comparison beyond scripted replies |
 | M5 | Node and Deno: server, client protocol, web client, CLI; the exit criterion's graph check is a test. Cloudflare passes its end-to-end tests in local workerd, and a deployment is written that Wrangler's dry run takes. **Not done:** deployed to an account |
-| M6 | Met: a wasm tool not written here runs sandboxed on its declared paths (`evals/test/extensions.test.ts`). No real MCP server was called |
+| M6 | Met: a wasm tool not written here runs sandboxed on its declared paths (`evals/test/extensions.test.ts`). The agent calls the MCP reference server (`server-everything` 2.4.1 at 2026-07-28, 2026.1.26 at 2025-11-25) on loopback through the egress proxy (`evals/test-node/mcp-real-server.test.ts`). No server across a real network |
 | M7 | Conformance holds on Node, Deno and Chromium (Firefox and WebKit run the browser's suites); wasmtime for the workspace filesystem, Store, fact graph and Egress suites; Cloudflare (local workerd) through its own tests, the Store, actor-runner and Egress suites, and the workspace suite on its journaled store. Security review done |
 | M8 | Met on Node with a scripted model and a stand-in repository host: a seeded fault is recorded and a reviewed pull request opened; a seeded change to the evaluator ends the proposal. **Not done:** a live model; a real repository host or Actions run (`evaluate.yml` has never run); the repository's suites in `/self` |
 
@@ -846,12 +846,16 @@ Decided where the owner did not answer; each is easy to change.
   count.
 - **The command line**: Ctrl-C, steering and templates typed by a person: all three are tested at a
   pseudo-terminal (`script`), where readline reads Ctrl-C as a key, not on a person's terminal.
-- **The interfaces of 29.5**: no real pi or ACP client (Zed or another); memory of many ACP
-  sessions or long `rpc` sessions.
+- **The interfaces of 29.5**: an editor (Zed or another) on `acp`; pi's interactive front end on
+  `rpc`, and pi with a real model; memory of many ACP sessions or long `rpc` sessions. pi resumes an
+  export at its own thinking level, which the export does not name.
 - **`mcp serve` and `egress serve`**: a real vendor behind `egress serve`; Claude Code's
-  interactive mode, its MCP revision and its handling of a 404; pi's codemode exposure; any MCP
-  client library; how a real vendor answers an inserted output limit; the proxy under load. No real
-  2026-07-28 MCP server was called by our client. See [INTEROP.md](INTEROP.md) per client.
+  interactive mode, its MCP revision and its handling of the proxy's 404; pi's codemode exposure;
+  MCP client libraries other than the MCP SDK client 2.5.0, which uses `mcp serve` in
+  `test-node/mcp-sdk-client.test.ts`; how a real vendor answers an inserted output limit; the proxy
+  under load. Our MCP client has called the reference server only on loopback, and has not set up a
+  new session after a 404 from a real server: the 2025 release answers a forgotten session with
+  400. See [INTEROP.md](INTEROP.md) per client.
 - **Git**: a real hosting service (redirects, wrong credentials, size limits, servers other than
   git 2.43); packs near the limit over a slow network.
 - **Observability**: a Collector other than 0.166.0, or on a system other than Linux, or one
