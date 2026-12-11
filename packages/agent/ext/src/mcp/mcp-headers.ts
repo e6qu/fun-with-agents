@@ -4,6 +4,7 @@
 // and a server checks that they agree with it, so each value is the body's
 // own value, encoded so that no argument can add a header line of its own.
 
+import { readJson } from '@fwa/codec';
 import { err, ok, toBase64, utf8Encode } from '@fwa/core';
 import type { HttpHeader, Result } from '@fwa/core';
 
@@ -80,14 +81,11 @@ function walk(node: unknown, path: readonly string[], reachable: boolean, found:
  * protocol says such a tool is left out of the list.
  */
 export function paramHeaders(inputSchema: string): Result<readonly ParamHeader[], string> {
-  let schema: unknown;
-  try {
-    schema = JSON.parse(inputSchema);
-  } catch {
-    return err('the input schema is not JSON');
-  }
+  // Read with the codecs' bound on nesting, which also bounds the walk's recursion.
+  const schema = readJson(inputSchema);
+  if (!schema.ok) return err(schema.error.expected === 'JSON text' ? 'the input schema is not JSON' : `the input schema is not ${schema.error.expected}`);
   const found: ParamHeader[] = [];
-  const walked = walk(schema, [], true, found);
+  const walked = walk(schema.value, [], true, found);
   return walked.ok ? ok(found) : walked;
 }
 

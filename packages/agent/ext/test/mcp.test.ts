@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { jsonPayload, none, some, textPayload } from '@fwa/core';
 import type { EgressResponse } from '@fwa/core';
-import { parseJson } from '@fwa/codec';
+import { MAX_JSON_DEPTH, parseJson } from '@fwa/codec';
 import { parameters } from '../../core/test/support.ts';
 import {
   McpSessions,
@@ -629,6 +629,18 @@ test('A5: a header value is plain only when it is visible ASCII without outer sp
   assert.equal(headerSafe('日本'), '=?base64?5pel5pys?=');
   assert.equal(headerSafe('=?base64?abc?='), `=?base64?${Buffer.from('=?base64?abc?=').toString('base64')}?=`);
   assert.equal(headerSafe(''), '');
+});
+
+test('A5: a tool schema nested too deeply is refused with the reason, not a stack overflow', () => {
+  const nestedProperties = (levels: number): string => `${'{"type":"object","properties":{"a":'.repeat(levels)}{"type":"string","x-mcp-header":"A"}${'}}'.repeat(levels)}`;
+  const deep = paramHeaders(nestedProperties(10_000));
+  assert.ok(!deep.ok);
+  assert.equal(deep.error, `the input schema is not JSON nested at most ${MAX_JSON_DEPTH} deep`);
+  assert.ok(!paramHeaders(`${'['.repeat(100_000)}${']'.repeat(100_000)}`).ok, 'arrays nested deeply are refused too');
+  const levels = Math.floor((MAX_JSON_DEPTH - 1) / 2);
+  const allowed = must(paramHeaders(nestedProperties(levels)));
+  assert.deepEqual(allowed, [{ path: Array.from({ length: levels }, () => 'a'), header: 'A', type: 'string' }]);
+  assert.ok(!paramHeaders('{"type":').ok);
 });
 
 test('A5: an x-mcp-header the protocol does not allow makes the tool unusable, with the reason; nested properties reached through properties alone are allowed', () => {
