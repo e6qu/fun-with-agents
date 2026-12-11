@@ -78,7 +78,7 @@ New chunks written for a one-line edit in mid-file:
 | A directory of sessions (32.6): `fwa serve --sessions [--sandboxes]`, the home at `/`, pins, the Sessions side bar, shared workspaces. Node only | `evals/test/server-home.test.ts`; in Chromium `evals/test-browser/sessions-home.test.ts`, axe in `test-a11y/sessions-home.test.ts`. A real shared workspace was made, joined by two sessions and reopened after a restart by hand only. The demo's sessions: `host-browser/test-browser/demo-sessions.test.ts` |
 | The user's shells (32.5, D58, D59): a tab group of the bottom panel running the sandbox's shell. Node, Deno and Chromium | `evals/test/server-terminal.test.ts` (Node and Deno), `host-node/test/realm-kill.test.ts`, `ui-web/test/terminals.test.ts`; in Chromium `evals/test-browser/web-client-terminals.test.ts`, `host-browser/test-browser/demo-terminals.test.ts`, `serve-terminals.test.ts`; axe and keyboard in the `test-a11y` files of the same names |
 | The design system and the workbench (32.1, 32.2, UI1 to UI3, D57, D59) | Every component and the token scales have a story. `pnpm run test:a11y` runs axe on every story and view in both schemes at 1280 and 320 pixels with each overlay open, keyboard tests, and checks of target size, focus contrast, text spacing and 200% text, in Chromium. No screen reader or real phone was used |
-| The site (32.4): `pnpm run storybook:build`, `demo:build`, `site:build` write `build/site` | `site/test/site.test.ts` checks every link and anchor, and every relative link in the repository's Markdown; `test-a11y/site.test.ts` runs axe at two widths and the keyboard. `pages.yml` deploys from `main` |
+| The site (32.4): `pnpm run storybook:build`, `demo:build`, `site:build` write `build/site` | `site/test/site.test.ts` checks every link and anchor, and every relative link in the repository's Markdown; `test-a11y/site.test.ts` runs axe at two widths and the keyboard. `pages.yml` builds and deploys from `main` on every push, and has since 2026-12-02 (30 runs by 2026-12-11) |
 | The demo (32.4) at `/demo`: the browser host as static files, a scripted demo agent working through a plan with two subagents, or Claude or OpenAI with the visitor's key | `test/demo-script.test.ts`; `test-browser/demo.test.ts` serves it under `/fun-with-agents/demo/` with no header: scripted and keyed turns against a stand-in vendor, a reload, a clear, a turn at 390 pixels; axe in `test-a11y/demo.test.ts` ([details](#browser-host)) |
 | `fwa mcp serve` (29.3, I3): one role's tools over MCP on stdio. Node | `test-node/cli-mcp.test.ts` (with containment), `test/mcp-stdio-server.test.ts` (Node and Deno), `ext/test/mcp.test.ts`. Works in a named sandbox |
 | `fwa egress serve` (29.4, I5): a loopback proxy for Messages and Responses under one role's rules, hooks, budgets and key, with a ledger. Node | `egress/test/edge.test.ts`, `output-limit.test.ts`, `test-node/cli-egress.test.ts` |
@@ -107,7 +107,7 @@ Parts that cannot yet be used alone:
 | Modes (18.2) `off`, `report`, `propose` | `examples/config.self-improvement.json` is `propose` |
 | The proposal flow (18.3) | With a stand-in repository host under the real proxy, a kill at any of eighteen points, four of them inside the reply that starts the reviewers, resumes without a second branch, pull request or reviewer |
 | Self-review (17.4) | Works |
-| Protected paths (18.4) | Enforced in the proposal checkout; `protected-paths.yml` fails a pull request touching a path the agent may not write, and one a person opens unless the owner did. Protected entries, and a project's `ReadOnly` and `Hidden` entries, match in any letter case and Unicode composition |
+| Protected paths (18.4) | Enforced in the proposal checkout; `protected-paths.yml` fails a pull request touching a path the agent may not write, and one a person opens unless the owner did. **It has not run since 2026-12-02** ([questions](#questions-for-the-owner)). Protected entries, and a project's `ReadOnly` and `Hidden` entries, match in any letter case and Unicode composition |
 
 ### Checks and observability
 
@@ -242,7 +242,7 @@ Each milestone's exit criterion is in DESIGN 14.
 
 | # | State |
 |---|---|
-| M0 | Repo and CI in place (eight jobs on every push and pull request: check, deno, cloudflare, evaluation, browser, browser-engines, a11y, wasmtime). Exit not met: V1, V2 and V10 hold in local workerd only, V3 not in WebKit or Safari, V6 and V11 in part, V12 on Node alone |
+| M0 | Repo and CI in place (eleven jobs on every push and pull request: check, deno, cloudflare, evaluation, browser, browser-engines, a11y, otel, git-live, git-server, wasmtime). Exit not met: V1, V2 and V10 hold in local workerd only, V3 not in WebKit or Safari, V6 and V11 in part, V12 on Node alone |
 | M1 | Met with a scripted model on Node and in Chromium, Firefox and WebKit. **Not done:** live models on both providers; Safari itself |
 | M2 | Met on Node and Chromium; WASI tools and shared-library wheels also on Deno. Cloudflare (local): compiled packages bundled at build, numpy used; platform limits untested |
 | M3 | Built on Node. **Not done:** prompt-cache measurements; the with/without-facts comparison run beyond scripted replies and one live run per task |
@@ -965,9 +965,8 @@ Decided where the owner did not answer; each is easy to change.
   calibration; any saving (published figures are modest: 14% in arXiv 2610.21412). No threshold
   fitted on real runs.
 - **Self-improvement and evaluation**: a real repository host (`base_tree`, a repeated reference,
-  listing pull requests by head); the protected-path workflow outside a local stand-in; GitHub
-  Actions itself (listing delay,
-  `display_title`, the artifact host, the thirty-minute `runListedWithinMs` are guesses); `Local`
+  listing pull requests by head); the protected-path workflow on GitHub since 2026-12-02 (it does
+  not start); GitHub Actions itself (listing delay, `display_title`, the artifact host, the thirty-minute `runListedWithinMs` are guesses); `Local`
   with `OtherUser` or a live provider; `evaluate.yml` live; an evaluation at the configured run
   count.
 - **The command line**: Ctrl-C, steering and templates typed by a person: all three are tested at a
@@ -1057,9 +1056,9 @@ limits only the platform applies, are later work.
 
 ### The site and the demo
 
-- `pages.yml` has never run; Pages must use "GitHub Actions" as its source. The site was served from
-  a local directory, not under `/<repository>/`. The pinned action versions in the workflows have
-  not run.
+- The site as Pages serves it under `/fun-with-agents/`: `pages.yml` builds and deploys it on every
+  push to `main`, but the deployed pages were not opened from here (`e6qu.github.io` is not
+  reachable); the tests serve the built directory locally.
 - The demo in Safari, on Pages itself (caching, content types) and against the real vendors.
 - The demo's origin, `e6qu.github.io`, is shared by every Pages site of the account, so their
   scripts can read a remembered key, the log and the workspace; the key's tooltip says to use a key
@@ -1078,6 +1077,14 @@ limits only the platform applies, are later work.
    (V11).
 2. **Open security findings that need the owner**: W4's rest (a fresh user per side and per
    evaluation) and W7 (a ruleset requiring the protected-path workflow).
+3. **`protected-paths.yml` does not start.** Its 13 runs on 2026-12-02 ran (some failing as meant);
+   every run since, 141 by 2026-12-11, ended in `startup_failure` with no job. The first failure
+   came with PR #3's version of the workflow, which moved the pinned `actions/checkout` and
+   `actions/setup-node` to v7.0.1 and v7.2.0; the same pins run in `ci.yml` and `pages.yml`, the
+   pins are the actions' own tags, and actionlint 1.7.7 finds nothing in the file. So the cause is
+   most likely a setting of the repository or account that applies to `pull_request_target`;
+   GitHub names it on any of those runs' page, which cannot be read from here. Until it runs, no
+   pull request is checked against the protected paths.
 
 ## The actor contract
 
