@@ -43,7 +43,7 @@ export type RealmRequestBody =
   | { readonly kind: 'HostReturn'; readonly execution: ExecutionId; readonly index: number; readonly order: number; readonly result: HostCallResult }
   | { readonly kind: 'Kill'; readonly execution: ExecutionId }
   /** Unpack a downloaded wheel into the layer's `site-packages`, or into its directory of shared libraries (S10). */
-  | { readonly kind: 'InstallWheel'; readonly layer: LayerId; readonly fileName: string; readonly sha256: Sha256; readonly target: WheelTarget; readonly wheel: Payload }
+  | { readonly kind: 'InstallWheel'; readonly layer: LayerId; readonly fileName: string; readonly sha256: Sha256; readonly target: WheelTarget; readonly wheel: Payload; readonly record: string }
   /** The file side of the git tools: unpack a fetched pack, or build the commit a push sends (24.1). */
   | { readonly kind: 'Git'; readonly request: GitRequest }
   /** The file side of `npm_install`: what a project holds, and placing or removing one package (7.6). */
@@ -115,7 +115,7 @@ export const realmRequest: Codec<RealmRequest> = fields<RealmRequest>({
     Exec: { request: wire.execRequest, prelude: string },
     HostReturn: { execution: wire.effectId, index: integer, order: integer, result: wire.hostCallResult },
     Kill: { execution: wire.effectId },
-    InstallWheel: { layer: wire.layerId, fileName: string, sha256: wire.sha256, target: oneOf(['SitePackages', 'DynamicLibraries']), wheel: payload },
+    InstallWheel: { layer: wire.layerId, fileName: string, sha256: wire.sha256, target: oneOf(['SitePackages', 'DynamicLibraries']), wheel: payload, record: string },
     Git: { request: gitRequestCodec },
     Npm: { request: npmRequestCodec },
     StageMounts: { mounts: list(fields<MountPlan>({ path: wire.workspacePath, directories: list(wire.workspacePath) })) },

@@ -525,7 +525,12 @@
   "shell": "on",
   "userShell": "on",
   "pythonWheels": {
-    "baseUrl": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/"
+    "baseUrl": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/",
+    "index": {
+      "kind": "Simple",
+      "url": "https://pypi.org/simple/",
+      "filesUrl": "https://files.pythonhosted.org/packages/"
+    }
   },
   "git": {
     "maxPackBytes": 10000000,
@@ -956,6 +961,30 @@
           "GET"
         ],
         "pathPrefix": "/"
+      },
+      {
+        "id": "python-index",
+        "roles": [
+          "lead",
+          "implementer"
+        ],
+        "host": "pypi.org",
+        "methods": [
+          "GET"
+        ],
+        "pathPrefix": "/simple/"
+      },
+      {
+        "id": "python-index-files",
+        "roles": [
+          "lead",
+          "implementer"
+        ],
+        "host": "files.pythonhosted.org",
+        "methods": [
+          "GET"
+        ],
+        "pathPrefix": "/packages/"
       },
       {
         "id": "decision-service",

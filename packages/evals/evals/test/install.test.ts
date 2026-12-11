@@ -52,7 +52,10 @@ test('S10, M2: the agent installs numpy through the egress proxy and uses it fro
     reply(say('Done.')),
   ]);
   const network = wheelNetwork();
-  const opened = await open(tempDirectory('install'), config, scripted.provider, network.fetch, KEYS);
+  // With no package index, only the interpreter's own package list can be installed from.
+  const settings = JSON.parse(config);
+  settings.pythonWheels.index = { kind: 'None' };
+  const opened = await open(tempDirectory('install'), JSON.stringify(settings), scripted.provider, network.fetch, KEYS);
   try {
     opened.session.send('Add up some numbers with numpy.', 'Next');
     await settled(opened, 120_000);
@@ -60,7 +63,10 @@ test('S10, M2: the agent installs numpy through the egress proxy and uses it fro
     assert.equal(toolResults(scripted.requests[1]!.items)[0], 'Ok: numpy 2.4.6: installed');
     assert.equal(toolResults(scripted.requests[2]!.items)[1], 'Ok: stdout:\n45 1.0\n');
     assert.equal(toolResults(scripted.requests[3]!.items)[2], 'Ok: numpy 2.4.6: already installed');
-    assert.equal(toolResults(scripted.requests[4]!.items)[3], 'Error: no-such-package is not a package built for this interpreter');
+    assert.equal(
+      toolResults(scripted.requests[4]!.items)[3],
+      "Error: index_not_configured: no-such-package is not in this interpreter's package list, and no package index is configured (pythonWheels.index is None), so nothing else can be installed",
+    );
     assert.deepEqual(network.seen, [`GET ${BASE}${WHEEL}`], 'one download: a wheel that is installed is not fetched again');
 
     // The download is an egress request like any other: recorded with the tool call that made it (E8).
@@ -105,7 +111,8 @@ test('S10, M2: the agent installs scipy, whose compiled modules load the OpenBLA
     await settled(opened, 240_000);
     assert.equal(toolResults(scripted.requests[1]!.items)[0], 'Ok: numpy 2.4.6: installed\nscipy 1.18.0: installed');
     assert.equal(toolResults(scripted.requests[2]!.items)[1], 'Ok: stdout:\n[2.0, 3.0]\nTrue 5.0\n');
-    assert.deepEqual(network.seen, [`GET ${BASE}${WHEEL}`, `GET ${BASE}${SCIPY}`], 'numpy first, as scipy needs it');
+    // scipy's wheel is fetched first, as what it needs is read from its metadata; numpy is unpacked first.
+    assert.deepEqual(network.seen, [`GET ${BASE}${SCIPY}`, `GET ${BASE}${WHEEL}`]);
   } finally {
     await opened.workspace.terminate();
   }
@@ -136,8 +143,11 @@ test('S10: a wheel the lock file marks as a shared library is installed where th
     assert.equal(toolResults(scripted.requests[3]!.items)[2], 'Ok: stdout:\n14.0\n');
     assert.equal(toolResults(scripted.requests[4]!.items)[3], 'Ok: libopenblas 0.3.31: already installed');
     assert.deepEqual(network.seen, [`GET ${BASE}${OPENBLAS}`]);
-    // In the layer's site-packages, under its own directory, with the same record as any wheel.
-    assert.equal(await readFile(opened, `/.agent/site-packages/.installed-wheels/${OPENBLAS}`), '');
+    // In the layer's site-packages, under its own directory, with the same record as any wheel: what it is, and where it came from.
+    assert.equal(
+      await readFile(opened, `/.agent/site-packages/.installed-wheels/${OPENBLAS}`),
+      `name: libopenblas\nversion: 0.3.31\nsha256: 5749b13537da6f03343c34269eb3e922349910883bf90895df0533ab95de9d96\nsource: lock ${BASE}${OPENBLAS}\n`,
+    );
     assert.ok((await stat(opened, '/.agent/site-packages/.shared-libraries/libopenblas.so')) > 6_000_000);
   } finally {
     await opened.workspace.terminate();
@@ -185,10 +195,19 @@ test('E3: a role the egress rules do not let reach the wheels cannot install, an
   }
 });
 
-test('configuration: the wheel address must be an https directory', async () => {
+test('configuration: the wheel address and the package index\'s addresses must be https directories', async () => {
   for (const bad of ['http://cdn.example/full/', 'https://cdn.example/full', 'https://cdn.example/full/?x=1', 'ftp://x/']) {
     const settings = JSON.parse(config);
     settings.pythonWheels.baseUrl = bad;
     await assert.rejects(open(tempDirectory('install-config'), JSON.stringify(settings), scriptedProvider('anthropic', []).provider), /pythonWheels\.baseUrl must be an https/, bad);
+    for (const field of ['url', 'filesUrl']) {
+      const indexed = JSON.parse(config);
+      indexed.pythonWheels.index[field] = bad;
+      await assert.rejects(open(tempDirectory('install-config'), JSON.stringify(indexed), scriptedProvider('anthropic', []).provider), new RegExp(`pythonWheels\\.index\\.${field} must be an https`), bad);
+    }
   }
+  // The index is a setting like any other: a configuration that leaves it out is refused, not given one.
+  const missing = JSON.parse(config);
+  delete missing.pythonWheels.index;
+  await assert.rejects(open(tempDirectory('install-config'), JSON.stringify(missing), scriptedProvider('anthropic', []).provider), /pythonWheels\.index/);
 });

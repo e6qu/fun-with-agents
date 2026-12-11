@@ -9,6 +9,7 @@ import { boolean, brandedText, fields, list, oneOf, optional, parseJson, parseEr
 import type { Codec, ParseError } from '@fwa/codec';
 import { err, ok, Sha256 } from '@fwa/core';
 import type { Option, Result, WheelTarget } from '@fwa/core';
+import { normalizePackageName } from './pure/names.ts';
 
 // --- domain ------------------------------------------------------------------
 
@@ -45,10 +46,7 @@ export interface PyodideLock {
   readonly packages: ReadonlyMap<string, LockPackage>;
 }
 
-/** Normalises a package name the way package indexes do: lower case, runs of `-`, `_`, `.` as one `-`. */
-export function normalizePackageName(name: string): string {
-  return name.toLowerCase().replace(/[-_.]+/g, '-');
-}
+export { normalizePackageName };
 
 // --- wire --------------------------------------------------------------------
 

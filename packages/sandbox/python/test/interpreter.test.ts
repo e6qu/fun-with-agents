@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { countingSyncFs, createDiskSyncFs } from './support/disk-syncfs.ts';
 import { emptyTrees, run, temporaryDirectory, text } from './support/harness.ts';
+import { PYODIDE_MARKERS } from '../src/index.ts';
 
 test('hello world: stdout is captured and the program exits with 0', async (t) => {
   const trees = emptyTrees(t);
@@ -184,4 +185,25 @@ test('a program run with a host function exchanges text with it; one run without
   const without = await run({ ...trees, code: 'print(__fwa_host__("anything"))' });
   assert.deepEqual(without.end, { kind: 'Exited', code: 1 });
   assert.match(text(without.stderr), /NameError: name '__fwa_host__' is not defined/);
+});
+
+test('S10: the marker environment install evaluates requirements in is the one the interpreter reports', async (t) => {
+  const trees = emptyTrees(t);
+  // PEP 508's definitions of the variables, as packaging.markers.default_environment computes them.
+  const code = [
+    'import json, os, platform, sys',
+    'v = sys.implementation.version',
+    'iv = f"{v.major}.{v.minor}.{v.micro}" + ("" if v.releaselevel == "final" else v.releaselevel[0] + str(v.serial))',
+    'print(json.dumps({',
+    '  "implementation_name": sys.implementation.name, "implementation_version": iv,',
+    '  "os_name": os.name, "platform_machine": platform.machine(), "platform_release": platform.release(),',
+    '  "platform_system": platform.system(), "platform_version": platform.version(),',
+    '  "python_full_version": platform.python_version(), "platform_python_implementation": platform.python_implementation(),',
+    '  "python_version": ".".join(platform.python_version_tuple()[:2]), "sys_platform": sys.platform,',
+    '}, sort_keys=True))',
+  ].join('\n');
+  const result = await run({ ...trees, code });
+  assert.deepEqual(result.end, { kind: 'Exited', code: 0 }, text(result.stderr));
+  const reported: unknown = JSON.parse(text(result.stdout));
+  assert.deepEqual(reported, { ...PYODIDE_MARKERS });
 });

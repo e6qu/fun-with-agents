@@ -333,11 +333,11 @@ return { file: typeof file, fileText: file, number: typeof number, structured: t
       [`${module}-1.0.dist-info/METADATA`, `Metadata-Version: 2.1\nName: ${module}\nVersion: 1.0\n`],
       [`${module}-1.0.dist-info/RECORD`, ''],
     ]);
-    const refused = await workspace.installWheel({ layer, target: 'SitePackages', fileName, sha256: branded(Sha256.parse, '0'.repeat(64)), wheel });
+    const refused = await workspace.installWheel({ layer, target: 'SitePackages', fileName, sha256: branded(Sha256.parse, '0'.repeat(64)), wheel, record: 'name: numpy\n' });
     equal(refused.kind, 'InstallFailed', 'a wheel whose bytes are not the ones the hash names');
-    const installed = await workspace.installWheel({ layer, target: 'SitePackages', fileName, sha256: hashBytes(wheel), wheel });
+    const installed = await workspace.installWheel({ layer, target: 'SitePackages', fileName, sha256: hashBytes(wheel), wheel, record: 'name: numpy\n' });
     equal(installed.kind, 'Installed', `the wheel (${show(installed)})`);
-    equal((await workspace.installWheel({ layer, target: 'SitePackages', fileName, sha256: hashBytes(wheel), wheel })).kind, 'AlreadyInstalled', 'the same wheel again');
+    equal((await workspace.installWheel({ layer, target: 'SitePackages', fileName, sha256: hashBytes(wheel), wheel, record: 'name: numpy\n' })).kind, 'AlreadyInstalled', 'the same wheel again');
     const imported = await run({ kind: 'Python', code: `import ${module}\nprint(${module}.VALUE)` }).result;
     exited(imported, 'the import');
     equal(text(imported.stdout), '42\n', 'what the package defines');

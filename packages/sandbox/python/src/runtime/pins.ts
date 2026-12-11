@@ -7,6 +7,7 @@
 // 0.x (0.29 was the last of those).
 
 import { Sha256 } from '@fwa/core';
+import type { MarkerEnvironment } from '../install/pure/pep508.ts';
 
 function pin(hex: string): Sha256 {
   if (Sha256.is(hex)) return hex;
@@ -58,3 +59,27 @@ export const PYODIDE_PINS: PyodidePins = {
   sharedLibraries: '/usr/lib',
   wheelBaseUrl: 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/',
 };
+
+/**
+ * The values of the environment markers (PEP 508) in this release's
+ * interpreter, as `packaging.markers.default_environment()` gives them there.
+ * `install` evaluates a wheel's `Requires-Dist` markers against these, since
+ * it resolves dependencies on the host, outside the interpreter. A test
+ * compares them to the interpreter's own.
+ */
+export const PYODIDE_MARKERS: MarkerEnvironment = {
+  python_version: '3.14',
+  python_full_version: '3.14.2',
+  os_name: 'posix',
+  sys_platform: 'emscripten',
+  platform_release: '5.0.3',
+  platform_system: 'Emscripten',
+  platform_version: '#1',
+  platform_machine: 'wasm32',
+  platform_python_implementation: 'CPython',
+  implementation_name: 'cpython',
+  implementation_version: '3.14.2',
+};
+
+/** Where the workspace appears inside the interpreter. An editable install puts paths under it on `sys.path`. */
+export const WORKSPACE_MOUNT = '/workspace';

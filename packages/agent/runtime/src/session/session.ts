@@ -1941,7 +1941,7 @@ export class Session {
       config,
       improve: this.improve,
       facts: this.deps.facts,
-      installPackages: (names, call) => this.deps.packages.install(names, call.layer, call.fetch),
+      installPackages: (request, call) => this.deps.packages.install({ ...request, layer: call.layer, fetch: call.fetch }),
       git: {
         settings: { ...config.git, maxFileBytes: config.filesystem.maxFileBytes },
         realm: (request) => this.deps.workspace.git(request),

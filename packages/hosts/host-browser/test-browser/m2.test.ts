@@ -1,17 +1,21 @@
 // M2 on the browser host (design 14, 7.3): the agent writes, runs and tests
 // JavaScript and Python in the realm's Worker on the sandbox origin, with the
 // same executors as on Node; installs numpy, and scipy with the compiled
-// libraries it carries, from wheels that came through the relay; and a program that was running when the page was reloaded resumes by
-// replay.
+// libraries it carries, from wheels that came through the relay; installs a
+// pure-Python wheel from a package index and a checkout as editable; and a
+// program that was running when the page was reloaded resumes by replay.
 //
 // Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. The model is scripted, and the network beyond
-// the relay is a function of this file that knows the wheels named below.
+// the relay is a function of this file that knows the wheels named below and
+// a stand-in package index with one project.
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { call, reply, say } from '@fwa/evals';
+import { writeStoredZip } from '@fwa/python';
 import { largeStorageSkip } from './engine.ts';
 import { agentWorker, logWhen, send, settled, shown, startHost, stops, toolResults } from './support.ts';
 import type { LoggedEvent } from './support.ts';
@@ -29,11 +33,28 @@ function cached(name: string): Uint8Array {
   return readFileSync(file);
 }
 
-/** The network beyond the relay. It knows three wheels, and notes everything it is asked for. */
+const INDEX = 'https://pypi.org/simple/';
+const encoder = new TextEncoder();
+/** A pure-Python wheel the stand-in index has, of a project the lock file does not. */
+const TINYDEP = writeStoredZip([
+  { name: 'tinydep/__init__.py', content: encoder.encode('VALUE = 12\n') },
+  { name: 'tinydep-1.2.dist-info/METADATA', content: encoder.encode('Metadata-Version: 2.1\nName: tinydep\nVersion: 1.2\n') },
+  { name: 'tinydep-1.2.dist-info/WHEEL', content: encoder.encode('Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n') },
+  { name: 'tinydep-1.2.dist-info/RECORD', content: encoder.encode('') },
+]);
+const TINYDEP_SHA256 = createHash('sha256').update(TINYDEP).digest('hex');
+const TINYDEP_URL = `https://files.pythonhosted.org/packages/${TINYDEP_SHA256.slice(0, 2)}/tinydep/tinydep-1.2-py3-none-any.whl`;
+
+/** The network beyond the relay. It knows three wheels and the stand-in index, and notes everything it is asked for. */
 const asked: string[] = [];
 const upstream: typeof fetch = async (input, init) => {
   const request = new Request(input, init);
   asked.push(`${request.method} ${request.url}`);
+  if (request.url === `${INDEX}tinydep/`) {
+    const page = { meta: { 'api-version': '1.1' }, name: 'tinydep', files: [{ filename: 'tinydep-1.2-py3-none-any.whl', url: TINYDEP_URL, hashes: { sha256: TINYDEP_SHA256 }, 'requires-python': null, yanked: false }] };
+    return new Response(JSON.stringify(page), { status: 200, headers: { 'content-type': 'application/vnd.pypi.simple.v1+json' } });
+  }
+  if (request.url === TINYDEP_URL) return new Response(new Uint8Array(TINYDEP), { status: 200 });
   const name = [WHEEL, SCIPY, OPENBLAS].find((wheel) => request.url === `${BASE}${wheel}`);
   if (name === undefined) return new Response('not found', { status: 404 });
   return new Response(new Uint8Array(cached(name)), { status: 200, headers: { 'content-type': 'application/zip' } });
@@ -190,6 +211,30 @@ test("S10 on the browser: a wheel the lock file marks as a shared library is ins
   assert.equal((await toolResults(page, first + 1))[0], 'Ok: libopenblas 0.3.31: installed');
   assert.equal((await toolResults(page, first + 2))[1], 'Ok: stdout:\n14.0\n');
   assert.deepEqual(asked.slice(before), [`GET ${BASE}${OPENBLAS}`]);
+});
+
+test('S10 on the browser: a pure-Python wheel comes from the package index through the relay, and a checkout is installed as editable', { timeout: 180_000 }, async () => {
+  const before = asked.length;
+  const pyproject = '[project]\nname = "demo-pkg"\nversion = "0.3"\ndependencies = ["tinydep>=1"]\n';
+  const { log, first } = await run([
+    reply(call('x1', 'shell', { command: 'mkdir -p demo/src/demo_pkg' })),
+    reply(call('x2', 'write_file', { path: 'demo/pyproject.toml', content: pyproject })),
+    reply(call('x3', 'write_file', { path: 'demo/src/demo_pkg/__init__.py', content: 'from tinydep import VALUE\n' })),
+    reply(call('x4', 'install', { editable: ['demo'] })),
+    reply(call('x5', 'run_python', { code: 'import demo_pkg, importlib.metadata as m\nprint(demo_pkg.VALUE, m.version("demo-pkg"))' })),
+    reply(say('Done.')),
+  ]);
+  assert.equal(
+    (await toolResults(page, first + 4))[3],
+    `Ok: tinydep 1.2: installed from the package index (tinydep-1.2-py3-none-any.whl, sha256 ${TINYDEP_SHA256})\ndemo-pkg 0.3: installed as editable from /workspace/demo, /workspace/demo/src on sys.path`,
+  );
+  assert.equal((await toolResults(page, first + 5))[4], 'Ok: stdout:\n12 0.3\n');
+  assert.deepEqual(asked.slice(before), [`GET ${INDEX}tinydep/`, `GET ${TINYDEP_URL}`], 'the index and its file host were reached from the relay');
+  const records = log.filter((event) => event.kind === 'egress_request').map((event) => event['record'] as { rule: unknown; host: string });
+  assert.deepEqual(records.slice(-2).map((record) => [record.host, record.rule]), [
+    ['pypi.org', { kind: 'Matched', id: 'python-index' }],
+    ['files.pythonhosted.org', { kind: 'Matched', id: 'python-index-files' }],
+  ]);
 });
 
 test('24.4 on the browser: a request the rules do not allow is denied by the relay, and the denial is an event of the agent', { timeout: 180_000 }, async () => {

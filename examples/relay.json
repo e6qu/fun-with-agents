@@ -40,6 +40,30 @@
           "GET"
         ],
         "pathPrefix": "/"
+      },
+      {
+        "id": "python-index",
+        "roles": [
+          "lead",
+          "implementer"
+        ],
+        "host": "pypi.org",
+        "methods": [
+          "GET"
+        ],
+        "pathPrefix": "/simple/"
+      },
+      {
+        "id": "python-index-files",
+        "roles": [
+          "lead",
+          "implementer"
+        ],
+        "host": "files.pythonhosted.org",
+        "methods": [
+          "GET"
+        ],
+        "pathPrefix": "/packages/"
       }
     ],
     "bindings": [

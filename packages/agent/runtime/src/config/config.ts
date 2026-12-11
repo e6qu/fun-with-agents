@@ -355,11 +355,14 @@ export interface PolicySettings {
    */
   readonly userShell: 'on' | 'off';
   /**
-   * Where the `install` tool downloads Python wheels from (S10): a wheel's
-   * address is this followed by its file name from the interpreter's lock file.
-   * The egress rules must allow it for the roles that install.
+   * Where the `install` tool downloads Python wheels from (S10). `baseUrl`:
+   * a wheel of the interpreter's lock file is this followed by its file name.
+   * `index`: a package index that serves the simple repository API in JSON
+   * (PEP 691), for pure-Python wheels of packages the lock file does not have,
+   * or `None` to install from the lock file only. The egress rules must allow
+   * each address for the roles that install.
    */
-  readonly pythonWheels: { readonly baseUrl: string };
+  readonly pythonWheels: PythonWheels;
   /** The limits and the commit identity of the tools that fetch and push git repositories (24.1). */
   readonly git: GitConfig;
   /** The registry `npm_install` fetches from, and its limits (7.6). */
@@ -469,6 +472,21 @@ export interface ExtensionSettings {
 }
 
 /** How `chat` tells the user a turn has ended (30.3): not at all, with the terminal's bell, or by running a command of the host's. */
+/** A package index `install` takes pure-Python wheels from (S10), or none. */
+export type PackageIndex =
+  | { readonly kind: 'None' }
+  /**
+   * `url`: the index's simple API, ending with "/"; a project's page is this
+   * followed by its normalised name and "/". `filesUrl`: where it keeps its
+   * files, ending with "/": a file the index lists elsewhere is not fetched.
+   */
+  | { readonly kind: 'Simple'; readonly url: string; readonly filesUrl: string };
+
+export interface PythonWheels {
+  readonly baseUrl: string;
+  readonly index: PackageIndex;
+}
+
 export type TurnEndNotice = { readonly kind: 'None' } | { readonly kind: 'Bell' } | { readonly kind: 'Command'; readonly argv: NonEmptyArray<string> };
 
 /** The model-facing tools of 30.3: images, the type checker, the agent's own diff, and the notice at the end of a turn. */
@@ -811,7 +829,7 @@ const policyFields: FieldCodecs<PolicySettings> = {
   sources: list(fields<ToolSourceStyle>({ source: wire.toolSource, style: oneOf(['Direct', 'CodeMode']) })),
   shell: oneOf(['on', 'off']),
   userShell: oneOf(['on', 'off']),
-  pythonWheels: fields({ baseUrl: string }),
+  pythonWheels: fields<PythonWheels>({ baseUrl: string, index: tagged<PackageIndex, 'kind'>('kind', { None: {}, Simple: { url: string, filesUrl: string } }) }),
   git: fields<GitConfig>({ maxPackBytes: wire.count, fetchDepth: wire.count, maxDeltaDepth: wire.count, maxUnpackedBytes: wire.count, identity: identityCodec }),
   npm: tagged<NpmConfig, 'kind'>('kind', {
     Off: {},
@@ -1190,7 +1208,13 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   if (judge === undefined) problems.push(`acceptanceJudge.role "${config.acceptanceJudge.role}" is not in the role catalogue`);
   else if (judge.tier !== 'lead') problems.push(`acceptanceJudge.role "${judge.name}" is in the ${judge.tier} tier; a judge must be in the lead tier`);
   if (config.evaluation.runs < 1) problems.push('evaluation.runs must be at least 1');
-  if (!/^https:\/\/[^/?#]+\/([^?#]*\/)?$/.test(config.pythonWheels.baseUrl)) problems.push('pythonWheels.baseUrl must be an https:// address that ends with "/" and has no query');
+  const wheelAddress = /^https:\/\/[^/?#]+\/([^?#]*\/)?$/;
+  if (!wheelAddress.test(config.pythonWheels.baseUrl)) problems.push('pythonWheels.baseUrl must be an https:// address that ends with "/" and has no query');
+  const index = config.pythonWheels.index;
+  if (index.kind === 'Simple') {
+    if (!wheelAddress.test(index.url)) problems.push('pythonWheels.index.url must be an https:// address that ends with "/" and has no query');
+    if (!wheelAddress.test(index.filesUrl)) problems.push('pythonWheels.index.filesUrl must be an https:// address that ends with "/" and has no query');
+  }
   const limits = config.git;
   if (limits.maxPackBytes < 1 || limits.fetchDepth < 1 || limits.maxDeltaDepth < 1 || limits.maxUnpackedBytes < 1) problems.push('git: every limit must be at least 1');
   // The proxy ends an answer at its own limit, so a larger pack limit would say something that cannot happen.

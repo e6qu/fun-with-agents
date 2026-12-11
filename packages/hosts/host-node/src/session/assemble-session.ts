@@ -412,7 +412,7 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
 
   const sitePackages = WorkspacePath.parse(SITE_PACKAGES);
   if (!sitePackages.ok) throw new Error('the site-packages directory is not a workspace path');
-  const packagesPort = createWheelInstaller({ lock: readLock, compiled: options.profile.compiledPython, baseUrl: config.pythonWheels.baseUrl, workspace: opened.workspace, sitePackages: sitePackages.value });
+  const packagesPort = createWheelInstaller({ lock: readLock, compiled: options.profile.compiledPython, baseUrl: config.pythonWheels.baseUrl, index: config.pythonWheels.index, workspace: opened.workspace, sitePackages: sitePackages.value, workspaceMount: config.workingDirectory });
 
   const running = new Session({
     config,

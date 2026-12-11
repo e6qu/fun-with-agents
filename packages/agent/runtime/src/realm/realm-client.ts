@@ -234,7 +234,7 @@ export class RealmClient implements Workspace {
   }
 
   async installWheel(request: WheelInstallRequest): Promise<WheelUnpackReply> {
-    const reply = await this.request({ kind: 'InstallWheel', layer: request.layer, fileName: request.fileName, sha256: request.sha256, target: request.target, wheel: octetPayload(request.wheel) }, () => undefined);
+    const reply = await this.request({ kind: 'InstallWheel', layer: request.layer, fileName: request.fileName, sha256: request.sha256, target: request.target, wheel: octetPayload(request.wheel), record: request.record }, () => undefined);
     if (reply.kind === 'WheelDone') return reply.reply;
     throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
   }

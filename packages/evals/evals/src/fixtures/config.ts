@@ -714,8 +714,12 @@ export function exampleConfig(options: ExampleOptions): string {
       shell: options.tools.includes('shell') ? 'on' : 'off',
       // The user's terminals (32.5) run the same shell, so they are on where it is.
       userShell: options.tools.includes('shell') ? 'on' : 'off',
-      // The release of the interpreter this build pins; its lock file names the wheels.
-      pythonWheels: { baseUrl: 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/' },
+      // The release of the interpreter this build pins; its lock file names the wheels. Pure-Python wheels of
+      // anything else come from PyPI, under the two rules below that name its index and its file host.
+      pythonWheels: {
+        baseUrl: 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/',
+        index: { kind: 'Simple', url: 'https://pypi.org/simple/', filesUrl: 'https://files.pythonhosted.org/packages/' },
+      },
       // No rule below allows a git remote: an operator adds one per host and repository path.
       git: { maxPackBytes: 10_000_000, fetchDepth: 1, maxDeltaDepth: 50, maxUnpackedBytes: 200_000_000, identity: { name: 'fwa agent', email: 'agent@fwa.invalid' } },
       // npm's public registry; the rule `npm-registry` below lets the roles that install reach it (7.6).
@@ -753,6 +757,8 @@ export function exampleConfig(options: ExampleOptions): string {
           { id: 'model', roles: agentRoles, host, methods: ['POST'], pathPrefix: path },
           { id: 'python-wheels', roles: ['lead', 'implementer'], host: 'cdn.jsdelivr.net', methods: ['GET'], pathPrefix: '/pyodide/v314.0.8/full/' },
           { id: 'npm-registry', roles: ['lead', 'implementer'], host: 'registry.npmjs.org', methods: ['GET'], pathPrefix: '/' },
+          { id: 'python-index', roles: ['lead', 'implementer'], host: 'pypi.org', methods: ['GET'], pathPrefix: '/simple/' },
+          { id: 'python-index-files', roles: ['lead', 'implementer'], host: 'files.pythonhosted.org', methods: ['GET'], pathPrefix: '/packages/' },
           // X6: a record leaves to this one address and no other.
           ...(mode === 'off' ? [] : [{ id: 'record-destination', roles: [RECORD_FILER_ROLE], host: EXAMPLE_DESTINATION.host, methods: ['POST'], pathExact: EXAMPLE_DESTINATION.path }]),
           ...(mode === 'propose' ? repositoryRules(options.evaluator) : []),

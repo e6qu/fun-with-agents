@@ -27,7 +27,7 @@ import { WorkspacePath, concatBytes, utf8Encode } from '@fwa/core';
 import type { Option, ProcessLimits, SyncFs } from '@fwa/core';
 import { WHEEL_MARKER_DIRECTORY } from '../install/unpack-reply.ts';
 import type { BundledLibrary, PythonAssets } from './assets.ts';
-import { PYODIDE_PINS } from './pins.ts';
+import { PYODIDE_PINS, WORKSPACE_MOUNT } from './pins.ts';
 import { createLibraries, gateLibraryOpens, gateWholeFileReads } from './libraries.ts';
 import type { Libraries } from './libraries.ts';
 import { mountSyncFs, parseEmscriptenFs, sealInMemoryTree } from './syncfs-backend.ts';
@@ -109,8 +109,7 @@ export interface PythonRun {
   readonly usage: PythonUsage;
 }
 
-/** Where the workspace appears inside the interpreter. */
-export const WORKSPACE_MOUNT = '/workspace';
+export { WORKSPACE_MOUNT };
 
 /** Emscripten's `/proc`, which is not made of ordinary files. */
 const SPECIAL_FILES = '/proc';
