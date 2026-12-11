@@ -554,9 +554,12 @@ already describes is not repeated.
 - **Step 5 runs only pure tests, through `run_tests`**: the TypeScript compiler in the JavaScript
   engine, with its own `node:test`, `node:assert` and Node's built-ins on the workspace. The tests
   run in the same engine as the runner, so test code could patch built-ins and forge a passing
-  report. Measured: 433 of 433 (core 182, codec 48, workspace-core 61, codemode 5, self 84, ui-web
-  53). Core's purity-rules test starts a process and does not load; egress passes 94 of 170 (it
-  needs Web Crypto, `Request` and streams); facts needs `node:sqlite` and `node:vm`.
+  report. Measured: 441 of 442 (core 182, codec 53 of 54, workspace-core 64, codemode 5, self 84,
+  ui-web 53), without codec's `fuzz.test.ts`. Codec's tests of JSON nested thousands deep run out
+  of stack in the engine: one fails with the engine's stack overflow, and the fuzz file runs out
+  the host's own stack, which ends the engine and every file after it. Core's purity-rules test
+  starts a process and does not load; egress passes 94 of 170 (it needs Web Crypto, `Request` and
+  streams); facts needs `node:sqlite` and `node:vm`.
 - **What `run_tests` does not have**: `stream`, `zlib` and `readline`; processes, sockets and
   threads (their modules fail at import, so a file that imports `child_process` for one test runs
   none); snapshot files, fake timers, module mocks, `test.extend` and `expect.poll`; QUnit and
