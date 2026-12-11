@@ -36,7 +36,7 @@ test('serve on Deno is granted the one address it listens on and its token\'s va
     `--allow-write=${directory},${join(directory, 'signals')}`,
     `--allow-run=${host.binary},git`,
     '--allow-env=ANTHROPIC_API_KEY,FWA_TOKEN,NODE_V8_COVERAGE',
-    '--allow-net=api.anthropic.com:443,cdn.jsdelivr.net:443,pypi.org:443,files.pythonhosted.org:443,127.0.0.1:8787',
+    '--allow-net=api.anthropic.com:443,cdn.jsdelivr.net:443,registry.npmjs.org:443,pypi.org:443,files.pythonhosted.org:443,127.0.0.1:8787',
   ]);
   // Without `serve`, nothing is listened on.
   assert.ok(!denoAgentPermissions(denoAgentAccess(config.value, configFile, [], directory, none, none)).some((flag) => flag.includes('127.0.0.1')));
