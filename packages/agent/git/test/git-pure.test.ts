@@ -433,3 +433,35 @@ test('24.1 pack: a pack of many small objects is indexed in time linear in its s
   assert.equal(index.objects.size, count);
   assert.equal(index.objects.has(objectId('blob', utf8Encode('199999'))), true);
 });
+
+test('24.1 pack: a pack of many deltas against one base is indexed in time linear in its size', () => {
+  // Found by fuzzing: the deltas waiting for a base were held in a list copied for each, so 200,000 took a minute.
+  const base = utf8Encode('base\n');
+  const delta = rawDelta(base.length, 1, [0x01, 0x41]);
+  const stream = concatBytes(zlibStored(delta));
+  const baseId = Buffer.from(objectId('blob', base), 'hex');
+  const count = 150_000;
+  for (const byId of [true, false]) {
+    const pack = manyEntries(count, (index, offset) => {
+      if (index === 0) return whole(base);
+      const head = Uint8Array.of(byId ? 0x70 | delta.length : 0x60 | delta.length);
+      return concatBytes([head, byId ? baseId : Uint8Array.from(offsetBack(offset - 12)), stream]);
+    });
+    const started = performance.now();
+    const index = indexed(pack);
+    assert.ok(performance.now() - started < 10_000, `${Math.round(performance.now() - started)} ms`);
+    assert.deepEqual([...index.objects.keys()].sort(), [objectId('blob', base), objectId('blob', utf8Encode('A'))].sort());
+  }
+});
+
+/** The distance back to an offset delta's base, as a pack writes it. */
+function offsetBack(back: number): number[] {
+  const out = [back & 0x7f];
+  let rest = Math.floor(back / 128);
+  while (rest > 0) {
+    rest -= 1;
+    out.unshift(0x80 | (rest & 0x7f));
+    rest = Math.floor(rest / 128);
+  }
+  return out;
+}
