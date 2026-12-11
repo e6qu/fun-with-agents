@@ -1960,8 +1960,8 @@ As built:
     `.cjs`, `.json` and the TypeScript extensions added, a `.js` import served by its
     `.ts` source, a directory by its `package.json` `main` or `index`; the package's own
     name and its `imports` (`#name`); packages in `node_modules` up the directory tree,
-    with `exports` (conditions `node`, `import` or `require`, `default`, subpath
-    patterns) and `main`; and `@fwa/<name>` from `packages/<component>/<name>/src` of the
+    with `exports` (conditions `node`, `import` or `require`, `default`, those the
+    nearest `tsconfig.json` names in `customConditions`, subpath patterns) and `main`; and `@fwa/<name>` from `packages/<component>/<name>/src` of the
     named checkout. JSON modules load as values.
   - Node's built-ins are there as far as the sandbox can serve them: `fs` and
     `fs/promises` on the workspace (read, write, stat, list, make, remove, rename, under
@@ -1990,8 +1990,9 @@ As built:
     `todo`, `each`, the hooks, `expect` with its matchers, `resolves`/`rejects` and
     asymmetric matchers, `jest.fn`/`vi.fn`/`spyOn`); and `tape` and `tap`, each test's
     assertions counted into one result. jest's interface is chosen unless the nearest
-    `package.json` lists vitest and neither jest nor mocha. Snapshots, fake timers, module
-    mocks and `test.extend` fixtures say they are not available.
+    `package.json` lists vitest and neither jest nor mocha. Inline snapshots are compared
+    in vitest's format and jest's older one. Snapshot files, fake timers, module mocks and
+    `test.extend` fixtures say they are not available.
   - A suite whose body is async is built before the file's tests run, so its tests stay
     in its file.
   - What is reported is unchanged: each file, whether it loaded and why not, and each

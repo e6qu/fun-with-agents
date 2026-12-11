@@ -202,18 +202,13 @@ capped at $3 in all and $0.50 per session.
 `git_fetch` and their tests run with the agent's own tools on the Node host, with no model
 (`pnpm run reach`; it needs the network, so it is not run in CI).
 
-- 3 ran their whole suite clean (tomli, simplejson, msgpack-python), 18 partly, 29 were blocked.
-  Python did far better than JavaScript: 42,590 Python tests passed, and 2 of 18 JavaScript
-  repositories ran at all.
+- 4 ran their whole suite clean (tomli, simplejson, msgpack-python, uuid), 28 partly, 18 were
+  blocked. 42,590 Python tests passed. 13 of 18 JavaScript repositories ran at least partly, with
+  3,653 tests passing, after `run_tests` was given Node's resolution, built-ins and the other
+  runners' interfaces (in the first run, 2 ran).
 - The most common blockers: Python distributions not in the Pyodide lock (14 repositories),
-  JavaScript tests for another runner (9), Node built-ins (9), npm packages (8), and subprocesses
-  and threads in Python (8 each).
-- The eight repositories blocked by npm packages were run again with `npm_install` first. Every
-  install succeeded within the 60 s deadline: 38 to 1,801 packages, 23 to 306 MB, 3 to 39 s;
-  dayjs's `uws` and prettier's `@parcel/watcher` were named as native addons. No outcome changed,
-  since `run_tests` does not look in `node_modules`. Of the 314 imports stopped, 108 name a package
-  now installed; 173 are date-fns's pnpm workspace packages, 33 a package's own name or its
-  `imports`.
+  subprocesses (13: 8 Python, 5 JavaScript), npm packages, which the study does not install (11),
+  threads in Python (8), and JavaScript tests of build output (5).
 - The clean runs are listed as benchmark candidates in `packages/evals/evals/reach/candidates.json`.
 - One run per repository, on the Node host only.
 
@@ -555,11 +550,17 @@ already describes is not repeated.
 - **A blocking finding is withdrawn by a reviewer of that aspect, or the proposal is abandoned**:
   the code cannot change after its commit is planned.
 - **Step 5 runs only pure tests, through `run_tests`**: the TypeScript compiler in the JavaScript
-  engine with its own `node:test` (no hooks, subtests or async suite bodies; `describe.skip`,
-  `todo` and done callbacks work) and `node:assert`. The tests run in the same engine as the
-  runner, so test code could patch built-ins and forge a passing report. Measured: 219 of 220
-  (core 87, codec 11, workspace-core 59 of 60, codemode 3, self 55, ui-web 4); egress and facts
-  need Node APIs.
+  engine, with its own `node:test`, `node:assert` and Node's built-ins on the workspace. The tests
+  run in the same engine as the runner, so test code could patch built-ins and forge a passing
+  report. Measured: 433 of 433 (core 182, codec 48, workspace-core 61, codemode 5, self 84, ui-web
+  53). Core's purity-rules test starts a process and does not load; egress passes 94 of 170 (it
+  needs Web Crypto, `Request` and streams); facts needs `node:sqlite` and `node:vm`.
+- **What `run_tests` does not have**: `stream`, `zlib` and `readline`; processes, sockets and
+  threads (their modules fail at import, so a file that imports `child_process` for one test runs
+  none); snapshot files, fake timers, module mocks, `test.extend` and `expect.poll`; QUnit and
+  ava; hashes other than md5, sha1 and sha256, Web Crypto and keys; `fetch`, `Request` and web
+  streams; `vm`, `v8` and `sqlite`. It installs no packages: an import from `node_modules` needs
+  them there, and an import of a package's built output needs its build.
 - **The retrospective is mechanical**: errors, bound stops, loop warnings and repeated calls.
 - **An automatic record can be lost to a kill** (written after its event). An interrupted proposal
   step is not re-run: the model is told the outcome is unknown.
