@@ -147,10 +147,13 @@ function usableToken(value: unknown): Result<string, string> {
   return ok(value);
 }
 
+/** The longest lifetime read, in seconds: ten digits, about 317 years, so that the time it ends is whole milliseconds. */
+const LONGEST_LIFETIME_S = 9_999_999_999;
+
 /** A positive whole number of seconds, written as a JSON number or, as some servers do, as a string of digits. */
 function seconds(value: unknown): number | undefined {
   const parsed = typeof value === 'string' && /^[0-9]{1,10}$/.test(value) ? Number(value) : value;
-  return typeof parsed === 'number' && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+  return typeof parsed === 'number' && Number.isSafeInteger(parsed) && parsed > 0 && parsed <= LONGEST_LIFETIME_S ? parsed : undefined;
 }
 
 /** The token in a token endpoint's answer, received at `receivedAt` (ms since the epoch), or why there is none. */
@@ -175,7 +178,7 @@ export function exchangeToken(credential: MintedCredential, status: number, body
       const stated = field(json, 'expires_in');
       if (stated === undefined) return ok({ value: token.value, expiresAt: receivedAt + credential.unstatedLifetimeMs });
       const lifetime = seconds(stated);
-      if (lifetime === undefined) return err('the answer\'s expires_in is not a positive whole number of seconds');
+      if (lifetime === undefined) return err(`the answer's expires_in is not a whole number of seconds from 1 to ${String(LONGEST_LIFETIME_S)}`);
       return ok({ value: token.value, expiresAt: receivedAt + lifetime * 1000 });
     }
     default:

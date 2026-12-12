@@ -366,6 +366,11 @@ test('an OAuth token lives as the endpoint says, or as configured when it does n
   assert.deepEqual(stated, ok({ value: 'oauth-token-0123456789', expiresAt: START + 600_000 }));
   const unstated = exchangeToken(issuer(), 200, Buffer.from(JSON.stringify({ access_token: 'oauth-token-0123456789', token_type: 'Bearer' })), START);
   assert.deepEqual(unstated, ok({ value: 'oauth-token-0123456789', expiresAt: START + 900_000 }));
+  // P6: a lifetime of ten digits, as a string or a number, and no longer: a longer one ends at no whole millisecond.
+  const longest = exchangeToken(issuer(), 200, Buffer.from(JSON.stringify({ access_token: 'oauth-token-0123456789', expires_in: 9_999_999_999 })), START);
+  assert.deepEqual(longest, ok({ value: 'oauth-token-0123456789', expiresAt: START + 9_999_999_999_000 }));
+  const tooLong = exchangeToken(issuer(), 200, Buffer.from(JSON.stringify({ access_token: 'oauth-token-0123456789', expires_in: Number.MAX_SAFE_INTEGER })), START);
+  assert.deepEqual(tooLong, err("the answer's expires_in is not a whole number of seconds from 1 to 9999999999"));
   const refused = exchangeToken(issuer(), 401, Buffer.from(JSON.stringify({ error: 'invalid_client', error_description: 'secret cl!ent:s3cret value' })), START);
   assert.ok(!refused.ok && refused.error.includes('invalid_client') && !refused.error.includes('s3cret'), JSON.stringify(refused));
 });
