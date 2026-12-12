@@ -30,6 +30,7 @@ import { NODE_EVENTS } from './tests/node-events.ts';
 import { NODE_FS } from './tests/node-fs.ts';
 import { NODE_PATH } from './tests/node-path.ts';
 import { NODE_OS, NODE_PROCESS } from './tests/node-process.ts';
+import { NODE_CHILD_PROCESS, NODE_CLUSTER, NODE_WORKER_THREADS } from './tests/node-processes.ts';
 import { NODE_CONSOLE, NODE_PERF_HOOKS, NODE_STRING_DECODER, NODE_TIMERS, NODE_TIMERS_PROMISES, NODE_TTY } from './tests/node-small.ts';
 import { NODE_QUERYSTRING, NODE_URL } from './tests/node-url.ts';
 import { NODE_UTIL } from './tests/node-util.ts';
@@ -39,13 +40,11 @@ import { SNAPSHOT } from './tests/snapshot.ts';
 import { TAPE } from './tests/tape.ts';
 
 /** Bumped when what the runner reports changes. */
-const TEST_RUNNER_REVISION = 4;
+const TEST_RUNNER_REVISION = 5;
 
 /** The built-in modules a test cannot import, and why. */
 const REFUSED: Readonly<Record<string, readonly string[]>> = {
-  'the sandbox has no processes': ['child_process', 'cluster'],
   'the sandbox has no network': ['net', 'http', 'https', 'http2', 'dgram', 'dns', 'dns/promises', 'tls'],
-  'the sandbox has no threads': ['worker_threads'],
   'the sandbox does not run code in a new context': ['vm'],
   'the sandbox\'s engine is not V8': ['v8'],
   'the sandbox has no debugger': ['inspector', 'inspector/promises'],
@@ -95,6 +94,9 @@ var __fwaRunTests, __fwaNextTimer, __fwaFireTimer, __fwaAbandon;
   sandbox.define('perf_hooks', ${NODE_PERF_HOOKS});
   sandbox.define('string_decoder', ${NODE_STRING_DECODER});
   sandbox.define('console', ${NODE_CONSOLE});
+  sandbox.define('child_process', ${NODE_CHILD_PROCESS});
+  sandbox.define('cluster', ${NODE_CLUSTER});
+  sandbox.define('worker_threads', ${NODE_WORKER_THREADS});
   sandbox.define('test', ${NODE_TEST});
 ${refusals()}
 

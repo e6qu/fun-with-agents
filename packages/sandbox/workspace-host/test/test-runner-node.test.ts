@@ -130,7 +130,23 @@ const FILES: Record<string, string> = {
     '  process.argv = hold;',
     '});',
   ),
-  '/repo/refused.test.ts': "import { spawn } from 'node:child_process';\nimport { test } from 'node:test';\ntest('never', () => { void spawn; });\n",
+  '/repo/refused.test.ts': "import { Script } from 'node:vm';\nimport { test } from 'node:test';\ntest('never', () => { void Script; });\n",
+  '/repo/processes.test.ts': lines(
+    "import assert from 'node:assert/strict';",
+    "import { execSync, spawn } from 'node:child_process';",
+    "import cluster from 'node:cluster';",
+    "import { isMainThread, parentPort, Worker } from 'node:worker_threads';",
+    "import { test } from 'node:test';",
+    "test('processes and threads import, and what starts one fails', () => {",
+    '  assert.equal(isMainThread, true);',
+    '  assert.equal(parentPort, null);',
+    '  assert.equal(cluster.isPrimary, true);',
+    "  assert.throws(() => spawn('ls'), { code: 'ERR_NOT_IN_SANDBOX', message: /^child_process\\.spawn\\(\\) is not available in the sandbox: the sandbox has no processes$/ });",
+    "  assert.throws(() => execSync('ls'), { code: 'ERR_NOT_IN_SANDBOX' });",
+    "  assert.throws(() => cluster.fork(), { code: 'ERR_NOT_IN_SANDBOX' });",
+    "  assert.throws(() => new Worker('./worker.js'), { code: 'ERR_NOT_IN_SANDBOX', message: /the sandbox has no threads/ });",
+    '});',
+  ),
   '/repo/refused-net.test.mjs': "import 'node:http';\n",
   '/repo/timers.test.ts': lines(
     "import assert from 'node:assert/strict';",
@@ -202,6 +218,7 @@ const ORDER = [
   '/repo/meta.test.mjs',
   '/repo/builtins.test.ts',
   '/repo/refused.test.ts',
+  '/repo/processes.test.ts',
   '/repo/refused-net.test.mjs',
   '/repo/timers.test.ts',
   '/repo/hooks.test.ts',
@@ -259,10 +276,14 @@ test('a module the sandbox does not have stops its file loading, with the reason
   const files = (await ran).report.files;
   const refused = files.find((entry) => entry.path === '/repo/refused.test.ts');
   assert.equal(refused?.loaded, false);
-  assert.match(refused?.problem ?? '', /cannot import "node:child_process" in the sandbox: the sandbox has no processes/);
+  assert.match(refused?.problem ?? '', /cannot import "node:vm" in the sandbox: the sandbox does not run code in a new context/);
   const net = files.find((entry) => entry.path === '/repo/refused-net.test.mjs');
   assert.equal(net?.loaded, false);
   assert.match(net?.problem ?? '', /cannot import "node:http" in the sandbox/);
+});
+
+test('processes and threads can be imported, and starting one fails saying why', async () => {
+  passedAll(await outcomes('/repo/processes.test.ts'));
 });
 
 test('timers run on a virtual clock, a test that never settles times out, and the web globals are there', async () => {
