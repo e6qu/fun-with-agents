@@ -1,7 +1,9 @@
 # Mixing and matching with other harnesses
 
-How this harness combines with opencode, pi, Qwen Code, Codex CLI and Claude Code, in both
-directions:
+For someone who uses another agent: how this harness combines with opencode, pi, Qwen Code, Codex
+CLI and Claude Code, in both directions, with the set-up for each, what was verified and the gaps.
+[HARNESS](HARNESS.md#mix-and-match) says which part each combination uses, and
+[USAGE](USAGE.md#with-other-agents-and-programs) lists the commands and their options.
 
 - **Its loop over our parts**: our sandbox as its tool executor, our egress proxy as its model
   endpoint, our skills and AGENTS.md, our protected paths and policy.
@@ -44,7 +46,7 @@ flowchart LR
     Its tool calls can go over MCP on standard input and output to fwa mcp serve, which runs one role's tools in this harness's sandbox, checked by the role's policy, hooks and protected paths and written to a session log.
     Its model calls can go over HTTP to fwa egress serve at its custom base URL, with a token in place of a key; the proxy applies the role's rules and budgets, attaches the real key and calls the vendor.
     The other harness's own tools should be turned off, since nothing here contains them.
-    An editor that speaks the Agent Client Protocol drives this harness's own loop through fwa acp, which uses the same sandbox and calls the vendor through the same egress rules.
+    An editor that speaks the Agent Client Protocol drives this harness's own loop through fwa acp, which uses the same sandbox and calls the vendor through an egress proxy in its own process, with the same rules.
   }
   subgraph theirs["Another harness: opencode, pi, Qwen Code, Codex CLI, Claude Code"]
     loop["Its loop"]
@@ -56,6 +58,7 @@ flowchart LR
     mcp["fwa mcp serve"]
     sandbox["The sandbox: one role's tools, policy, hooks, protected paths, session log"]
     egress["fwa egress serve: token in, key out, rules, budgets, redaction, ledger"]
+    inproc["The egress proxy in fwa acp's process"]
   end
   model["Model vendor: Anthropic Messages or OpenAI Responses"]
   loop -- "tool calls over MCP (stdio)" --> mcp
@@ -64,7 +67,8 @@ flowchart LR
   loop -.- own
   editor -- "ACP (stdio)" --> acp
   acp --> sandbox
-  acp -- "the same egress rules, in process" --> model
+  acp --> inproc
+  inproc -- "with the real key" --> model
   egress -- "with the real key" --> model
 ```
 
@@ -150,7 +154,7 @@ node /path/to/fun-with-agents/packages/hosts/host-node/src/cli/cli.ts mcp serve 
 - It needs no key: it never calls a model. A role that holds `spawn`, `spawn_workflow` or `plan` is
   refused, since a child agent would need a model.
 - It takes about 2.5 seconds to start; give the other harness a startup timeout of several seconds.
-- `--sandbox <name> --sandboxes <dir>` serves the role in a named sandbox ([USAGE](USAGE.md)). A
+- `--sandbox <name> --sandboxes <dir>` serves the role in a named sandbox ([USAGE](USAGE.md#named-sandboxes)). A
   named sandbox has no other way in for another harness: there is no `fwa sandbox exec`.
 
 **3. A project in and out.** The served tools work in the session's `/workspace`, not in the other
@@ -376,9 +380,10 @@ As in the [comparison](#comparison), and:
     RPC mode: the same messages, the last reply, one tool call and one result in its statistics,
     and the model restored from its own list. Run by hand with no Anthropic key at all, it warned
     that it could not restore the model and picked another provider's.
-  - The export names no thinking level, since ours is configured, not set in the session (DESIGN
-    29.5). pi, resuming, appends a `thinking_level_change` entry with its own default, `medium`;
-    our RPC reports `high`. That is the only line pi adds.
+  - The export names no thinking level, since ours is configured, not set in the session
+    ([DESIGN 29.5](DESIGN.md#295-the-interfaces-for-other-programs-as-built-f3)). pi, resuming,
+    appends a `thinking_level_change` entry with its own default, `medium`; our RPC reports `high`.
+    That is the only line pi adds.
   - A pi session cannot be imported.
 - **Its front ends**: `fwa rpc --dialect pi` speaks pi's RPC mode (`prompt`, `steer`, `follow_up`,
   `abort`, the state queries, model changes and pi's events); commands with no counterpart
@@ -770,7 +775,7 @@ Listed, not built.
 - **A Chat Completions route.** Many OpenAI-compatible clients, Qwen Code's default among them,
   speak `/v1/chat/completions`, which the proxy does not serve.
 - **`count_tokens` and `/v1/models`.** Clients that probe them get 404.
-- **Serving a session `fwa import` made.** `fwa mcp serve` refuses one (DESIGN 29.3 says why).
+- **Serving a session `fwa import` made.** `fwa mcp serve` refuses one ([DESIGN 29.3](DESIGN.md#293-entry-points-for-other-programs) says why).
 - **ACP `cwd` as the project.** `fwa acp` could import the editor's `cwd` into a new session, and
   export on request.
 - **`fwa sandbox exec`.** A named sandbox is reachable by another harness only through

@@ -1,7 +1,10 @@
 # Using fun-with-agents
 
-How to run the agent, work on a project with it, and read what it did. `fwa help` prints every
-command with its options; DESIGN sections 28 to 31 ([DESIGN.md](DESIGN.md)) specify them. Try it in
+How to run the agent, work on a project with it, and read what it did: the commands and options of
+each host, checked against their option parsing. `fwa help` prints every command with its options;
+DESIGN [28](DESIGN.md#28-shared-sandboxes-d49) to [31](DESIGN.md#31-observability-ob1-to-ob6-d55)
+specify them. [HARNESS.md](HARNESS.md) says how the parts fit together, and
+[INTEROP.md](INTEROP.md) how to use them with other agents. Try it in
 [the demo](https://e6qu.github.io/fun-with-agents/demo/). Below, `fwa` is the Node host's CLI:
 
 ```bash
@@ -35,7 +38,8 @@ In `chat`:
 | `/interrupt <text>` | Steers it, and skips the tool calls the turn has not run yet |
 | `/later <text>` | Waits for the turn to end, then starts the next |
 | `/stop` | Stops the turn |
-| `/model <name>` | Switches to another model the configuration names, of any provider the role may reach, between turns. `/model <provider>/<name>` when two providers have the name |
+| `/model` | Names the model and the others the configuration's roles name, of any provider the main agent's role may reach |
+| `/model <name>` | Switches the main agent to one of them once no turn is running. `/model <provider>/<name>` when two providers have the name |
 | `/usage` | Tokens and cost so far; `chat` also writes them after each turn |
 | `/decisions` | The decision hooks and the judge's setting, changed for this session (`/decisions help`) |
 | Ctrl-C | Stops the turn; a second ends the process. At the prompt, ends the chat |
@@ -65,7 +69,8 @@ deno run --no-prompt --allow-read=examples/config.claude.json --allow-run="$(com
 
 ## Working on a project
 
-Import a project, let the agent work, review its changes and take them out (section 30):
+Import a project, let the agent work, review its changes and take them out
+([DESIGN 30](DESIGN.md#30-working-on-a-project-pj1-to-pj9-d56)):
 
 ```mermaid
 flowchart LR
@@ -94,7 +99,7 @@ fwa export --to ~/code/app --config examples/config.claude.json --dir ./session
 ### npm packages
 
 `npm_install` puts a directory's npm dependencies into its `node_modules`, from its lock file if it
-has one, else resolved against the registry as `npm install` would (section 7.6). No install script
+has one, else resolved against the registry as `npm install` would ([DESIGN 7.6](DESIGN.md#76-npm-packages)). No install script
 runs and nothing is linked into `node_modules/.bin`; the result names the packages that need a
 native build, which cannot be used here. The registry is configuration, and nothing has a default:
 
@@ -162,9 +167,9 @@ average a power of two).
 
 | Command | What it does |
 |---|---|
-| `turns` | Lists the turns, each with its snapshot's size (or `no snapshot`, or `compacted` once retention merged it) and what it changed |
+| `turns` | Lists the turns, each `kept` or `undone`, with its snapshot and what it changed. The snapshot is its size, or `no snapshot`, `compacted` (retention merged it), `merged` (the cap `filesystem.maxLayerDepth` merged it) or `gone` |
 | `turns <n>` | Shows turn `n`'s diff |
-| `rewind <n>` | Puts the files and the conversation back to the start of turn `n`. Refused to a turn without a snapshot (naming the nearest that have one), to a compacted turn, and while a turn, a subagent or a workflow is running |
+| `rewind <n>` | Puts the files back as they were when turn `n` started and undoes the conversation from it on. Refused for a turn whose snapshot is not held (naming the nearest turns that have one), for a turn an earlier rewind undid, and while a turn, a subagent or a workflow is running |
 
 ```bash
 fwa turns --config examples/config.claude.json --dir ./session
@@ -216,7 +221,8 @@ name, version, sha256 and source; a later install does not replace a package alr
 
 ## Named sandboxes
 
-Each session has a sandbox of its own unless it is put in a named one (section 28). Sessions in a
+Each session has a sandbox of its own unless it is put in a named one
+([DESIGN 28](DESIGN.md#28-shared-sandboxes-d49)). Sessions in a
 named sandbox share one realm, one database and one working tree, like terminals on one machine; a
 rewind by one changes the tree for all and is announced to the rest. It is a long-lived process with
 its own socket, made from realm settings alone (`examples/sandbox.json` holds those of
@@ -243,7 +249,7 @@ directory, the environment, a secret, code made from text, and a start when not 
 ## Secrets and tokens
 
 The agent never holds a key: the egress proxy attaches it to the requests its binding covers
-(section 24.3). A binding's `requests` narrows that to some methods and paths on its hosts:
+([DESIGN 24.3](DESIGN.md#243-secrets-e4-to-e7)). A binding's `requests` narrows that to some methods and paths on its hosts:
 
 ```json
 { "secret": "model-key", "hosts": ["api.anthropic.com"],
@@ -274,7 +280,7 @@ it to the model and where the credential's bindings go, and nowhere else.
 
 ## Decision models
 
-A decision model (section 27) screens tool calls, tool output and stops, and settles judged
+A decision model ([DESIGN 27](DESIGN.md#27-decision-models-dm1-to-dm9)) screens tool calls, tool output and stops, and settles judged
 acceptance checks without a call to the judge model. `examples/config.decisions.json` puts every
 decision point in shadow mode: answers are recorded, nothing changes. `decisions` reports what was
 asked, decided and spent, and shadow answers against the judge; fit thresholds from it before
@@ -290,9 +296,8 @@ Asked for work of several parts, the lead writes a plan with the `plan` tool: a 
 its own or delegated to a role of the catalogue (`reader`, `searcher`, `test-runner` in the economy
 tier; `implementer`, `reviewer` in the lead's; or a role of your own in `roles`). A delegated task is
 handed on once the lead's own tasks before it are done, and each one's end comes back to the lead as
-it happens; the lead writes the plan again to add or change what is still to come, or to cancel a task that is running
-and hand its work to another. The Review side
-bar shows the plan by stage. A role that should not delegate leaves `plan` out of its tools, as it
+it happens; the lead writes the plan again to add or change what is still to come, or to cancel a
+task that is running and hand its work to another. The Review side bar shows the plan by stage. A role that should not delegate leaves `plan` out of its tools, as it
 does `spawn` and `spawn_workflow`.
 
 ## Other hosts
@@ -308,8 +313,8 @@ Open `http://127.0.0.1:8080/#token=<the token>`, or the page without it and give
 plain HTTP: put it behind TLS before listening anywhere but loopback. The server holds at most
 `server.maxConnections` connections at once (64 in the examples), each tab's WebSocket and idle
 connections included; one more is answered 503 and logged, so raise it if many pages share one
-server. The same setting limits `fwa relay`, `fwa egress serve` and `fwa-browser serve`. The page is one workbench: the
-side bar shows the agents as a tree (Alt+1) or the files (Alt+2); the centre has the open agent's
+server. The same setting limits `fwa relay`, `fwa egress serve` and `fwa-browser serve`. The page
+is one workbench: the side bar shows the agents as a tree (Alt+1) or the files (Alt+2); the centre has the open agent's
 chat and tabs for diffs, files, the Graph, Logs, Traces, Metrics and Decisions; the Review side bar
 (Ctrl+Alt+B) has Changes, Turns and the Plan; the bottom panel (Ctrl+\`) has the agent's runs and
 your shells. Each has an address, such as `#agent/<id>` or `#agent/<id>/graph`.
@@ -424,7 +429,8 @@ https://e6qu.github.io/fun-with-agents/demo/ runs the browser host from static f
 
 ## With other agents and programs
 
-[HARNESS.md](HARNESS.md#mix-and-match) explains each combination and what is verified.
+[HARNESS.md](HARNESS.md#mix-and-match) says which part each combination uses, and
+[INTEROP.md](INTEROP.md) gives the set-up for each other agent and what was verified.
 
 ```bash
 fwa mcp serve --config examples/config.claude.json --role implementer --dir ./served
@@ -564,12 +570,11 @@ fwa metrics --signals ./session/signals --limit 100000 --since 2026-12-02T09:00:
 
 Each reader also takes `--session`, `--component`, `--until` and `--json`, and reads the numbered
 files in order. A served session gives the same through `POST /v3/signals`; the agent reads its own
-with `self_traces` and `self_metrics`. The browser, Cloudflare and wasmtime hosts write each signal to the
-console as a line of JSON instead.
+with `self_traces` and `self_metrics`. The browser, Cloudflare and wasmtime hosts write each signal
+to the console as a line of JSON instead.
 
 To ship the files to a tracing or metrics backend, run an OpenTelemetry Collector (the contrib
-build) beside the agent, with its `otlp_json_file` receiver (called `otlpjsonfile` before, a name
-the Collector still takes but warns about):
+build) beside the agent, with its `otlp_json_file` receiver:
 
 ```yaml
 receivers: { otlp_json_file: { include: ["/path/to/session/signals/*.jsonl"], start_at: beginning } }

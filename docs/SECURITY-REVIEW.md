@@ -1,12 +1,22 @@
 # Security review (M7)
 
-Six passes: the first on 2026-12-01 from `d3b74c0` ("Merge decision models"), the second after
-the merge (W), the third on 2026-12-02 (C1), the fourth on 2026-12-08 (F4, D4, E4), the fifth
-on 2026-12-08 (H5), and the sixth on 2026-12-11 (P6), which fuzzed the parsers of untrusted
-input. The reviewer read the code, not `STATUS.md`'s
-account of it, and tried each claim with real components: the realm process under its permission
-model, the real egress proxy and relay handler, and real sessions with the scripted model and real
-configurations.
+The record of six review passes. Each pass read the code, not [STATUS](STATUS.md)'s account of it,
+and tried each claim with real components: the realm process under its permission model, the real
+egress proxy and relay handler, and real sessions with the scripted model and real configurations.
+The sixth pass fuzzed the parsers of untrusted input instead.
+
+| Pass | Date | At | What it covered | Findings |
+|---|---|---|---|---|
+| [First](#findings) | 2026-12-01 | `d3b74c0` | Containment, egress and the relay, policy, hooks and decisions, protected paths, the browser host, the client server | H1, M1 to M7, L1 to L4 |
+| [Second](#second-pass-after-the-merge) | 2026-12-01 | `dfc366e` | The WebSocket transport, shared-library wheels, the evaluation port, `run_tests`, CI, the Cloudflare and wasmtime hosts | W1 to W10 |
+| [Third](#third-pass-c1-2026-12-02) | 2026-12-02 | | Named sandboxes, the Deno launcher's environment guard | C1.1 to C1.4 |
+| [Fourth](#fourth-pass-f4-d4-e4-2026-12-08) | 2026-12-08 | `6a97c08` | Servers, terminals and the checkout (F4); decisions and plans (D4); egress (E4) | F4.1, F4.2, D4.1 to D4.5, E4.1 to E4.4 |
+| [Fifth](#fifth-pass-h5-2026-12-08) | 2026-12-08 | `3ed7868` | Halt reports, the demo's sessions | H5.1 to H5.3 |
+| [Sixth](#sixth-pass-p6-2026-12-11-fuzzing-the-parsers) | 2026-12-11 and 12 | `8da71ee`, `3ed2413` | The parsers of untrusted input, by fuzzing | P6.1 to P6.19 |
+
+What was built after the fifth pass has not been reviewed, beyond the sixth pass's fuzzing; Python's
+threads and subprocesses ([DESIGN 7.2](DESIGN.md#72-python)) are among it.
+[STATUS](STATUS.md#review) lists what is open.
 
 ## Findings at a glance
 
@@ -72,15 +82,26 @@ configurations.
 | [P6.18](#p618-a-marker-of-many-clauses-ran-its-evaluation-out-of-stack-low-fixed) | A marker of many clauses ran its evaluation out of stack | low, fixed |
 | [P6.19](#p619-a-version-number-past-253-was-read-as-another-number-low-fixed) | A version number past 2^53 was read as another number | low, fixed |
 
-Parts built after the fifth pass have had no security review; [STATUS](STATUS.md#review) lists
-them.
+What is still open, in whole or in part:
+
+- **Open:** L2; W7 (needs the owner).
+- **Open in part:** H1 (the rest accepted under D15); W3 (files the agent's code leaves outside the
+  harness's directories, the owner's decision); W4 (a Local candidate under `SameUser`); C1.1 (a
+  race in a writable directory that is not sticky); C1.2 (slow clients can hold every connection).
+- **Accepted:** C1.4. **By design:** L3, L4.
+
+Every other finding is fixed, with a regression test.
 
 ## The threat
 
 A model that has read hostile text (a fetched page, a file, a tool result, an MCP server's answer,
 a decision service's answer) and does whatever that text says, through every tool it has: code
-mode, the shell, Python, WASI tools, git, and spawning subagents. Where a finding needs more (a
-holder of the relay's token, an operator's configuration, a person who merges), it says so.
+mode, the shell, Python, WASI tools, git, and spawning subagents.
+
+Where a finding needs more, it says so: a holder of the relay's token, an operator's configuration,
+a person who merges. Later passes name three further threats where they apply: anyone who can reach
+a server's port (W1, W8), a candidate commit under evaluation, whose code the agent wrote (W3, W4,
+W6), and another user on the same machine (C1.1, F4.2).
 
 ## What was reviewed
 
@@ -94,24 +115,31 @@ holder of the relay's token, an operator's configuration, a person who merges), 
 | Browser host | 7.3, 11, 24.4 | `host-browser/src` (page, frame, realm Worker, secrets, dev server policies) |
 | Client protocol and server | 21.4, A2 to A4 | `runtime/src/client/client-http.ts`, `host-node/src/server`, `host-node/src/cli/cli-serve.ts`, `ui-web` (for HTML sinks) |
 
+The ids in the Design column are the design's requirements (L1 to L6 and H1 to H7 among them), not
+this review's findings, which share some of their names.
+
 ## Findings
 
-Severity is for the threat above. "Fixed" means a regression test that failed before the change and
-passes after it; each commit message names the attack.
+Severity is for the threat above. Each finding says what the fault was, how it was fixed and which
+test checks it. "Fixed" means a regression test that failed before the change and passes after it;
+where a commit is named, its message names the attack. The full suites were run after each pass's
+fixes.
 
 ### H1. A program that leaves Pyodide speaks for every later program in the realm (high; closed in part, the rest accepted by the owner)
 
-**The attack.** Python in the Node realm reaches JavaScript's `Function` through any JavaScript
-object's constructor (`to_js({}).constructor.constructor`) and runs code in the realm process. The
-realm process lives on across programs and across agents that share the workspace, so code left
-behind (a `process.stdin` listener) saw every later `Exec` request and could answer for it: in a
-probe, the next program, a JavaScript `return 1`, was reported as having called `web_fetch`. Any
-agent in a workspace, a read-only child included, could act with the grants of whichever agent ran
-the next program there.
+**Fault.** Python in the Node realm reaches JavaScript's `Function` through the constructor of any
+JavaScript object (`to_js({}).constructor.constructor`), and runs code in the realm process. That
+process lives on across programs, and across agents that share the workspace, so code left behind
+(a `process.stdin` listener) saw every later `Exec` request and could answer it: in a probe, the
+next program, a JavaScript `return 1`, was reported as having called `web_fetch`. Any agent in a
+workspace, a read-only child included, could act with the grants of whichever agent ran the next
+program there.
 
-**Done (2026-12-01).** The Node realm starts with `--disallow-code-generation-from-strings`, as the
-browser realm's policy already does, so the `Function` route makes nothing
-(`host-node/test/realm-python-escape.test.ts`, which fails without the flag).
+**Fix.** The realm runs with `--disallow-code-generation-from-strings`, on Node and on Deno, as the
+browser realm's policy already forbids turning text into code, so the `Function` route makes
+nothing.
+
+**Test.** `host-node/test/realm-python-escape.test.ts`, which fails without the flag.
 
 **Accepted.** A Python program can still write values onto the realm's shared prototypes, and they
 persist into later programs. The owner decided that agents sharing a sandbox share one trust domain,
@@ -121,107 +149,128 @@ not tried.
 
 ### M1. A program could call tools its `tools` object does not offer (medium, fixed)
 
-**The attack.** Tools a program must not call (git, `install`, `plugin_call`, the self-improvement
-tools) were left out of the prelude only, which runs in the untrusted realm, and `authorize`
-allowed them as `Opaque` invocations. A Python program that left Pyodide sent a `HostCall` for
-`git_fetch`; it ran under the lead's grants with the repository credential attached.
+**Fault.** Tools a program must not call (git, `install`, `plugin_call`, the self-improvement
+tools) were left out only of the prelude, which runs in the untrusted realm, and `authorize` allowed
+them as `Opaque` invocations. A Python program that left Pyodide (H1) sent a `HostCall` for
+`git_fetch`, which ran under the lead's grants with the repository credential attached.
 
-**Done.** The session holds the prelude's list (`callableFromCode`) and turns a call for any other
-tool into an invalid call. Test: `evals/test/realm-escape.test.ts`. Commit `657c169`.
+**Fix.** The session holds the prelude's list (`callableFromCode`) and turns a call for any other
+tool into an invalid call. Commit `657c169`.
+
+**Test.** `evals/test/realm-escape.test.ts`.
 
 ### M2. The Node realm could read the whole repository (medium, fixed)
 
-**The attack.** The realm had `--allow-fs-read=<repository root>`, so an escaped program read the
+**Fault.** The realm had `--allow-fs-read=<repository root>`, so an escaped program read the
 graders and held-out tasks (D19), `.git` (where a checkout may keep a token) and any session
 directory inside the checkout.
 
-**Done.** The Node realm reads only the packages `@fwa/host-node` depends on, the installed modules,
-its binaries and its database directory. Test: `host-node/test-node/containment.test.ts`. Commit
-`b2832dd`.
+**Fix.** The Node realm reads only the packages `@fwa/host-node` depends on, the installed modules,
+its binaries and its database directory. Commit `b2832dd`.
+
+**Test.** `host-node/test-node/containment.test.ts`.
 
 ### M3. A relay call could escape a path rule with the secret attached (medium, fixed)
 
-**The attack.** A relay call states its URL as parts, and the path was any string. A caller with
+**Fault.** A relay call states its URL as parts, and the path could be any string. A caller with
 the relay's token sent `/repos/acme/app/../../other/private` under a rule for `/repos/acme/app`: the
 rule matched, the binding attached the token, and the transport asked for `/other/private`. The
-model cannot form such a URL; this needs the token.
+model cannot form such a URL; this needs the relay's token.
 
-**Done.** The proxy refuses, before any rule is matched, a URL its own parser would not produce from
-the URL's text (`isNormalHttpsUrl`). Test: `egress/test/relay.test.ts`. Commit `0b74947`.
+**Fix.** Before any rule is matched, the proxy refuses a URL that its own parser would not produce
+from the URL's text (`isNormalHttpsUrl`). Commit `0b74947`.
+
+**Test.** `egress/test/relay.test.ts`.
 
 ### M4. The repository's credential or the decision service's key could be bound a second time (medium, fixed)
 
-**The attack.** X7 and DM3 hold a secret to one role at one host, but the checks looked only at
-bindings for that host. The same secret bound to `github.com` for the lead would have let its
+**Fault.** X7 and DM3 hold a secret to one role at one host, but their checks looked only at
+bindings for that host. The same secret bound to `github.com` for the lead would have let the lead's
 `git_push` use the repository's credential. This needs an operator's mistake.
 
-**Done.** Both checks refuse a binding of the protected secret to any other host. Tests:
-`self/test/rules.test.ts`, `evals/test/decisions.test.ts`. Commit `ea2e211`.
+**Fix.** Both checks refuse a binding of the protected secret to any other host. Commit `ea2e211`.
+E4.1 extends this to a second credential minted from the same key.
+
+**Test.** `self/test/rules.test.ts`, `evals/test/decisions.test.ts`.
 
 ### M5. A child's egress was its catalogue role's, not narrowed to its parent's (medium, fixed)
 
-**The attack.** `childParameters` narrows a child's tools and paths, but egress rules and secret
+**Fault.** `childParameters` narrows a child's tools and paths, but egress rules and secret
 bindings are chosen by role name, so a lead could reach another host through a child role allowed
-it (against L4).
+it, against requirement L4.
 
-**Done.** A configuration is refused when a role that can spawn can start a role with a tool that is
-allowed a request, or bound a secret, that the spawning role is not. Test:
-`evals/test/subagents.test.ts`. Commit `a0b6f76`.
+**Fix.** A configuration is refused when a role that can spawn can start a role with a tool that is
+allowed a request, or bound a secret, that the spawning role is not. Commit `a0b6f76`.
+
+**Test.** `evals/test/subagents.test.ts`.
 
 ### M6. The protected-path list misses code that applies the policy (medium, fixed by the owner's decision)
 
-**The attack.** A proposal could change the code that applies the policy (`core/src/agent/agent.ts`,
+**Fault.** A proposal could change the code that applies the policy (`core/src/agent/agent.ts`,
 `core/src/control/**`, `core/src/base/brand.ts`, `tools/src/registry/**`, `ext/**`,
 `runtime/src/session/session.ts`, `host-node/src/session/assemble-session.ts`, `runtime/src/realm/**`,
 `host-node/src/cli/cli-relay.ts`) without the label that X8 requires.
 
-**Done (2026-12-01).** The owner had these entries added as `NeedsOwner`, kind "policy
-enforcement"; `self/test/protected.test.ts` asserts each. A list cannot follow imports; the owner
-reading every self-authored pull request remains the backstop.
+**Fix.** By the owner's decision, these entries are protected as `NeedsOwner`, kind "policy
+enforcement". A list cannot follow imports; the owner reading every self-authored pull request
+remains the backstop.
+
+**Test.** `self/test/protected.test.ts` asserts each entry.
 
 ### M7. Egress hooks see only `web_fetch` (medium, fixed)
 
-**The attack.** `BeforeEgress` and `AfterEgress` hooks were added only to `Fetch` invocations, so
+**Fault.** `BeforeEgress` and `AfterEgress` hooks were attached only to `Fetch` invocations, so
 `git_push`, `install`, MCP tools, model calls and the decision service passed a deployer's egress
-hook. The egress rules still applied.
+hook unasked. The egress rules still applied.
 
-**Done (2026-12-01), as DESIGN 26.3 now states.** Every tool call, model call and judge gets an
-egress of its own that asks the `BeforeEgress` hooks about each request and tells the `AfterEgress`
-hooks its status. A refusal is a `HookDenied` egress denial, recorded as a request not sent. Each
-verdict is an `egress_hook` event committed before the request is sent, and a model call asked again
-after a restart takes the recorded verdict. Exempt by decision: the session's own roles (records,
-the repository role, the decision service) and MCP tool lists fetched at open. Tests:
-`evals/test/egress-hooks.test.ts`, `egress/test/gated.test.ts`, two in `core/test/agent.test.ts`.
+**Fix.** As [DESIGN 26.3](DESIGN.md#263-hooks-h1-to-h7) states, every tool call, model call and
+judge gets an egress of its own that asks the `BeforeEgress` hooks about each request and tells the
+`AfterEgress` hooks its status. A refusal is a `HookDenied` egress denial, recorded as a request not
+sent. Each verdict is an `egress_hook` event committed before the request is sent, and a model call
+asked again after a restart takes the recorded verdict. Exempt by decision: the session's own roles
+(records, the repository role, the decision service) and MCP tool lists fetched at open.
+
+**Test.** `evals/test/egress-hooks.test.ts`, `egress/test/gated.test.ts`, and two tests in
+`core/test/agent.test.ts`.
 
 ### L1. `git_push` moves any branch that is where it was fetched (low, fixed)
 
-Fetching `main` and pushing to `main` was a fast-forward of the default branch, in any repository
-the rules allow and the credential may write; git's HTTP protocol hides which ref an update moves.
+**Fault.** Fetching `main` and pushing to `main` was a fast-forward of the default branch, in any
+repository the rules allow and the credential may write; git's HTTP protocol hides which ref an
+update moves.
 
-**Fixed (2026-12-02).** The tool moves only a branch that pushes from that directory created, and
-refuses others with `BranchNotCreatedHere`; a record without the list is refused. Tests:
-`git/test/git-pure.test.ts`, `workspace-host/test/git.test.ts`, `evals/test/git.test.ts`. Commit
-`832acca`.
+**Fix.** The tool moves only a branch that a push from the same directory created, and refuses
+others with `BranchNotCreatedHere`; a record without the list of created branches is refused.
+Commit `832acca`.
+
+**Test.** `git/test/git-pure.test.ts`, `workspace-host/test/git.test.ts`, `evals/test/git.test.ts`.
 
 ### L2. The outbound secret scan matches three encodings (low, open)
 
-E6 finds a secret as it is, percent-encoded, JSON-escaped, in hexadecimal and inside base64 or
-base64url (hexadecimal and JSON escapes since 2026-12-08). A value split across two headers, or a
-compressed body, passes. No path reviewed gives the model, the log or the realm a secret,
-so the scan is a last check against a mistake, not a boundary; [CONTAINMENT.md](CONTAINMENT.md) and
-DESIGN 11 say so.
+**Fault.** E6 looks for each secret's value in outbound requests. It finds the value as it is,
+percent-encoded, JSON-escaped, in hexadecimal and inside base64 or base64url
+(`egress/src/pure/patterns.ts`); the title counts the three it knew when the finding was made. A
+value split across two headers, or a compressed body, passes.
+
+**Open, and not a boundary.** No path reviewed gives the model, the log or the realm a secret, so
+the scan is a last check against a mistake. [CONTAINMENT](CONTAINMENT.md#where-the-secrets-are) and
+[DESIGN 11](DESIGN.md#11-security-model) say so.
 
 ### L3. A relay caller chooses the role and states its usage (low, by design)
 
-A relay call names its role, so a token holder can send as any role with its secrets, and states its
-own usage, so budgets do not bound it. 24.4 says the token must be kept as a credential for these
-rules with these keys.
+**Fault.** A relay call names its role, so a holder of the relay's token can send as any role, with
+that role's secrets; and it states its own usage, so budgets do not bound it.
+
+**By design.** [DESIGN 24.4](DESIGN.md#244-where-secrets-live) says the relay's token must be kept as
+a credential for these rules with these keys.
 
 ### L4. In `Act`, a decided "yes" passes a judged check on text a model wrote (low, by design)
 
-DM7 lets the decision model settle an acceptance check on an answer the agent's model wrote, which
-may carry hostile text addressed to a classifier. 27.1 and 27.5 say to run in shadow mode until
-thresholds are fitted; this is the reason to keep doing so.
+**Fault.** DM7 lets the decision model settle an acceptance check on an answer the agent's model
+wrote, which may carry hostile text addressed to a classifier.
+
+**By design.** 27.1 and 27.5 say to run in shadow mode until thresholds are fitted; this finding is
+the reason to keep doing so.
 
 ## Claims tried and not broken
 
@@ -232,16 +281,16 @@ thresholds are fitted; this is the reason to keep doing so.
 - **The prelude cannot be bypassed from QuickJS**: it deletes the raw host-call globals. Read, not
   attacked (the gap was Python; M1).
 - **Hooks cannot be added, changed or reached by the agent**: they come from configuration and run
-  in a fresh QuickJS instance with no host calls, a constant clock and randomness; a point after an
-  action cannot deny.
+  in a fresh QuickJS instance with no host calls, a constant clock and constant randomness; a point
+  after an action cannot deny.
 - **A decision can only deny or add context at a hook**; configuration refuses any other pairing.
 - **The egress URL parser** refuses IP literals, other ports, userinfo, encoded slashes, dot and
   empty segments for every URL that arrives as text; redirects re-enter the rules and drop
   credentials across hosts (the gap was URLs as parts; M3).
 - **The relay's caller checks**: only the configured app origin, the token compared by digest.
 - **The client server**: every request needs the bearer token; no cookies or cross-origin headers;
-  the web client writes no HTML from data. Found later (2026-12-01): a request target, `Host` or
-  method no URL can be made of ended the process; it is answered 400 now
+  the web client writes no HTML from data. One fault was found after the pass: a request target,
+  `Host` or method from which no URL can be made ended the process. It is answered 400
   (`host-node/test/server-targets.test.ts`).
 - **The browser's two origins**: `connect-src 'none'` on the sandbox origin, the realm's script
   without `'unsafe-eval'`, messages checked by window and origin, secrets in the app origin's
@@ -261,9 +310,8 @@ thresholds are fitted; this is the reason to keep doing so.
 - Resource exhaustion and side channels between processes (out of scope in 11).
 - Supply chain beyond the pinned hashes already checked.
 
-The areas being built during the first pass (the WebSocket transport, shared-library wheels,
-conformance and budgets, the wasmtime and Cloudflare hosts, the evaluation port) were reviewed in the
-second pass.
+The parts being built during this pass (the WebSocket transport, shared-library wheels, conformance
+and budgets, the wasmtime and Cloudflare hosts, the evaluation port) were reviewed in the second.
 
 Checks run: `typecheck` and `check-core.ts` clean; `pnpm run test` 910 tests, three timing failures
 under load that passed alone; `test:deno` 277 of 277; `test:browser` 26 of 27, the failure passing
@@ -271,10 +319,7 @@ when run again; the scripted evaluation 19 of 19; budgets within every limit on 
 
 ## Second pass (after the merge)
 
-Reviewed on 2026-12-01 at `dfc366e`, with the same threat and method: the WebSocket transport, the
-shared-library wheels, the evaluation port, `run_tests`, the CI workflows, and the Cloudflare and
-wasmtime hosts. Two further threats are named where they apply: anyone who can reach a server's
-port (W1, W8), and a candidate commit under evaluation, whose code the agent wrote (W3, W4, W6).
+Reviewed on 2026-12-01 at `dfc366e`, with the same method.
 
 ### What was reviewed
 
@@ -292,143 +337,159 @@ port (W1, W8), and a candidate commit under evaluation, whose code the agent wro
 
 #### W1. One unauthenticated WebSocket could stall the server or fill its memory (medium, fixed)
 
-**The attack.** Before `Hello`, so open to anyone who reaches the port: 80,000 empty continuation
-frames (480 KB) held the event loop for 22 seconds, the cost growing with the square of the count;
-40 MB of unread pings left 33 MB of pongs queued; 200,000 one-byte pieces of a frame cost 2.3 s of
+**Fault.** Before `Hello`, so open to anyone who reaches the port: 80,000 empty continuation frames
+(480 KB) held the event loop for 22 seconds, the cost growing with the square of their count; 40 MB
+of unread pings left 33 MB of pongs queued; 200,000 one-byte pieces of a frame cost 2.3 s of
 copying.
 
-**Done.** A message may arrive in at most 64 frames; a ping is not answered while more than 64 KiB
+**Fix.** A message may arrive in at most 64 frames; a ping is not answered while more than 64 KiB
 waits for that client (RFC 6455 5.5.3); unread bytes gather in a buffer that grows by doubling.
-Tests: `host-node/test/websocket-frames.test.ts`, `websocket-limits.test.ts`. Commit `9aa20e6`.
-Since (2026-12-01), at most sixteen channels may wait for their `Hello`; one more is closed with
-1013 (`evals/test/server-channel.test.ts`). The early calls a waiting channel holds were bounded in
-C1.2, and the HTTP routes' connections since (C1.2).
+Commit `9aa20e6`. At most sixteen channels may wait for their `Hello`; one more is closed with 1013.
+C1.2 bounds the early calls a waiting channel holds, and the HTTP routes' connections.
+
+**Test.** `host-node/test/websocket-frames.test.ts`, `host-node/test/websocket-limits.test.ts`;
+the limit of sixteen, `evals/test/server-channel.test.ts`.
 
 #### W2. A program could leave code in `site-packages` that every later Python program ran (low, fixed)
 
-**The attack.** With a role allowed to write `/`, a program wrote `zz.pth` and `sitecustomize.py`
-into `/.agent/site-packages` and `write_file` added `usercustomize.py`; every later Python program
-in the layer, its forks and the parent after a merge ran them, beyond the realm process's life. A
+**Fault.** With a role allowed to write `/`, a program wrote `zz.pth` and `sitecustomize.py` into
+`/.agent/site-packages`, and `write_file` added `usercustomize.py`. Every later Python program in
+the layer, its forks, and the parent after a merge ran them, beyond the realm process's life. A
 planted library under `.shared-libraries` or a forged `.installed-wheels` record would do the same.
 The shipped configurations grant no write there.
 
-**Done.** `/.agent` is a read-only mount like `/self` and `/tools` for file tools and programs; the
-host's own writes pass through neither. Test: `evals/test/site-packages.test.ts`. Commit `271cd32`.
+**Fix.** `/.agent` is a read-only mount, like `/self` and `/tools`, for file tools and programs; the
+host's own writes go through neither. Commit `271cd32`.
+
+**Test.** `evals/test/site-packages.test.ts`.
 
 #### W3. A candidate can send held-out prompts back to the agent through its own metrics (medium, fixed; files the agent's user leaves outside the harness's directories are the owner's)
 
-**The attack.** The held-out verdict reached the agent as numbers (and as exact fractions in a
+**Fault.** The held-out verdict reached the agent as numbers (and as exact fractions in a
 rejection), and tokens and cost came from the session log the candidate's own code wrote, so a
 candidate could encode a held-out prompt's bytes in a reported token count. Read, not run end to
-end. A second path (third pass): both sides run as one user, and what the base side's held-out runs
-left (request files, sessions, result logs) was readable by the candidate's development runs.
+end. The third pass found a second path: both sides run as one user, and what the base side's
+held-out runs left (request files, sessions, result logs) was readable by the candidate's
+development runs.
 
-**Fixed (2026-12-02).** The verdict gives each held-out metric as `WithinThreshold` or `Regressed`
-only (`pure/verdict.ts`); the numbers stay in the result logs for people. The harness measures
-usage itself: the live relay reads the vendor's token counts and refuses a call it cannot count
+**Fix.** The verdict gives each held-out metric only as `WithinThreshold` or `Regressed`
+(`pure/verdict.ts`); the numbers stay in the result logs, for people. The harness measures usage
+itself: the live relay reads the vendor's token counts and refuses a call it cannot count
 (`harness/live.ts`), a scripted run's replies are counted as the harness gives them
-(`harness/scripted-relay.ts`), and wall time is the harness's clock. Once a run ends its request
+(`harness/scripted-relay.ts`), and wall time is the harness's clock. Once a run ends, its request
 file, session and result logs are closed to the candidate's user (`harness/run.ts`,
-`harness/proposal.ts`). Tests: `evals/test/eval-runner.test.ts` (a candidate doctoring every token
-count gets an honest one's verdict), `evals/test-node/eval-live.test.ts`,
-`evals/test/eval-verdict.test.ts`, `evals/test-node/evaluator-local.test.ts`.
+`harness/proposal.ts`).
 
-**Left.** One bit per evaluation (accepted or not), the name of a regressed metric, and the count of
-held-out runs when too few. Anything the agent's code writes outside the harness's directories
-(`/tmp`, the home directory) persists between runs, sides and Local evaluations; closing that needs
-a fresh user per side and per evaluation, the owner's decision. A crash of the harness leaves its
-current run open.
+**Test.** `evals/test/eval-runner.test.ts` (a candidate that doctors every token count gets an
+honest one's verdict), `evals/test-node/eval-live.test.ts`, `evals/test/eval-verdict.test.ts`,
+`evals/test-node/evaluator-local.test.ts`.
+
+**Left open.** One bit per evaluation (accepted or not), the name of a regressed metric, and the
+count of held-out runs when there are too few. Anything the agent's code writes outside the
+harness's directories (`/tmp`, the home directory) persists between runs, sides and Local
+evaluations; closing that needs a fresh user per side and per evaluation, which is the owner's
+decision. A crash of the harness leaves its current run open.
 
 #### W4. A proposal's candidate ran with the session's secrets in a Local evaluation (medium, fixed in part)
 
-**The attack.** The `Local` evaluator passed the session's environment, the secret store on Node,
+**Fault.** The `Local` evaluator passed the session's environment, which on Node holds the secrets,
 to the harness, which handed it to the candidate's driver, a file a proposal may change: code the
 agent wrote ran with the repository's credential and no network limit.
 
-**Done.** The `proposal` command gives the agent's processes `PATH` and nothing else
-(`agentEnvironment`). Test: `evals/test/eval-proposal-environment.test.ts`. Commit `00ec525`.
+**Fix.** The `proposal` command gives the agent's processes `PATH` and nothing else
+(`agentEnvironment`). Commit `00ec525`.
 
-**Not done.** Under `SameUser` isolation the candidate can still read the session process's
+**Test.** `evals/test/eval-proposal-environment.test.ts`.
+
+**Left open.** Under `SameUser` isolation the candidate can still read the session process's
 environment (`/proc/<pid>/environ`) and the operator's files, with unrestricted network; under
 `OtherUser` the network is still the machine's to restrict. An operator who wants CI's guarantees
 runs the evaluation in CI.
 
 #### W5. The zip reader inflated an entry past the size it states before refusing it (low, fixed)
 
-**The attack.** The verdict artifact's reader compared an entry's size only at the end: 64 MiB of
-zeros stated as 1000 bytes reached the sink. Needs the repository host or its storage.
+**Fault.** The verdict artifact's reader compared an entry's size only at the end: 64 MiB of zeros
+stated as 1000 bytes reached the sink. This needs the repository host or its storage.
 
-**Done.** An entry fails at the first piece past its stated size. Test: `python/test/wheel.test.ts`.
-Commit `145cfcf`.
+**Fix.** An entry fails at the first piece past its stated size. Commit `145cfcf`.
+
+**Test.** `python/test/wheel.test.ts`.
 
 #### W6. The evaluation workflow installed the candidate before closing the protected checkout to it (low, fixed)
 
-**The attack.** In `evaluate.yml` the candidate's dependencies were installed as its user before
-the held-out tasks were closed to it, and pnpm 10 runs the pnpm version the project names
+**Fault.** In `evaluate.yml` the candidate's dependencies were installed, as its user, before the
+held-out tasks were closed to it, and pnpm 10 runs the pnpm version the project names
 (`manage-package-manager-versions`), so the candidate chose a program that ran while the held-out
 tasks were readable.
 
-**Done.** The checkout is closed first, and the install passes
-`--config.manage-package-manager-versions=false`. Test: `evals/test/evaluator-actions.test.ts`
-(the workflow itself has not run). Commit `116fd55`.
+**Fix.** The checkout is closed first, and the install passes
+`--config.manage-package-manager-versions=false`. Commit `116fd55`.
+
+**Test.** `evals/test/evaluator-actions.test.ts`. The workflow itself has not run.
 
 #### W7. A pull request's own workflows can post a passing protected-path check (low, open: needs the owner)
 
-`protected-paths.yml` and `ci.yml` run on `pull_request` with the pull request's own workflow files.
-A branch in this repository can edit `protected-paths.yml` to pass, or add a workflow asking for
-`checks: write` that posts a passing check under the job's name; a required check pinned to the
-GitHub Actions app cannot tell them apart. Both edits touch a protected path, so
-`.github/CODEOWNERS` (generated from the protected list, read from the base branch) asks the owner
-to review; GitHub enforces that only where a ruleset requires code-owner review. Needs a person who
-can push a branch, or the repository credential; the agent's proposals cannot. Not tried. The fix
-is a ruleset requiring code-owner review and the protected-path check: repository settings, the
-owner's. `pull_request_target` would close the first edit but runs the base workflow with a write
-token on fork pull requests, and is not used.
+**Fault.** `protected-paths.yml` and `ci.yml` run on `pull_request` with the pull request's own
+workflow files. A branch in this repository can edit `protected-paths.yml` to pass, or add a
+workflow asking for `checks: write` that posts a passing check under the job's name; a required
+check pinned to the GitHub Actions app cannot tell them apart. This needs a person who can push a
+branch, or the repository credential; the agent's proposals cannot. Not tried.
+
+**Open: needs the owner.** Both edits touch a protected path, so `.github/CODEOWNERS`, generated
+from the protected list and read from the base branch, asks the owner to review; GitHub enforces
+that only where a ruleset requires code-owner review. The fix is a ruleset requiring code-owner
+review and the protected-path check: repository settings, which are the owner's.
+`pull_request_target` would close the first edit, but it runs the base workflow with a write token
+on fork pull requests, and is not used.
 
 #### W8. The Cloudflare host served every client with no token (high on a deployment, fixed)
 
-**The attack.** The agent object accepted any WebSocket to `/sessions/<name>/connect` and served
-every call: no token, no `Origin` check. Nothing was deployed, so it was latent.
+**Fault.** The agent object accepted any WebSocket to `/sessions/<name>/connect` and served every
+call: no token, no `Origin` check. Nothing was deployed, so it was latent.
 
-**Done.** A `CLIENT_TOKEN` binding (at least 32 characters); the first message must be `Hello`
-with the token, compared by digest, else the socket closes with 1008; the session opens only after
-it; another origin is refused with 403. Since the third pass, a socket must say `Hello` within ten
-seconds and at most sixteen wait at once (one more is refused with 503). Test:
-`host-cloudflare/test-workerd/m5.test.ts`. Commit `2b961ac`.
+**Fix.** A `CLIENT_TOKEN` binding of at least 32 characters. The first message must be `Hello`
+with the token, compared by digest, or the socket closes with 1008; the session opens only after
+it; another origin is refused with 403. A socket must say `Hello` within ten seconds, and at most
+sixteen wait at once (one more is refused with 503). Commit `2b961ac`.
+
+**Test.** `host-cloudflare/test-workerd/m5.test.ts`.
 
 #### W9. A wasmtime component could attach any SQLite file by its path (low, fixed)
 
-**The attack.** A component runs whole statements through the `sql` import, and `ATTACH` opened
-the agent's `session.sqlite` from the realm's connection; `VACUUM INTO` wrote outside its
-directory. The realm runs no untrusted code on this host yet, so the containment claim failed, not
-a reachable hole.
+**Fault.** A component runs whole statements through the `sql` import, and `ATTACH` opened the
+agent's `session.sqlite` from the realm's connection; `VACUUM INTO` wrote outside its directory.
+The realm runs no untrusted code on this host, so a containment claim failed but no hole was
+reachable.
 
-**Done.** Every connection has an authorizer that denies `ATTACH` and `DETACH`. Test:
-`host-wasmtime/test-wasmtime/wasmtime.test.ts`. Commit `359d9d1`.
+**Fix.** Every connection has an authorizer that denies `ATTACH` and `DETACH` (`VACUUM INTO`
+attaches its target). Commit `359d9d1`.
+
+**Test.** `host-wasmtime/test-wasmtime/wasmtime.test.ts`.
 
 #### W10. A CI verdict is matched to the evaluation by its two commits only (low, fixed)
 
-The session took the newest dispatched `evaluate.yml` run whose title and verdict named the
-candidate and the base, so a run for the same commits with another target metric or selection was
-taken as this evaluation's. Starting one needs workflow rights or the repository credential.
+**Fault.** The session took the newest dispatched `evaluate.yml` run whose title and verdict named
+the candidate and the base, so a run for the same commits with another target metric or selection
+was taken as this evaluation's. Starting one needs workflow rights or the repository credential.
 
-**Done.** The run's title names every input the workflow is started with, and the session finds
-its run by the title its own inputs give (`runtime/src/evaluation/github-actions.ts`
-`evaluationRunTitle`). The title is made by the default branch's workflow, and the verdict is read
-from that run's own artifact, so the verdict's format did not need to change. The workflow's first
-step fails a run whose inputs hold white space or are not of their form, so no inputs that succeed
-spell another run's title. That step could never have passed: its check that a target is named
-exactly when a base is was a syntax error in bash, so every run failed at once. Tests:
-`evals/test/evaluator-actions.test.ts` (a run of the same commits with another target, layers or
-run count is not taken, and the session starts its own; the step, run by bash, takes the inputs
-the evaluator sends and refuses the others; both fail on the code before).
+**Fix.** The run's title names every input the workflow is started with, and the session finds its
+run by the title its own inputs give (`evaluationRunTitle` in
+`runtime/src/evaluation/github-actions.ts`). The title is made by the default branch's workflow,
+and the verdict is read from that run's own artifact, so the verdict's format did not change. The
+workflow's first step fails a run whose inputs hold white space or are not of their form, so no
+inputs that succeed spell another run's title. That step had never passed: its check that a target
+is named exactly when a base is was a syntax error in bash, so every run failed at once.
+
+**Test.** `evals/test/evaluator-actions.test.ts`: a run of the same commits with another target,
+layers or run count is not taken, and the session starts its own; the step, run by bash, takes the
+inputs the evaluator sends and refuses the others. Both fail on the code before.
 
 ### Claims tried and not broken
 
 - **The WebSocket framing**: malformed frames, lengths, close codes and text that is not UTF-8 end
   the connection with the right code.
 - **`Hello` and the token**: nothing but `Hello` is read first; the token is compared by digest and
-  at least 32 characters; a silent client is closed after ten seconds; the web client keeps the
+  is at least 32 characters; a silent client is closed after ten seconds; the web client keeps the
   token in session storage, not the address. The `Origin` check compares with the request's own
   `Host`, so DNS rebinding passes it; the token stops that page, as the design intends.
 - **Wheels**: hashes checked on download and in the realm; entry names that would leave
@@ -444,19 +505,21 @@ the evaluator sends and refuses the others; both fail on the code before).
   its rules found only the file calls (`read`, `stat`, `list`, `write`, `mkdir`, `remove`,
   `rename`), each through the run's guarded view: a path outside the role's rules is not there and
   cannot be written, and what a test writes is a change of the run like any other tool's
-  (`evals/test/run-tests.test.ts`). `node:child_process`, `node:net`, `node:http` and
-  `node:worker_threads` fail at import; the engine has no other way out.
-- **CI jobs and tokens**: no job in `ci.yml` names a secret and its token can only read; the
+  (`evals/test/run-tests.test.ts`). `node:net` and `node:http` fail at import; `node:child_process`,
+  `node:cluster` and `node:worker_threads` load, and starting a process or a thread throws
+  (`workspace-host/test/test-runner-node.test.ts`). The engine has no other way out.
+- **CI jobs and tokens**: no job in `ci.yml` names a secret, and its token can only read; the
   labelling job runs the base branch's code; the evaluation's key is used only in the two harness
   steps.
-- **The Cloudflare realm**: the facet has `globalOutbound: null`, no bindings, a start-up self-check
-  (S6), and the platform refuses code from text, so H1's route is closed. The egress Worker alone
-  holds secrets and the network. Read, not attacked.
+- **The Cloudflare realm**: the facet has `globalOutbound: null`, no bindings and a start-up
+  self-check (S6), and the platform refuses code from text, so H1's route is closed. The egress
+  Worker alone holds secrets and the network. Read, not attacked.
 - **The wasmtime components**: only the agent imports `wasi:http`, and its global `fetch` is
   replaced by one that refuses; neither gets a directory, variable or arguments.
-- **What each new host's realm can read**: Cloudflare, its modules and its facet's storage;
+- **What each new host's realm can read**: on Cloudflare, its modules and its facet's storage; on
   wasmtime, its own database (since W9).
-- **L4 on every host**: `checkDelegatedEgress` runs inside `parseConfig`, which every host uses.
+- **Requirement L4 on every host**: `checkDelegatedEgress` (M5) runs inside `parseConfig`, which
+  every host uses.
 
 ### Not tried
 
@@ -473,9 +536,9 @@ Checks run at `11d5a64`, on a quiet machine: `typecheck` and `check-core.ts` cle
 `test:wasmtime` 6 of 6; the scripted evaluation 19 of 19. Each regression test failed on the code
 before its fix, except W4's and W6's, whose tests could not run there. Budgets were not run.
 
-After this pass, on 2026-12-01, every action in the three workflows was pinned to a full commit
-id, and the protected-path check also runs when a pull request is edited (a changed base branch is
-an edit). Read, not run on GitHub.
+After the pass, every action in the workflows was pinned to a full commit id, and the protected-path
+check also runs when a pull request is edited (a changed base branch is an edit). Read, not run on
+GitHub.
 
 ## Third pass (C1, 2026-12-02)
 
@@ -490,64 +553,70 @@ claim was attacked with a program or a test against the real components, on Node
 
 #### C1.1. A named sandbox's directory was not checked to be its user's (medium, fixed)
 
-**The attack.** In a directory of sandboxes others may write (a shared `/tmp/sandboxes`), another
-user could make `<name>/` first with their own process on the socket, and the session joined it,
-sending it every program and believing its answers. An existing directory also kept whatever mode
-it had.
+**Fault.** In a directory of sandboxes others may write (a shared `/tmp/sandboxes`), another user
+could make `<name>/` first, with their own process on the socket; the session joined it, sent it
+every program and believed its answers. An existing directory also kept whatever mode it had.
 
-**Done.** Before a session joins, before `fwa sandbox` asks a sandbox anything, and before the
+**Fix.** Before a session joins, before `fwa sandbox` asks a sandbox anything, and before the
 sandbox's process serves, the sandbox's directory must be no symbolic link, owned by this user, and
 closed to others. `create` and `start` also require the directory of sandboxes to be owned by this
-user or root and not writable by others unless sticky (`host-node/src/sandbox/sandbox-ownership.ts`).
-On Deno the launcher grants `--allow-sys=uid` for this. Test:
-`host-node/test-node/sandbox-socket.test.ts`.
+user or root, and not writable by others unless sticky
+(`host-node/src/sandbox/sandbox-ownership.ts`). On Deno the launcher grants `--allow-sys=uid` for
+this.
 
-**Not done.** The check and the connection are two steps, so in a writable directory that is not
+**Test.** `host-node/test-node/sandbox-socket.test.ts`.
+
+**Left open.** The check and the connection are two steps, so in a writable directory that is not
 sticky a user could swap the directory between them; a session on Deno cannot read the outer
 directory to see that it is one. Directories above the directory of sandboxes are not checked. The
 operator avoids both by keeping sandboxes under their own home.
 
 #### C1.2. The calls sent before the token were limited only in number (low, fixed)
 
-W1 left each waiting channel 64 early calls of up to 1 MiB each, held while its token is checked.
+**Fault.** W1 left each channel waiting for its token 64 early calls of up to 1 MiB each, held while
+the token is checked. Any number of connections could also be opened to the HTTP routes, each
+holding a socket and its buffers.
 
-**Done.** The early calls together may come to at most 1 MiB of characters; one more closes the
-channel with a policy violation (`runtime/src/client/client-channel.ts`). Test:
-`evals/test/server-channel.test.ts`.
-
-**Done (2026-12-11): a limit on the HTTP routes' connections.** Any number of connections could be
-opened to the HTTP routes, each holding a socket and its buffers. Now the server of `fwa serve`,
-`serve --sessions`, `fwa relay`, `fwa egress serve` and the browser host's servers holds at most
+**Fix.** The early calls together may come to at most 1 MiB of characters; one more closes the
+channel with a policy violation (`runtime/src/client/client-channel.ts`). The servers of
+`fwa serve`, `serve --sessions`, `fwa relay`, `fwa egress serve` and the browser host hold at most
 `server.maxConnections` connections at once, a required setting of the configuration and of the
-relay's file. One more is answered `503 Service Unavailable` with a body saying why and closed
-before its request is read; each refusal is counted in `fwa.server.connections.refused` and the
-first of a run of refusals is logged as a warning. A WebSocket whose client closes its side is now
-closed, so a half-closed channel no longer holds a place (`host-node/src/server/server.ts`,
-`host-node/src/websocket/websocket.ts`). Test: `host-node/test/server-connections.test.ts`, on Node
-and Deno. **Not done:** slow clients can still take every place until they are closed, and how
-long a connection may take to send its request is left to `node:http`'s own timeouts (Deno's may not
-apply them); the Cloudflare host does not read the setting, its connections being the platform's.
+relay's file. One more is answered `503 Service Unavailable`, with a body saying why, and closed
+before its request is read; each refusal is counted in `fwa.server.connections.refused`, and the
+first of a run of refusals is logged as a warning. A WebSocket whose client closes its side is
+closed, so a half-closed channel holds no place (`host-node/src/server/server.ts`,
+`host-node/src/websocket/websocket.ts`).
+
+**Test.** `evals/test/server-channel.test.ts`; `host-node/test/server-connections.test.ts`, on Node
+and Deno.
+
+**Left open.** Slow clients can still take every place until they are closed, and how long a
+connection may take to send its request is left to `node:http`'s own timeouts, which Deno may not
+apply. The Cloudflare host does not read the setting; its connections are the platform's.
 
 #### C1.3. The vendors' SDKs read variables of their own (low, fixed)
 
-Both SDKs read variables when a client is made: custom headers (`ANTHROPIC_CUSTOM_HEADERS`,
-`OPENAI_CUSTOM_HEADERS`), `OPENAI_ORG_ID`, `OPENAI_PROJECT_ID`, a log level and others. Keys and
-base addresses are passed explicitly. On Node a header set in the operator's shell is added to every
-model request, outside the egress bindings and unseen by `fwa policy`; on Deno the guard makes
-ungranted variables read as unset.
+**Fault.** Both SDKs read variables when a client is made: custom headers
+(`ANTHROPIC_CUSTOM_HEADERS`, `OPENAI_CUSTOM_HEADERS`), `OPENAI_ORG_ID`, `OPENAI_PROJECT_ID`, a log
+level and others; only keys and base addresses were passed explicitly. On Node a header set in the
+operator's shell was added to every model request, outside the egress bindings and unseen by
+`fwa policy`. On Deno the launcher's guard makes ungranted variables read as unset.
 
-**Done (fourth pass).** The adapters pass every option the SDKs would otherwise read from a variable
+**Fix (fourth pass).** The adapters pass every option the SDKs would otherwise read from a variable
 (organization, project, admin and webhook keys, log level), and the Node command line removes
 `ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS`, which no option overrides, before any client
-is made, and says so (`host-node/src/cli/vendor-environment.ts`). Tests:
-`host-node/test/vendor-environment.test.ts`, `provider-openai/test/adapter.test.ts`.
+is made, and says so (`host-node/src/cli/vendor-environment.ts`).
+
+**Test.** `host-node/test/vendor-environment.test.ts`, `provider-openai/test/adapter.test.ts`.
 
 #### C1.4. The sandbox's socket buffers a line without limit (low, accepted)
 
-The sandbox's process and the session read the socket a line at a time, with no limit on a line.
-Only the sandbox's user can connect, so this is that user's processes filling one of their own.
-Accepted in the fourth pass: under the threat the model cannot connect to the socket, since the
-confined realm cannot open it, and the lines on it are made by the session and the sandbox's process.
+**Fault.** The sandbox's process and the session read the socket a line at a time, with no limit on
+a line's length.
+
+**Accepted (fourth pass).** Only the sandbox's user can connect, so this is that user's processes
+filling one of their own. Under the threat the model cannot connect, since the confined realm cannot
+open the socket, and the lines on it are made by the session and the sandbox's process.
 
 ### Claims tried and not broken
 
@@ -564,17 +633,14 @@ confined realm cannot open it, and the lines on it are made by the session and t
   code from text. Each was refused by the permission model on Node and Deno; with the confinement
   weakened in a test, the checks it no longer held failed.
 
-Each fix above has its regression test, and the full suites were run after them.
-
 ## Fourth pass (F4, D4, E4, 2026-12-08)
 
 ### What was reviewed
 
-What was built after the third pass, at `6a97c08`, in three slices with the same threat and
-method. Each finding below was reproduced with a test or a program against the real components:
-real sessions with the scripted model, the stand-in decision service behind the real egress proxy,
-the core's test driver, and git 2.43 on the host. One further threat is named where it applies:
-another user on the same machine (F4.2).
+What was built after the third pass, at `6a97c08`, in three slices, with the same threat and method.
+Each finding was reproduced with a test or a program against the real components: real sessions
+with the scripted model, the stand-in decision service behind the real egress proxy, the core's
+test driver, and git 2.43 on the host.
 
 | Area | Design | Code read |
 |---|---|---|
@@ -586,8 +652,8 @@ another user on the same machine (F4.2).
 
 #### F4.1. An export wrote agent-made files into `.git` and into directories git ignores (high, fixed)
 
-**The attack.** With only `write_file`, the agent writes `/workspace/.git/commondir` holding `x`,
-and `/workspace/.git/x/config` with `[core] fsmonitor = "<command>"` (and a file each under
+**Fault.** With only `write_file`, the agent writes `/workspace/.git/commondir` holding `x`, and
+`/workspace/.git/x/config` with `[core] fsmonitor = "<command>"` (and a file each under
 `.git/x/objects/` and `.git/x/refs/`). An import never copies `.git`, so on the host each of these
 paths is absent, and `fwa export --to` wrote them: it checked only that it overwrote no changed file
 and wrote through no link. The user's next `git status` in the checkout ran the command, since git
@@ -595,156 +661,168 @@ reads its configuration from the common directory. The same export wrote new fil
 directories that were never imported, such as `.venv/lib/site-packages/zz.pth`, which runs on every
 Python start in that environment. Neither change showed in `git status`, and the command line said
 only how many files it wrote. A model driving `fwa mcp serve --project` from another harness could
-do the same, since that flow ends in `fwa export --to` (INTEROP). `--patch` was safe through
-`git apply`, which refuses such paths, but not through `patch`.
+do the same, since that flow ends in `fwa export --to` ([INTEROP](INTEROP.md)). `--patch` was safe
+through `git apply`, which refuses such paths, but not through `patch`.
 
-**Done.** Both kinds of export leave out a path with a `.git` component in any spelling a file
-system takes for it (any case and composition, code points HFS+ ignores, trailing dots and spaces,
+**Fix.** Both kinds of export leave out a path with a `.git` component in any spelling a file system
+takes for it (any case and composition, code points HFS+ ignores, trailing dots and spaces,
 `git~1`), and `--to` leaves out a path the directory's `.gitignore` files ignore as they are when it
-runs; the export lists what it left out and why (`host-node/src/project/scan.ts` `isGitName`,
-`importLeavesOut`). Test: `evals/test/checkout.test.ts`.
+runs. The export lists what it left out and why (`isGitName` and `importLeavesOut` in
+`host-node/src/project/scan.ts`).
+
+**Test.** `evals/test/checkout.test.ts`.
 
 #### F4.2. Session directories and their stores were readable by other local users (low to medium, fixed)
 
-**The attack.** Another user on the machine. A session's directory, its workspace and the
-directory of sessions were made with the umask, so under 022 the log (the conversation, tool results
-and the user's terminal history), and the workspace's store with every imported file, were readable
-by anyone who could reach the parent: a home directory open to others, or sessions under `/tmp`.
-The design kept signals (0700) and named sandboxes (0700) private, but not the log they come from.
-By reading the code: the directory of sessions was not checked as C1.1 checks a directory of
-sandboxes, `pins.json` was written through a predictable partial file that would follow a link
-left there, and a store's recorded workspace name was not checked as a name a page sends.
+**Fault.** Under the threat of another user on the machine: a session's directory, its workspace
+and the directory of sessions were made with the umask, so under 022 the log (the conversation,
+tool results and the user's terminal history) and the workspace's store, with every imported file,
+were readable by anyone who could reach the parent: a home directory open to others, or sessions
+under `/tmp`. Signals (0700) and named sandboxes (0700) were private, but not the log they come
+from. Found by reading the code: the directory of sessions was not checked as C1.1 checks a
+directory of sandboxes, `pins.json` was written through a predictable partial file that would follow
+a link left there, and a store's recorded workspace name was not checked as a name a page sends.
 
-**Done.** The directory of sessions, each session's directory and its workspace are made 0700,
-and an existing one open to others is closed; a directory of sessions others may write and that is
-not sticky is refused; `pins.json` is written as a new file, never through a link; and the
-workspace name a store records is checked like one a page sends
-(`host-node/src/session/private-directory.ts`, `server/home.ts`). Test:
-`evals/test/server-home.test.ts`.
+**Fix.** The directory of sessions, each session's directory and its workspace are made 0700, and
+an existing one open to others is closed; a directory of sessions others may write and that is not
+sticky is refused; `pins.json` is written as a new file, never through a link; and the workspace
+name a store records is checked like one a page sends
+(`host-node/src/session/private-directory.ts`, `server/home.ts`).
+
+**Test.** `evals/test/server-home.test.ts`.
 
 #### D4.1. A state padded past the decision service's limit passed every gate (medium, fixed)
 
-**The attack.** The model makes a call's state larger than `maxStateBytes`, for example
+**Fault.** The model makes a call's state larger than `maxStateBytes`, for example
 `rm -rf …; : <49 KB of padding>`. Nothing was sent, the outcome was Undecided (StateTooLarge), and
 Undecided allowed the call, even in `Act` with `whenUnavailable: "Stop"`, which applied only to
 Unavailable. A judged end check was passed the same way by padding the final answer, and a tool
 result over the limit, which is most fetched pages, was never screened. The limit was visible in
 `self_config`.
 
-**Done.** A state over the limit is no answer, so the point's `whenUnavailable` governs it (27.3,
-DM6). Test: `evals/test/decisions.test.ts`.
+**Fix.** A state over the limit is no answer, so the point's `whenUnavailable` governs it (27.3,
+DM6).
+
+**Test.** `evals/test/decisions.test.ts`.
 
 #### D4.2. Repeating a denied call until the hook's budget was spent got it through (low, fixed)
 
-**The attack.** Once a hook's budget of acted answers for the user turn (27.4) was spent, the hook
-was asked in shadow, so the same call made budget + 1 times ran. R1's bound on denials (12 in the
+**Fault.** Once a hook's budget of acted answers for the user turn (27.4) was spent, the hook was
+asked in shadow, so the same call made budget + 1 times ran. R1's bound on denials (12 in the
 example) was above the budget (3), and the example put the budgeted gate on `git_push`, which leaves
 the sandbox, so a wrong pass could not be rewound (S5).
 
-**Done.** A budget counts distinct calls and briefs: a call the hook already denied in the user
-turn is asked about in the hook's own mode and denied again, spending nothing. Test:
-`evals/test/decision-probes.test.ts`.
+**Fix.** A budget counts distinct calls and briefs: a call the hook already denied in the user turn
+is asked about in the hook's own mode and denied again, spending nothing.
+
+**Test.** `evals/test/decision-probes.test.ts`.
 
 #### D4.3. An agent could read the probability its call got, the thresholds and the budget (low, fixed)
 
-**The attack.** `self_events` returned `decision` events whole (the yes probability, thresholds,
-mode, budget), and `self_config` showed the thresholds, the budget and the state's limit. The model
-could change a call a little at a time and climb below `noAtMost`, with shadow mode telling it what
-`Act` would do. 27.1 notes no study tried an adaptive attacker; this gave one its signal.
+**Fault.** `self_events` returned `decision` events whole (the yes probability, thresholds, mode,
+budget), and `self_config` showed the thresholds, the budget and the state's limit. The model could
+change a call a little at a time and climb below `noAtMost`, with shadow mode telling it what `Act`
+would do. 27.1 notes that no study tried an adaptive attacker; this gave one its signal.
 
-**Done.** `self_config`, `self_state` and `self_events` show which hook asked and what it did, and
-no probability, threshold, budget or limit (`runtime/src/session/self-view.ts`). Test:
-`evals/test/decisions.test.ts`.
+**Fix.** `self_config`, `self_state` and `self_events` show which hook asked and what it did, and no
+probability, threshold, budget or limit (`runtime/src/session/self-view.ts`).
+
+**Test.** `evals/test/decisions.test.ts`.
 
 #### D4.4. Mail from a child reopened a completed root with every per-user-turn bound reset (low, fixed)
 
-**The attack.** Any mail to a root stopped as Completed opened a turn as a new user turn, which
-reset the model turns, the wall time, R1's denials, the stop denials and the hook budgets. A child
-that kept sending mail gave the model unbounded "user turns" from one user message, bounded only by
-the session's limits, and with D4.3 unbounded probing of a gate.
+**Fault.** Any mail to a root stopped as Completed opened a turn as a new user turn, which reset the
+model turns, the wall time, R1's denials, the stop denials and the hook budgets. A child that kept
+sending mail gave the model unbounded "user turns" from one user message, bounded only by the
+session's limits, and with D4.3 unbounded probing of a gate.
 
-**Done.** A turn that mail opens goes on with the user turn that set its children going; only the
-user's message starts a user turn. The wall time is counted from the reopening. Test:
-`core/test/subagents.test.ts`.
+**Fix.** A turn that mail opens goes on with the user turn that set its children going; only the
+user's message starts a user turn. The wall time is counted from the reopening.
+
+**Test.** `core/test/subagents.test.ts`.
 
 #### D4.5. Plan tasks and workflow nodes were not counted against `spawnsPerAgent` (low, fixed)
 
-**The attack.** A plan's workflow was counted once when it was made; the tasks it handed on, and a
+**Fault.** A plan's workflow was counted once when it was made; the tasks it handed on, and a
 workflow's nodes, were not, so with `spawnsPerAgent` 1 a lead ran 20 tasks at once. The budget still
 bounded the spend, but not how many agents and realms ran together, against 20.8.
 
-**Done.** Each agent an agent starts counts: a plan's workflow and each task it hands on, a
-workflow and each of its nodes; a task past the bound is not handed on. Test:
-`core/test/subagents.test.ts`.
+**Fix.** Each agent an agent starts counts: a plan's workflow and each task it hands on, a workflow
+and each of its nodes; a task past the bound is not handed on.
+
+**Test.** `core/test/subagents.test.ts`.
 
 #### E4.1. A second credential minted from the repository credential's key passed X7 (medium, fixed; needs an operator's mistake)
 
-**The attack.** Same class as M4. The repository's credential is a GitHub App installation, never
+**Fault.** The same class as M4. The repository's credential is a GitHub App installation, never
 handed out. A second credential minted from the same App key, with `contents: write`, bound at the
 git host (not the API host, where it is refused) for the lead and handed out to it, was accepted:
 X7's and DM3's checks keyed on the binding's secret id, and two credentials minted from one input
 were never compared. The lead could push to any branch of the agent's own repository.
 
-**Done.** Two credentials minted from one GitHub App key, or one client secret, are one credential
+**Fix.** Two credentials minted from one GitHub App key, or one client secret, are one credential
 to every check that a credential is one role's alone (X7, DM3), since either can be given what the
-other has (`core/src/domain/egress.ts` `sameSecretSource`). Test: `self/test/rules.test.ts`.
+other has (`sameSecretSource` in `core/src/domain/egress.ts`).
+
+**Test.** `self/test/rules.test.ts`.
 
 #### E4.2. A process started again does not know the tokens an earlier one handed out (low, fixed)
 
-A handed-out token is known to the proxy that minted it, for as long as it runs. A session opened
-again, a relay started again, or another session in the same named sandbox does not look for it or
-redact it, so for the rest of its hour the token can be sent in plain text to any host the role's
-rules allow. 24.3 already accepts that a role holding the token can get it out in an encoding the
-scan does not know, so this is low.
+**Fault.** A handed-out token is known to the proxy that minted it, for as long as that proxy runs.
+A session opened again, a relay started again, or another session in the same named sandbox did not
+look for it or redact it, so for the rest of its hour the token could be sent in plain text to any
+host the role's rules allow. [24.3](DESIGN.md#243-secrets-e4-to-e7) already accepts that a role
+holding the token can get it out in an encoding the scan does not know, so this is low.
 
-**Done, for a session opened again.** Opening a session reads its logs once, for the budgets used
-(E9) and now also for every `credential_token` answer. The new proxy's mint holds each token that
-has not expired, as if it had made it, so that it is looked for and redacted; it is never attached
-to a request (`runtime/src/session/usage.ts` `recordedEgress`, `egress/src/proxy/mint.ts`
-`remember`). Tests: `evals/test/handed-out.test.ts` (a session opened again refuses to send the
-token to a host its credential does not cover; it went out before the fix) and
-`egress/test/credentials.test.ts`.
+**Fix.**
 
-**Done, for a relay and for another session in a named sandbox.** A relay (`fwa relay`, the
-browser's relay, the Cloudflare egress Worker, whose isolate can be started again at any time)
-reads no log, and must not take a list of tokens from the host it serves on trust, which could
-name a stored secret's value as one and so let it be carried. Each token is now sealed when it is
-handed out: an HMAC-SHA256 keyed with what its credential is minted from, over the credential, the
-token and its expiry (`egress/src/proxy/seal.ts`). The answer to `credential_token` and the log
-carry the seal; the session sends its live tokens with every relay call (relay protocol 5); a named
-sandbox passes each to its other sessions and keeps it in `sandbox.sqlite` until it expires
-(sandbox protocol 4). A proxy holds a token only if its seal checks out against a credential it
-has (`egress/src/proxy/proxy.ts` `remember`). Tests: `egress/test/credentials.test.ts` (a forged
-seal, one made with another key, one moved to another token or expiry are refused, and a stored
-secret's value is still refused; a relay started again redacts a token handed out through the one
-before), `host-node/test-node/sandbox-process.test.ts` and `evals/test-node/handed-out-sandbox.test.ts`
-(a token handed out in one session of a named sandbox is kept from a host by another session; it went out
-before the fix). A token in a log written before seals, or one whose credential is no longer
+- *A session opened again* reads its logs once, for the budgets used (E9) and for every
+  `credential_token` answer. Its new proxy's mint holds each token that has not expired, as if it
+  had made it, so that it is looked for and redacted; it is never attached to a request
+  (`recordedEgress` in `runtime/src/session/usage.ts`, `remember` in `egress/src/proxy/mint.ts`).
+- *A relay* (`fwa relay`, the browser's relay, the Cloudflare egress Worker, whose isolate can be
+  started again at any time) *or another session in a named sandbox* reads no log, and must not
+  take a list of tokens on trust from the host it serves, which could name a stored secret's value
+  as a token and so let it be carried. So each token is sealed when it is handed out: an
+  HMAC-SHA256 keyed with what its credential is minted from, over the credential, the token and its
+  expiry (`egress/src/proxy/seal.ts`). The answer to `credential_token` and the log carry the seal;
+  the session sends its live tokens with every relay call (relay protocol 5); a named sandbox passes
+  each to its other sessions and keeps it in `sandbox.sqlite` until it expires (sandbox protocol 4).
+  A proxy holds a token only if its seal checks out against a credential it has (`remember` in
+  `egress/src/proxy/proxy.ts`).
+
+**Test.** `evals/test/handed-out.test.ts`: a session opened again refuses to send the token to a
+host its credential does not cover. `egress/test/credentials.test.ts`: a forged seal, one made with
+another key, and one moved to another token or expiry are refused; a stored secret's value is still
+refused; a relay started again redacts a token handed out through the one before.
+`host-node/test-node/sandbox-process.test.ts` and `evals/test-node/handed-out-sandbox.test.ts`: a
+token handed out in one session of a named sandbox is kept from a host by another session. The
+token went out before the fix in `handed-out.test.ts` and `handed-out-sandbox.test.ts`.
+
+**Left open.** A token in a log written before seals, or one whose credential is no longer
 configured, is not held: its seal cannot be checked.
 
 #### E4.3. A decision about an agent holding a handed-out token was refused, and a gate passed (low, fixed)
 
-**The attack.** `mayCarry` let a request carry a handed-out token only for a role it was handed
-to, but a decision is asked as the decision service's own role (DM3). A tool call whose arguments
-held the token made the decision request carry it, the proxy refused it as carrying a secret, and a
-gate whose `whenUnavailable` is `Undecided` passed. 24.3 said the decision service may carry it.
+**Fault.** `mayCarry` let a request carry a handed-out token only for a role it was handed to, but a
+decision is asked as the decision service's own role (DM3). A tool call whose arguments held the
+token made the decision request carry it, the proxy refused it as carrying a secret, and a gate
+whose `whenUnavailable` is `Undecided` passed. 24.3 said the decision service may carry it.
 
-**Done.** A decision request may carry a token that is handed out; only the session makes one, to
-its service's one endpoint (`egress/src/pure/secrets.ts`). Test:
-`egress/test/credentials.test.ts`.
+**Fix.** A decision request may carry a token that is handed out; only the session makes one, to
+its service's one endpoint (`egress/src/pure/secrets.ts`).
+
+**Test.** `egress/test/credentials.test.ts`.
 
 #### E4.4. A 401 to a fresh token minted a new token for every request (low, fixed)
 
-When every upstream answer was 401, each request minted a token, each live at the upstream for an
-hour, and the patterns the proxy scans for grew with each. Budgets bounded it.
+**Fault.** When every upstream answer was 401, each request minted a token, each live at the
+upstream for an hour, and the patterns the proxy scans for grew with each. Budgets bounded it.
 
-**Done.** A token refused within a minute of being minted is kept, since a new one would be refused
-for the same reason; one refused later is replaced (`egress/src/proxy/mint.ts`). Test:
-`egress/test/credentials.test.ts`.
+**Fix.** A token refused within a minute of being minted is kept, since a new one would be refused
+for the same reason; one refused later is replaced (`egress/src/proxy/mint.ts`).
 
-#### The third pass's open findings
-
-C1.3 is fixed and C1.4 is accepted; their sections above say how.
+**Test.** `egress/test/credentials.test.ts`.
 
 ### Claims tried and not broken
 
@@ -765,8 +843,9 @@ C1.3 is fixed and C1.4 is accepted; their sections above say how.
   server cannot shadow a built-in, and its descriptions, pages and answers are bounded.
 - **No structural forgery of a decision's state**: each adapter sends the state as structured data
   apart from the instructions, so a part cannot add a named part, a fact or the output schema;
-  semantic injection remains, by design (27.1, L4). A malformed or hostile answer (out of range,
-  unasked, repeated, missing, another model, cut short) never decides; only `whenUnavailable` does.
+  semantic injection remains, by design (27.1, finding L4). A malformed or hostile answer (out of
+  range, unasked, repeated, missing, another model, cut short) never decides; only
+  `whenUnavailable` does.
 - **No tool reaches the decision settings**: they change only through the client protocol, and a
   child's come from the session, not its brief.
 - **Plans**: a task handed on cannot change, a cancelled one stays cancelled, each share is checked
@@ -778,7 +857,7 @@ C1.3 is fixed and C1.4 is accepted; their sections above say how.
 - **The demo**: the realm runs in a sandboxed frame and a Worker with `connect-src 'none'`.
 - **Role forging for a hand-out**: `credential_token` passes the actor's own role, the proxy refuses
   a role not handed the credential, a child cannot be handed what its parent lacks, and a relay
-  `HandOut` names a role only for a holder of the relay's token (L3).
+  `HandOut` names a role only for a holder of the relay's token (finding L3).
 - **A token stays inside its binding**: the binding is chosen again on every hop and the token is
   never carried across a redirect; `%2e%2e` is resolved before matching, `//`, `%2F` and a host with
   a trailing dot are refused, path case is compared exactly, and rules and `Only` scopes both ignore
@@ -788,8 +867,8 @@ C1.3 is fixed and C1.4 is accepted; their sections above say how.
   secret; the exchange's answer is never passed on. In a real session a handed-out token put into
   failing tool calls reached the log, by design, and not the signals.
 - **Charging and lifetimes**: each exchange counts as a request of the role that needed it; an
-  `expires_in` that is zero, negative, fractional or too large is refused; a token with more than 65
-  minutes left is withheld.
+  `expires_in` that is zero, negative, fractional or too large is refused (the bound is P6.16's); a
+  token with more than 65 minutes left is withheld.
 - **Range**: with a secret attached, `Range` and `If-Range` are dropped and a 206 is refused.
 - **The cache key** is the whole credential, so one credential's token is never attached for
   another.
@@ -808,15 +887,13 @@ C1.3 is fixed and C1.4 is accepted; their sections above say how.
 - Prompt templates the agent writes and the user later runs as `/name`, which act as a user
   message, by design.
 
-Each fix above has its regression test, and the full suites were run after them.
-
 ## Fifth pass (H5, 2026-12-08)
 
 ### What was reviewed
 
 What the fourth pass left unreviewed, at `3ed7868`: the reports a halted actor sends (K6, K7) and
-the demo's sessions in one document (32.6). Same threat and method. H5.1 and H5.3 were reproduced
-against the real components; H5.2 is from reading, and its fix has a test.
+the demo's sessions in one document (32.6), with the same threat and method. H5.1 and H5.3 were
+reproduced against the real components; H5.2 was found by reading, and its fix has a test.
 
 | Area | Design | Code read |
 |---|---|---|
@@ -827,54 +904,58 @@ against the real components; H5.2 is from reading, and its fix has a test.
 
 #### H5.1. A workflow halted by a fault in its core ran again after a restart (low, fixed)
 
-**The attack.** K7 marked a halt in the store, and K6 did not. After a K6 halt and a restart, the
-runner took messages again. A fork answer that had arrived after the halt was processed, and it
-started nodes the spawner had been told had failed. Mail was routed to the workflow again, so it
-could not be cancelled, and a `PlanGrow` moved it from `Halted` back to `Running`. This is low
-because no core fault a model can cause was found; it would be medium if one were.
+**Fault.** K7 marked a halt in the store, and K6 did not. After a K6 halt and a restart, the runner
+took messages again: a fork answer that had arrived after the halt was processed, and it started
+nodes the spawner had been told had failed. Mail was routed to the workflow again, so it could not
+be cancelled, and a `PlanGrow` moved it from `Halted` back to `Running`. This is low because no core
+fault a model can cause was found; it would be medium if one were.
 
-**Done.** A K6 halt is marked in the store in the transaction that commits it, as K7's is, so a
-start finds the actor halted (`runtime/src/session/runner.ts`). A halted workflow decides nothing
-more, and growing it keeps it halted (`core/src/delegation/workflow.ts`). The actor-contract suite
-found a second way to lose the mark: a K6 halt in the first pump after a start was overwritten by
-that start's own recovery mark. That is fixed too. Tests: the K6 case of
-`runtime/src/conformance/runner.ts`, on every host's store, and `core/test/workflow.test.ts`.
+**Fix.** A K6 halt is marked in the store in the transaction that commits it, as K7's is, so a start
+finds the actor halted (`runtime/src/session/runner.ts`). A halted workflow decides nothing more,
+and growing it keeps it halted (`core/src/delegation/workflow.ts`). The actor-contract suite found a
+second way to lose the mark, also fixed: a K6 halt in the first pump after a start was overwritten
+by that start's own recovery mark.
+
+**Test.** The K6 case of `runtime/src/conformance/runner.ts`, on every host's store, and
+`core/test/workflow.test.ts`.
 
 #### H5.2. A halt after a partial recovery did not cancel the children started after the unreadable point (low, fixed)
 
-**The attack.** A K7 halt folds only the readable part of the log. A child started after the
-unreadable point was not in that state, so the halt neither cancelled it nor counted its share. It
-ran on, its report to the halted actor went nowhere, and the spawner was told less than was used.
-It needs a log that cannot be read, which the threat cannot produce.
+**Fault.** A K7 halt folds only the readable part of the log. A child started after the unreadable
+point was not in that state, so the halt neither cancelled it nor counted its share. It ran on, its
+report to the halted actor went nowhere, and the spawner was told less than was used. It needs a log
+that cannot be read, which the threat cannot produce.
 
-**Done.** A halt also cancels every child that the session's actor records give the halted actor,
-and that its state does not hold, and counts each one's whole share as used
-(`runtime/src/session/session.ts` `unrecordedChildren`, `core/src/agent/halt.ts`,
-`core/src/delegation/workflow.ts` `workflowHalt`). Tests: `core/test/subagents.test.ts` and
-`core/test/workflow.test.ts`.
+**Fix.** A halt also cancels every child that the session's actor records give the halted actor and
+its state does not hold, and counts each one's whole share as used (`unrecordedChildren` in
+`runtime/src/session/session.ts`, `core/src/agent/halt.ts`, `workflowHalt` in
+`core/src/delegation/workflow.ts`).
+
+**Test.** `core/test/subagents.test.ts` and `core/test/workflow.test.ts`.
 
 #### H5.3. Back pressed twice quickly left an agent running for a session no longer shown (low, fixed)
 
-**The attack.** With history at main, chat-1 and chat-2, two Backs 30 ms apart left two agents on
-main's log, and one of them stayed alive after a Forward to chat-1, with its listeners still on the
+**Fault.** With history at main, chat-1 and chat-2, two Backs 30 ms apart left two agents on main's
+log, and one of them stayed alive after a Forward to chat-1, with its listeners still on the
 document. Each switch read which session it was for after its own waits, and a start replaced the
 running agent without closing it. Neither a model nor a crafted link can do this, but it broke
 "never a mix of two sessions".
 
-**Done.** Switches run one at a time, in order, and each reads the address when its turn comes.
-A start takes its session and its place once, before it waits. Fixing it found one more case: a
-start named its session in the address after it had waited, so a Back taken meanwhile had its
-entry renamed to the session passed over, and the next switch found nothing to do. The address is
-now named when the session is chosen, and only when it names none
-(`host-browser/src/web/demo/demo-page.ts`). Test: `host-browser/test-browser/demo-sessions.test.ts`,
-the reviewer's steps with one agent asserted; it failed on the first fix.
+**Fix.** Switches run one at a time, in order, and each reads the address when its turn comes. A
+start takes its session and its place once, before it waits. The address is named when the session
+is chosen, and only when it names none (`host-browser/src/web/demo/demo-page.ts`): a start had
+named it after it waited, so a Back taken meanwhile had its entry renamed to the session passed
+over, and the next switch found nothing to do.
+
+**Test.** `host-browser/test-browser/demo-sessions.test.ts`: the reviewer's steps, asserting one
+agent. It failed on the first fix, which found the last case above.
 
 #### Smaller findings, fixed
 
 - A key typed and not remembered stayed in the page's memory as the last choice, although the page
   says it lets go of it. No code read it. The last choice now keeps the vendor, not the key.
 - A dialog a session's page opened stayed open after the page was left, and answering it did
-  nothing. A dialog now ends with what opened it (`ui/design/src/components/overlay.ts` `until`),
+  nothing. A dialog now ends with what opened it (`until` in `ui/design/src/components/overlay.ts`),
   and a page's dialogs end with the page. Test: as for H5.3.
 
 ### Claims tried and not broken
@@ -905,29 +986,27 @@ the reviewer's steps with one agent asserted; it failed on the first fix.
   another's name.
 - Changing the model mid-session on the key path, which needs a real vendor and CORS.
 
-Each fix above has its regression test, and the full suites were run after them.
-
 ## Sixth pass (P6, 2026-12-11): fuzzing the parsers
 
 ### What was reviewed
 
-The parsers that read input from outside the trust boundary, at `8da71ee`, by fuzzing rather than
-by reading; the model vendors' streams, egress bodies, the WebSocket frame reader, the zip and wheel
-readers, Python package metadata and the hosts' protocols were added on 2026-12-12, at `3ed2413`.
-Same threat: the input comes from an MCP server, a git remote, a repository's files, a command line
-a model wrote, a stored log, a client, a model vendor, a token endpoint or a package index. Every
-target checks one property. Any input parses to a value or fails with the parser's own typed error.
-It never throws anything else, never takes more than a bounded time, and stays within a bounded
-heap. Where there is an encoder, what was
-parsed encodes to text that parses to the same value.
+The parsers that read input from outside the trust boundary, by fuzzing rather than by reading: at
+`8da71ee`, and at `3ed2413` (2026-12-12) the model vendors' streams, egress bodies, the WebSocket
+frame reader, the zip and wheel readers, Python package metadata and the hosts' protocols. The input
+comes from an MCP server, a git remote, a repository's files, a command line a model wrote, a stored
+log, a client, a model vendor, a token endpoint or a package index.
+
+Every target checks one property: any input parses to a value or fails with the parser's own typed
+error, never throws anything else, takes bounded time and stays within a bounded heap. Where there
+is an encoder, what was parsed encodes to text that parses to the same value.
 
 The inputs are of two kinds:
 
 - **Random bytes and text, and mutations of valid inputs.** The mutations cut, repeat, splice,
   nest and swap pieces, using a dictionary of each format's tokens.
-- **Inputs made from the structure of the format.** These are values of each codec built from its
-  shape, packs and deltas built object by object, scripts from the shell's grammar, schemas, and
-  answers from MCP servers.
+- **Inputs made from the structure of the format**: values of each codec built from its shape,
+  packs and deltas built object by object, scripts from the shell's grammar, schemas, and answers
+  from MCP servers.
 
 Where a second reading exists, the target compares the two:
 
@@ -944,7 +1023,7 @@ Where a second reading exists, the target compares the two:
 
 The generator and the mutator are our own (`scripts/fuzz`), with no library. A seed and an input's
 number make that input again. Long runs (`pnpm run fuzz`) give each target a worker thread of its
-own, with a bounded heap and a watchdog for hangs. The run times are in
+own, with a bounded heap and a watchdog for hangs. The targets and run times are in
 [STATUS](STATUS.md#fuzzing).
 
 | Area | Design | Code fuzzed |
@@ -960,201 +1039,231 @@ own, with a bounded heap and a watchdog for hangs. The run times are in
 
 ### Findings
 
-Each fix has a regression test that holds the minimised input, and failed before the change. None
-of the findings lets an input reach something it should not. Each one is a parser that crashed,
-stalled or wrote back something other than what it read. The stalls were measured on one core.
+None of these findings lets an input reach something it should not: each is a parser that crashed,
+stalled or wrote back something other than what it read. Each fix has a regression test that holds
+the minimised input and failed before the change. The stalls were measured on one core.
 
 #### P6.1. A JSON Schema naming a type twice at every level took exponential time (medium, fixed)
 
-**The attack.** `parseJsonSchema` read a schema again for each entry in its `type` list. A list
-that names a type more than once, at every level of a nested schema, made the work grow
-exponentially with the depth. 681 bytes, eight levels of eight names each, took eight seconds. Two
-more levels would take minutes, and the shape would be held in memory. An MCP server's tool list
-is the obvious source of such a schema, and the agent reads it before any model turn.
+**Fault.** `parseJsonSchema` read a schema again for each entry in its `type` list. A list that names
+a type more than once, at every level of a nested schema, made the work grow exponentially with the
+depth: 681 bytes, eight levels of eight names each, took eight seconds, and two more levels would
+take minutes and hold the shape in memory. An MCP server's tool list is the obvious source of such a
+schema, and the agent reads it before any model turn.
 
-**Done.** Each type in the list is read once (`codec/src/json-schema/json-schema.ts`). Test:
-`codec/test/codec.test.ts`, "19.3: a schema naming a type twice at every level…".
+**Fix.** Each type in the list is read once (`codec/src/json-schema/json-schema.ts`).
+
+**Test.** `codec/test/codec.test.ts`, "19.3: a schema naming a type twice at every level…".
 
 #### P6.2. A pack of many small objects allocated 19 GB to index (low to medium, fixed)
 
-**The attack.** `inflateZlib` made a 32 KiB window and a 64 KiB output buffer for every stream,
-whatever its size. A pack holds one stream per object. A 3.7 MB pack of 200,000 objects of a few
-bytes each, from a remote, allocated and cleared 19 GB and took seventeen seconds to index.
+**Fault.** `inflateZlib` made a 32 KiB window and a 64 KiB output buffer for every stream, whatever
+its size, and a pack holds one stream per object. A 3.7 MB pack of 200,000 objects of a few bytes
+each, from a remote, allocated and cleared 19 GB and took seventeen seconds to index.
 
-**Done.** The window and the buffer are no longer than the output the stream is allowed
-(`git/src/pack/zlib.ts`). The same pack takes about a second. Test: `git/test/git-pure.test.ts`.
+**Fix.** The window and the buffer are no longer than the output the stream is allowed
+(`git/src/pack/zlib.ts`). The same pack takes about a second.
+
+**Test.** `git/test/git-pure.test.ts`.
 
 #### P6.3. A pack of many deltas against one base took time in the square of their number (low, fixed)
 
-**The attack.** `indexPack` kept the deltas waiting for each base in a list that it copied, with
-the new delta added, for every delta. A pack of 150,000 deltas against one base took more than two
-minutes.
+**Fault.** `indexPack` kept the deltas waiting for each base in a list that it copied, with the new
+delta added, for every delta. A pack of 150,000 deltas against one base took more than two minutes.
 
-**Done.** The delta is added to the list in place (`git/src/pack/pack.ts`). Test:
-`git/test/git-pure.test.ts`.
+**Fix.** The delta is added to the list in place (`git/src/pack/pack.ts`).
+
+**Test.** `git/test/git-pure.test.ts`.
 
 #### P6.4. A checkout of many files with one content took time in the square of their number (low, fixed)
 
-**The attack.** The realm's checkout copied the list of paths for each content, for every file. A
-tree of 60,000 files with the same content took twenty seconds to write.
+**Fault.** The realm's checkout copied the list of paths for each content, for every file. A tree of
+60,000 files with the same content took twenty seconds to write.
 
-**Done.** The path is added in place (`workspace-host/src/realm/git.ts`). The same tree takes four
-seconds. Test: `workspace-host/test/git.test.ts`.
+**Fix.** The path is added in place (`workspace-host/src/realm/git.ts`). The same tree takes four
+seconds.
+
+**Test.** `workspace-host/test/git.test.ts`.
 
 #### P6.5. JSON nested deeply ran a recursive codec out of stack (low, fixed)
 
-**The attack.** `parseJson` handed any JSON that `JSON.parse` accepts to the codec. A recursive
-codec, such as a type shape or a slot, recurses once per level. About 1,900 nested lists threw a
+**Fault.** `parseJson` handed any JSON that `JSON.parse` accepts to the codec. A recursive codec,
+such as a type shape or a slot, recurses once per level, so about 1,900 nested lists threw a
 `RangeError` where a `ParseError` belongs.
 
-**Done.** JSON nested more than 512 deep is a `ParseError` at the root. A scan of the text finds
-it before the text is parsed. `readJson` does that reading on its own, for readers that take JSON
-before a codec does (`codec/src/combinators/codec.ts`). Test: `codec/test/codec.test.ts`.
+**Fix.** JSON nested more than 512 deep is a `ParseError` at the root, found by a scan of the text
+before it is parsed. `readJson` does that reading on its own, for readers that take JSON before a
+codec does (`codec/src/combinators/codec.ts`).
+
+**Test.** `codec/test/codec.test.ts`.
 
 #### P6.6. An MCP tool schema nested deeply ran the header walk out of stack (low, fixed)
 
-**The attack.** `paramHeaders` walked a tool's input schema by recursion, with no bound. A schema
-whose `properties` nested 10,000 deep threw a `RangeError` while the catalogue was being read.
-The tool should have been left out, with the reason.
+**Fault.** `paramHeaders` walked a tool's input schema by recursion, with no bound. A schema whose
+`properties` nested 10,000 deep threw a `RangeError` while the catalogue was being read, where the
+tool should have been left out with the reason.
 
-**Done.** The schema is read with `readJson`, so a schema nested more than 512 deep makes the tool
-unusable over HTTP, with the reason (`ext/src/mcp/mcp-headers.ts`). Test: `ext/test/mcp.test.ts`.
+**Fix.** The schema is read with `readJson` (P6.5), so a schema nested more than 512 deep makes the
+tool unusable over HTTP, with the reason (`ext/src/mcp/mcp-headers.ts`).
+
+**Test.** `ext/test/mcp.test.ts`.
 
 #### P6.7. Command substitutions nested deeply ran the shell's parser out of stack (low, fixed)
 
-**The attack.** The parser read `$(` by recursing into the script inside it, with no bound. A few
+**Fault.** The parser read `$(` by recursing into the script inside it, with no bound. A few
 thousand nested substitutions threw a `RangeError` out of `parseShell` and `runShell`.
 
-**Done.** Substitutions nested more than 64 deep are refused as `Unsupported`. This includes
-substitutions inside double quotes and here-documents
-(`workspace-core/src/shell/shell-syntax.ts`). Tests: `workspace-core/test/shell-syntax.test.ts`
-and `workspace-host/test/shell.test.ts`, which runs the deepest allowed.
+**Fix.** Substitutions nested more than 64 deep, including those inside double quotes and
+here-documents, are refused as `Unsupported` (`workspace-core/src/shell/shell-syntax.ts`).
+
+**Test.** `workspace-core/test/shell-syntax.test.ts`, and `workspace-host/test/shell.test.ts`, which
+runs the deepest allowed.
 
 #### P6.8. A command line of many here-documents took time in their number times its length (low, fixed)
 
-**The attack.** Each here-document was taken out of the text by copying the text. 20,000 `<<E` on
-one line took seconds to parse, before the shell's wall-clock limit applies.
+**Fault.** Each here-document was taken out of the text by copying the text. 20,000 `<<E` on one
+line took seconds to parse, before the shell's wall-clock limit applies.
 
-**Done.** One command line holds at most 1,000 here-documents, counting those in its
-substitutions. One more is refused as `Unsupported`. Test:
-`workspace-core/test/shell-syntax.test.ts`.
+**Fix.** One command line holds at most 1,000 here-documents, counting those in its substitutions;
+one more is refused as `Unsupported`.
+
+**Test.** `workspace-core/test/shell-syntax.test.ts`.
 
 #### P6.9. A glob of many brace groups took time in the square of their number (low, fixed)
 
-**The attack.** The braces were expanded one group at a time, and each expansion was read again
-from the start. `{a}` written 20,000 times took 25 seconds.
+**Fault.** The braces were expanded one group at a time, and each expansion was read again from the
+start. `{a}` written 20,000 times took 25 seconds.
 
-**Done.** The braces are read once into groups and expanded once. Braces nested more than 32 deep,
-and a pattern longer than 65,536 characters, are a `GlobError`
-(`workspace-core/src/paths/glob.ts`). Test: `workspace-core/test/glob.test.ts`.
+**Fix.** The braces are read once into groups and expanded once. Braces nested more than 32 deep,
+and a pattern longer than 65,536 characters, are a `GlobError` (`workspace-core/src/paths/glob.ts`).
+
+**Test.** `workspace-core/test/glob.test.ts`.
 
 #### P6.10. Front matter of many keys took time in the square of their number (low, fixed)
 
-**The attack.** A key written twice was found by searching all the keys before it. Front matter of
-200,000 keys took more than five minutes. A skill or a command template can come from a repository
-the agent does not trust.
+**Fault.** A key written twice was found by searching all the keys before it. Front matter of 200,000
+keys took more than five minutes. A skill or a command template can come from a repository the agent
+does not trust.
 
-**Done.** The keys seen are held in a set (`codec/src/front-matter/front-matter.ts`). Test:
-`codec/test/front-matter.test.ts`.
+**Fix.** The keys seen are held in a set (`codec/src/front-matter/front-matter.ts`).
+
+**Test.** `codec/test/front-matter.test.ts`.
 
 #### P6.11. Stored text an upgrade could not read threw out of the upgrade (low, fixed)
 
-**The attack.** The upgrades of stored events, effects and messages from older wire versions
-parsed the text with `JSON.parse`. They threw wherever a part they change was not a structure.
-Text that is not JSON, or an effect whose body is a number, threw a `SyntaxError` or an `Error`
-before the codec could report it. This needs a store the agent did not write.
+**Fault.** The upgrades of stored events, effects and messages from older wire versions parsed the
+text with `JSON.parse`, and threw wherever a part they change was not a structure. Text that is not
+JSON, or an effect whose body is a number, threw a `SyntaxError` or an `Error` before the codec
+could report it. This needs a store the agent did not write.
 
-**Done.** The text is read once with `readJson`. Text that is not JSON, or not the structure an
+**Fix.** The text is read once with `readJson`. Text that is not JSON, or not the structure an
 upgrade changes, is left as it is, and the codec reports it as a `ParseError`
-(`codec/src/wire/upgrades.ts`, `domain.ts`). Test: `codec/test/domain.test.ts`.
+(`codec/src/wire/upgrades.ts`, `domain.ts`).
+
+**Test.** `codec/test/domain.test.ts`.
 
 #### P6.12. A schema field named `__proto__` was left out of the schema written back (low, fixed)
 
-**The attack.** `toJsonSchema` assigned each field to the properties by name. A field named
-`__proto__` set the object's prototype instead, so it was missing from the text, though still
-listed as required.
+**Fault.** `toJsonSchema` assigned each field to the properties by name. A field named `__proto__`
+set the object's prototype instead, so it was missing from the text, though still listed as
+required.
 
-**Done.** The properties are built from entries. Test: `codec/test/codec.test.ts`.
+**Fix.** The properties are built from entries.
+
+**Test.** `codec/test/codec.test.ts`.
 
 #### P6.13. A signal's time out of OTLP's range was written as another time (low, fixed)
 
-**The attack.** The signal codec read any finite number as a time, and the OTLP writer clamped and
+**Fault.** The signal codec read any finite number as a time, and the OTLP writer clamped and
 truncated what it was given. A signal at 1e21 ms was written as nanoseconds that the OTLP reader
-refuses. A negative or fractional time was written as some other time.
+refuses; a negative or fractional time was written as some other time.
 
-**Done.** A signal's times are whole milliseconds from 0 to the latest that OTLP's 20 digits can
-say. The writer throws on any other value instead of changing it (`codec/src/otlp/otlp.ts`). Test:
-`codec/test/otlp.test.ts`.
+**Fix.** A signal's times are whole milliseconds from 0 to the latest that OTLP's 20 digits can
+say. The writer throws on any other value instead of changing it (`codec/src/otlp/otlp.ts`).
+
+**Test.** `codec/test/otlp.test.ts`.
 
 #### P6.14. A malformed final message from a model vendor was retried as a lost connection (low, fixed)
 
-**The attack.** Both adapters read the SDK's final message through the SDK's types, which nothing
-checks. A field of the wrong kind threw inside the call: a token count that was text or negative,
-a usage without its details, a cut-off call whose arguments were not JSON (the Anthropic SDK parses
+**Fault.** Both adapters read the SDK's final message through the SDK's types, which nothing
+checks. A field of the wrong kind threw inside the call: a token count that was text or negative, a
+usage without its details, a cut-off call whose arguments were not JSON (the Anthropic SDK parses
 them when they are first read). The throw was reported as a `ProviderError` of status 0, which the
 session retries as a lost connection. An Anthropic stop reason the adapter did not know gave a
 message with no stop cause at all.
 
-**Done.** The final message is read as the vendor's JSON, field by field, outside the SDK call. A
+**Fix.** The final message is read as the vendor's JSON, field by field, outside the SDK call. A
 field of the wrong kind is a `ResponseUnparseable` that names its path
-(`provider-anthropic/src/index.ts`, `provider-openai/src/index.ts`). Tests:
-`provider-anthropic/test/adapter.test.ts` and `provider-openai/test/adapter.test.ts`, "P6: what the
-SDK hands back is read as the vendor's JSON…".
+(`provider-anthropic/src/index.ts`, `provider-openai/src/index.ts`).
+
+**Test.** `provider-anthropic/test/adapter.test.ts` and `provider-openai/test/adapter.test.ts`, "P6:
+what the SDK hands back is read as the vendor's JSON…".
 
 #### P6.15. The edge's usage meter took time in the square of a streamed line's length (low, fixed)
 
-**The attack.** `UsageMeter.push` searched the whole of the line held so far for its end, once for
-each piece of the stream. A 4 MB line in 64-byte pieces took 69 seconds, on the path that answers
-the agent's model calls.
+**Fault.** `UsageMeter.push` searched the whole of the line held so far for its end, once for each
+piece of the stream. A 4 MB line in 64-byte pieces took 69 seconds, on the path that answers the
+agent's model calls.
 
-**Done.** Only the new piece is searched (`egress/src/edge/edge-usage.ts`). The same line takes 68
-ms. Test: `egress/test/edge.test.ts`, "29.4: a streamed answer is read in time linear in its size…".
+**Fix.** Only the new piece is searched (`egress/src/edge/edge-usage.ts`). The same line takes 68
+ms.
+
+**Test.** `egress/test/edge.test.ts`, "29.4: a streamed answer is read in time linear in its size…".
 
 #### P6.16. A token endpoint's `expires_in` past 2^53 ms gave an expiry that cannot be counted (low, fixed)
 
-**The attack.** `exchangeToken` took any positive whole number of seconds. `expires_in` of
-`9007199254740991` gave an expiry of about 9e18 ms, which is not an exact integer, and later
+**Fault.** `exchangeToken` took any positive whole number of seconds. An `expires_in` of
+`9007199254740991` gave an expiry of about 9e18 ms, which is not an exact integer, so later
 arithmetic on it is not exact.
 
-**Done.** `expires_in` is at most 9,999,999,999 seconds; more is refused with the reason
-(`egress/src/proxy/exchange.ts`). Test: `egress/test/credentials.test.ts`.
+**Fix.** `expires_in` is at most 9,999,999,999 seconds; more is refused with the reason
+(`egress/src/proxy/exchange.ts`).
+
+**Test.** `egress/test/credentials.test.ts`.
 
 #### P6.17. A `pyproject.toml` nested deeply ran the TOML reader out of stack (low, fixed)
 
-**The attack.** The reader recursed once per nested array or inline table, with no bound. 100,000
-nested inline tables threw a `RangeError` out of `parseToml`. The file comes from the
-repository an editable install reads.
+**Fault.** The reader recursed once per nested array or inline table, with no bound. 100,000 nested
+inline tables threw a `RangeError` out of `parseToml`. The file comes from the repository an
+editable install reads.
 
-**Done.** Arrays and inline tables nested more than 128 deep are a TOML error with the line
-(`python/src/install/pure/toml.ts`). Test: `python/test/index-install.test.ts`.
+**Fix.** Arrays and inline tables nested more than 128 deep are a TOML error with the line
+(`python/src/install/pure/toml.ts`).
+
+**Test.** `python/test/index-install.test.ts`.
 
 #### P6.18. A marker of many clauses ran its evaluation out of stack (low, fixed)
 
-**The attack.** `a and b and …` is read into a tree as deep as it has clauses, and
-`evaluateMarker` recurses down it. A requirement whose marker had 100,000 clauses threw a
-`RangeError`. Parentheses nested 100,000 deep did the same in the parser. The marker comes from a
-wheel's metadata on a package index, or from a project's dependencies.
+**Fault.** `a and b and …` is read into a tree as deep as it has clauses, and `evaluateMarker`
+recurses down it. A requirement whose marker had 100,000 clauses threw a `RangeError`; parentheses
+nested 100,000 deep did the same in the parser. The marker comes from a wheel's metadata on a
+package index, or from a project's dependencies.
 
-**Done.** A marker of more than 1,024 tokens is refused, which bounds both depths
-(`python/src/install/pure/pep508.ts`). Test: `python/test/index-install.test.ts`.
+**Fix.** A marker of more than 1,024 tokens is refused, which bounds both depths
+(`python/src/install/pure/pep508.ts`).
+
+**Test.** `python/test/index-install.test.ts`.
 
 #### P6.19. A version number past 2^53 was read as another number (low, fixed)
 
-**The attack.** `parseVersion` read each number with `Number`. `99999999999999999` was read as
-1e17, and 400 nines as `Infinity`, so `formatVersion` wrote another version and two versions that
-differ compared equal. The installer checks the version in a wheel's metadata against the one
-in its file name by comparing the written versions.
+**Fault.** `parseVersion` read each number with `Number`. `99999999999999999` was read as 1e17, and
+400 nines as `Infinity`, so `formatVersion` wrote another version, and two versions that differ
+compared equal. The installer checks the version in a wheel's metadata against the one in its file
+name by comparing the written versions.
 
-**Done.** A version or a `==` prefix with a number that is not a safe integer is refused
-(`python/src/install/pure/pep440.ts`). Test: `python/test/index-install.test.ts`.
+**Fix.** A version, or a `==` prefix, with a number that is not a safe integer is refused
+(`python/src/install/pure/pep440.ts`).
+
+**Test.** `python/test/index-install.test.ts`.
 
 ### Claims tried and not broken
 
 - **Every codec round-trips.** This covers the 98 codecs of the session's wire, the 41 of the
-  client protocol, the 7 of OTLP, git's 6, the realm protocol's 2 and the named-sandbox protocol's
-  3, the relay's 3, and the 12 of the browser host's messages, the Cloudflare host's socket and the
-  wasmtime realm's options. Any text reads to a value or a `ParseError`, and a value read encodes to text that reads to the
-  same value. Values built from each codec's shape pass, and so do mutations of them.
+  client protocol, the 7 of OTLP, git's 6, the realm protocol's 2, the named-sandbox protocol's 3,
+  the relay's 3, and the 12 of the browser host's messages, the Cloudflare host's socket and the
+  wasmtime realm's options. Any text reads to a value or a `ParseError`, and a value read encodes to
+  text that reads to the same value. Values built from each codec's shape pass, and so do mutations
+  of them.
 - **What the egress proxy judges is what a transport sends.** For every URL the proxy accepts, the
   WHATWG URL parser reads the same host and path from the text the proxy forms. The fuzzer
   produced dot segments, percent-encoded dots and slashes, backslashes, user info, ports and IP
