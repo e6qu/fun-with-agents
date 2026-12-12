@@ -43,6 +43,17 @@ export function exampleFiles(): readonly ExampleFile[] {
     // The same with Claude Haiku 5.5, for cheap live runs.
     ['config.haiku.json', exampleConfig({ ...shipped, model: 'claude-haiku-5-5' })],
     ['config.openai.json', exampleConfig({ ...shipped, provider: 'openai', model: 'gpt-5.2' })],
+    // The same, paid for by a ChatGPT plan (Sign in with ChatGPT): `fwa login chatgpt --sign-in <file>` writes the file and
+    // prints the client ID OpenAI issued, which replaces this placeholder.
+    [
+      'config.chatgpt.json',
+      exampleConfig({
+        ...shipped,
+        provider: 'openai',
+        model: 'gpt-5.2',
+        modelAccess: { kind: 'ChatGptSignIn', clientId: 'client-id-printed-by-fwa-login-chatgpt', file: '/home/you/.config/fwa/chatgpt-sign-in.json' },
+      }),
+    ],
     // Self-improvement in the `propose` mode (18.2): the record destination, the repository, the reviewer roles and the egress rules of X7.
     ['config.self-improvement.json', exampleConfig({ ...shipped, selfImprovement: 'propose' })],
     [

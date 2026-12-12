@@ -3,7 +3,7 @@
 
 import { ActorId, CallId, Count, EffectId, EventSeq, HostName, LayerId, MicroUsd, Millis, RoleName, SecretId, ToolName, ToolSource, WorkspacePath, octetPayload, utf8Decode, utf8Encode } from '@fwa/core';
 import type { AgentParameters, EgressParameters, EgressRecord, EntryInfo, ExecRequest, HttpsUrl, Option, Result } from '@fwa/core';
-import { createCredentialMint, createEgressProxy, fetchTransport, parseHttpsUrl } from '@fwa/egress';
+import { createCredentialMint, keepNowhere, createEgressProxy, fetchTransport, parseHttpsUrl } from '@fwa/egress';
 import type { EgressProxy, EgressUsageSnapshot } from '@fwa/egress';
 import type { McpServerConfig } from '@fwa/runtime';
 import type { ProcessResult, Workspace } from '@fwa/ports';
@@ -54,7 +54,7 @@ export function proxyOver(fetchFn: typeof fetch, parameters: EgressParameters = 
     parameters,
     secrets: { read: (id) => Promise.resolve(id === TRACKER ? { ok: true, value: TRACKER_TOKEN } : { ok: false, error: { kind: 'SecretMissing', id } }) },
     transport: fetchTransport(fetchFn),
-    mint: createCredentialMint({ transport: fetchTransport(fetchFn), now: Date.now }),
+    mint: createCredentialMint({ transport: fetchTransport(fetchFn), now: Date.now, keep: keepNowhere }),
     initialUsage: NO_USAGE, handedOut: [],
   });
 }

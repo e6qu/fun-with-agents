@@ -5,7 +5,11 @@
 // in a relay, by every call.
 //
 // The mint holds tokens and nothing else: the secrets they are minted from are
-// read by the proxy, for each logical request, and passed in.
+// read by the proxy, for each logical request, and passed in. The one
+// exception is an input the token endpoint replaces as it is used (a ChatGPT
+// sign-in's refresh token): the mint keeps the replacement with the host's
+// `keep`, and uses it for a request that still carries one it replaced, since
+// sending a replaced refresh token again may end the sign-in.
 
 import { absurd, concatBytes, err, fromBase64, ok, toBase64, utf8Encode } from '@fwa/core';
 import type { EgressDisposition, MintedCredential, Result, SecretId } from '@fwa/core';
@@ -87,12 +91,35 @@ export interface HandedOutToken {
   readonly seal: string;
 }
 
+/**
+ * Keeps the value that replaces a credential's input secret where the host
+ * reads that secret from, before the token minted with it is used. A host
+ * that keeps no such secret refuses (`keepNowhere`).
+ */
+export type KeepInput = (input: SecretId, value: string) => Promise<Result<void, string>>;
+
+/** For a host whose secret store cannot be written: no credential whose input is replaced can be used there. */
+export const keepNowhere: KeepInput = (input) =>
+  Promise.resolve(err(`this host cannot keep the renewed value of secret ${input}; a sign-in is kept only by the Node host (secrets.signIns)`));
+
 /** Every option is required; nothing has a default (principle 3). */
 export interface CredentialMintOptions {
   /** The network, as the proxy's own transport reaches it. */
   readonly transport: Transport;
   /** Milliseconds since the epoch. */
   readonly now: () => number;
+  readonly keep: KeepInput;
+}
+
+/** A refresh token is held, to be looked for and redacted, as long as the process runs. */
+const REPLACED_INPUT_HELD_UNTIL = Number.MAX_SAFE_INTEGER;
+
+/** The inputs a credential's token endpoint has replaced, in this process. */
+interface Replaced {
+  /** The latest value, which the host was asked to keep. */
+  readonly latest: string;
+  /** Every value it replaced: a request that read one of these from the store before the host kept the latest uses the latest. */
+  readonly spent: readonly string[];
 }
 
 interface Held {
@@ -173,6 +200,8 @@ function inputOf(credential: MintedCredential): SecretId {
       return credential.privateKey;
     case 'OAuthClientCredentials':
       return credential.clientSecret;
+    case 'ChatGptSignIn':
+      return credential.signIn;
     default:
       return absurd(credential);
   }
@@ -207,8 +236,12 @@ export function createCredentialMint(options: CredentialMintOptions): Credential
   /** Every token minted, or remembered, that may not have expired: what `held` gives. */
   let held: { readonly id: SecretId; readonly token: MintedToken }[] = [];
   const keyOf = (credential: MintedCredential): string => JSON.stringify(credential);
+  const replaced = new Map<string, Replaced>();
 
-  const mintNow = async (credential: MintedCredential, input: string, watch: ExchangeWatch, signal: AbortSignal): Promise<Minted> => {
+  const mintNow = async (credential: MintedCredential, given: string, watch: ExchangeWatch, signal: AbortSignal): Promise<Minted> => {
+    const key = keyOf(credential);
+    const before = replaced.get(key);
+    const input = before !== undefined && before.spent.includes(given) ? before.latest : given;
     const assertion = credential.kind === 'GitHubAppInstallation' ? await gitHubAppAssertion(credential.appId, input, options.now()) : ok('');
     if (!assertion.ok) return { kind: 'Failed', detail: assertion.error, cancelled: false };
     const request = exchangeRequest(credential, input, assertion.value);
@@ -246,10 +279,19 @@ export function createCredentialMint(options: CredentialMintOptions): Credential
     }
     exchanged({ kind: 'Sent', status: response.status }, responseBytes);
     const receivedAt = options.now();
-    const token = exchangeToken(credential, response.status, concatBytes(parts), receivedAt);
-    if (!token.ok) return { kind: 'Failed', detail: token.error, cancelled: false };
-    const life = token.value.expiresAt - receivedAt;
-    return { kind: 'Minted', token: { id: credential.id, token: token.value, renewAt: token.value.expiresAt - Math.min(RENEW_BEFORE_MS, life / 2), mintedAt: receivedAt } };
+    const answer = exchangeToken(credential, response.status, concatBytes(parts), receivedAt);
+    if (!answer.ok) return { kind: 'Failed', detail: answer.error, cancelled: false };
+    const next = answer.value.nextInput;
+    if (next.kind === 'Some' && next.value !== input) {
+      // The input sent is spent from here on, whether or not the host keeps its replacement.
+      replaced.set(key, { latest: next.value, spent: [...(before?.spent ?? []), input] });
+      held.push({ id: inputOf(credential), token: { value: next.value, expiresAt: REPLACED_INPUT_HELD_UNTIL } });
+      const kept = await options.keep(inputOf(credential), next.value);
+      if (!kept.ok) return { kind: 'Failed', detail: `the token endpoint replaced secret ${inputOf(credential)}, and the replacement could not be kept: ${kept.error}`, cancelled: false };
+    }
+    const token = answer.value.token;
+    const life = token.expiresAt - receivedAt;
+    return { kind: 'Minted', token: { id: credential.id, token, renewAt: token.expiresAt - Math.min(RENEW_BEFORE_MS, life / 2), mintedAt: receivedAt } };
   };
 
   const token: CredentialMint['token'] = async (credential, input, watch, signal) => {

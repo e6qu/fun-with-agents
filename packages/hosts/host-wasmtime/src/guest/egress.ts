@@ -3,7 +3,7 @@
 // network in the Egress conformance suite (`test-wasmtime/guest/conformance.ts`).
 // One module, so the suite runs the proxy the component runs.
 
-import { createCredentialMint, createEgressProxy, fetchTransport } from '@fwa/egress';
+import { createCredentialMint, keepNowhere, createEgressProxy, fetchTransport } from '@fwa/egress';
 import type { EgressUsageSnapshot, HandedOutToken, Secrets, StreamingEgressProxy } from '@fwa/egress';
 import type { EgressParameters } from '@fwa/core';
 
@@ -20,6 +20,6 @@ export interface GuestEgressOptions {
  */
 export function guestEgress(network: typeof fetch, now: () => number): (options: GuestEgressOptions) => StreamingEgressProxy {
   const transport = fetchTransport(network);
-  const mint = createCredentialMint({ transport, now });
+  const mint = createCredentialMint({ transport, now, keep: keepNowhere });
   return (options) => createEgressProxy({ ...options, transport, mint });
 }

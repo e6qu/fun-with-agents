@@ -166,7 +166,8 @@
         "id": "model-key",
         "variable": "ANTHROPIC_API_KEY"
       }
-    ]
+    ],
+    "signIns": []
   },
   "browser": {
     "kind": "Browser",

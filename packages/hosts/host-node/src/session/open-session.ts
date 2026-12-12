@@ -14,7 +14,8 @@ import { dirname, join, resolve } from 'node:path';
 import { none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import type { client } from '@fwa/codec';
-import { createCredentialMint, createEgressProxy, environmentSecrets, fetchTransport, signalRedactor } from '@fwa/egress';
+import { createCredentialMint, createEgressProxy, fetchTransport, signalRedactor } from '@fwa/egress';
+import { checkSignIns, nodeSecretStore } from '../sign-in/sign-in-store.ts';
 import { openNodeSqlStore } from '@fwa/facts/node';
 import { MAIN_AGENT, RealmClient } from '@fwa/runtime';
 import type { Config, EvaluationPort, Observer, OpenedRealm, Session, SessionNotice, SessionToolHost } from '@fwa/runtime';
@@ -137,12 +138,15 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
   if (!factStore.ok) throw new Error(`the project memory could not be opened: ${factStore.error.kind}`);
 
   // The same secrets the proxy holds: their values are redacted from every signal before it is written (OB5).
-  const secrets = environmentSecrets(config.secrets.names, options.environment);
+  const secretStore = nodeSecretStore(config.secrets, options.environment);
+  // A sign-in is outside the session's directory, so that nothing of the session holds it.
+  checkSignIns(config.egress.credentials, config.secrets.signIns, [options.directory]);
+  const secrets = secretStore.secrets;
   const signals = openProcessSignals({
     settings: config.observability,
     base: options.directory,
     role: 'session',
-    redact: await signalRedactor(config.secrets.names.map((source) => source.id), secrets),
+    redact: await signalRedactor(secretStore.ids, secrets),
     also: options.telemetry,
     version: buildVersion(options.host),
     attributes: sessionAttributes(options.session),
@@ -191,7 +195,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
   };
 
   const transport = fetchTransport(options.fetch);
-  const mint = createCredentialMint({ transport, now: nodeTimers.now });
+  const mint = createCredentialMint({ transport, now: nodeTimers.now, keep: secretStore.keep });
   const assembled = await assembleSession({
     session: options.session,
     config,

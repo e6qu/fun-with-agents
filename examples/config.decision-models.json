@@ -1323,7 +1323,8 @@
         "id": "hf-token",
         "variable": "FWA_HF_TOKEN"
       }
-    ]
+    ],
+    "signIns": []
   },
   "egressServe": {
     "missingOutputLimit": [

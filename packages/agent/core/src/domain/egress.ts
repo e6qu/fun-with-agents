@@ -2,7 +2,8 @@
 // scanning and redaction logic lives in the egress package, except the path
 // prefix test, which core also uses to match an extension's needs against the rules.
 
-import type { Count, EffectId, ExecutionId, HookName, HostName, MicroUsd, RoleName, SecretId } from '../base/brand.ts';
+import { HostName } from '../base/brand.ts';
+import type { Count, EffectId, ExecutionId, HookName, MicroUsd, RoleName, SecretId } from '../base/brand.ts';
 import type { Payload } from '../base/payload.ts';
 import { absurd } from '../base/result.ts';
 import type { NonEmptyArray } from '../base/result.ts';
@@ -140,7 +141,47 @@ export type MintedCredential =
       /** How long a token is used when the endpoint does not say how long it lives (`expires_in`). */
       readonly unstatedLifetimeMs: Count;
       readonly handOut: CredentialHandOut;
+    }
+  /**
+   * An access token for the OpenAI API, billed to a ChatGPT plan: OpenAI's
+   * Sign in with ChatGPT for open-source and local applications. The person
+   * signs in once on the host (`fwa login chatgpt`), which keeps the refresh
+   * token it is given; the proxy renews the access token from it by the
+   * refresh token grant (RFC 6749 6) at `CHATGPT_TOKEN_URL`, for
+   * `CHATGPT_RESOURCE`, and keeps the refresh token that replaces it. A token
+   * whose granted scope lacks one of `CHATGPT_PLAN_SCOPES` is refused: the
+   * person has not allowed the application to use the plan. Never handed out.
+   */
+  | {
+      readonly kind: 'ChatGptSignIn';
+      readonly id: SecretId;
+      /** The client ID OpenAI issued at sign-in, which `fwa login chatgpt` prints. Not a secret. */
+      readonly clientId: string;
+      /** The sign-in's refresh token: a secret of the store, which only a sign-in the host keeps can be (`secrets.signIns`). */
+      readonly signIn: SecretId;
+      readonly handOut: CredentialHandOut;
     };
+
+function hostNamed(name: string): HostName {
+  if (HostName.is(name)) return name;
+  throw new Error(`not a host name: ${name}`);
+}
+
+/** Where a ChatGPT sign-in's tokens are asked for and renewed. */
+export const CHATGPT_TOKEN_URL: HttpsUrl = { host: hostNamed('auth.openai.com'), path: '/api/accounts/oauth/token', query: '' };
+
+/** The client ID a first sign-in starts with, before OpenAI registers the application and issues its own: never one to renew with. */
+export const CHATGPT_BOOTSTRAP_CLIENT_ID = 'dynamic_agent_client';
+
+/** The API a ChatGPT sign-in's access token is for, as the `resource` parameter (RFC 8707) names it. */
+export const CHATGPT_RESOURCE = 'https://api.openai.com/v1';
+
+/**
+ * The scopes a ChatGPT sign-in's token must have been granted to be used for
+ * model requests: together they are the person's consent to the application
+ * using their plan, which they can withhold or withdraw.
+ */
+export const CHATGPT_PLAN_SCOPES: NonEmptyArray<string> = ['resource.invoke', 'chatgpt.tokens.use.direct'];
 
 /** The secrets of the store a credential is minted from. They are the proxy's alone: no binding may name one. */
 export function credentialInputs(credential: MintedCredential): readonly SecretId[] {
@@ -149,6 +190,8 @@ export function credentialInputs(credential: MintedCredential): readonly SecretI
       return [credential.privateKey];
     case 'OAuthClientCredentials':
       return [credential.clientSecret];
+    case 'ChatGptSignIn':
+      return [credential.signIn];
     default:
       return absurd(credential);
   }
@@ -183,6 +226,8 @@ export function credentialTokenEndpoint(credential: MintedCredential): { readonl
       return { method: 'POST', url: { host: credential.apiHost, path: `/app/installations/${credential.installationId}/access_tokens`, query: '' } };
     case 'OAuthClientCredentials':
       return { method: 'POST', url: credential.tokenUrl };
+    case 'ChatGptSignIn':
+      return { method: 'POST', url: CHATGPT_TOKEN_URL };
     default:
       return absurd(credential);
   }

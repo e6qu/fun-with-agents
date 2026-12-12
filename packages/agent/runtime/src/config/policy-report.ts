@@ -73,6 +73,8 @@ function describeCredential(credential: MintedCredential): string {
       return `an installation token of GitHub App ${credential.appId} for ${credential.repositories.join(', ')} (${credential.permissions.map((permission) => `${permission.name} ${permission.access}`).join(', ')})`;
     case 'OAuthClientCredentials':
       return `an OAuth token for client "${credential.clientId}"${credential.scopes.length === 0 ? '' : ` with scope ${credential.scopes.join(' ')}`}`;
+    case 'ChatGptSignIn':
+      return `an OpenAI API token billed to the ChatGPT plan signed in as client "${credential.clientId}"`;
   }
 }
 

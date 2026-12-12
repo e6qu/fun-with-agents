@@ -15,7 +15,8 @@ import process from 'node:process';
 import { parseArgs } from 'node:util';
 import { EffectId, none, RoleName, some } from '@fwa/core';
 import type { HookDefinition, ModelPricing, Option } from '@fwa/core';
-import { createCredentialMint, createEgressProxy, edgeHandler, environmentSecrets, fetchTransport, signalRedactor } from '@fwa/egress';
+import { createCredentialMint, createEgressProxy, edgeHandler, fetchTransport, signalRedactor } from '@fwa/egress';
+import { checkSignIns, nodeSecretStore } from '../sign-in/sign-in-store.ts';
 import type { EdgeProvider } from '@fwa/egress';
 import { unknownHook } from '@fwa/ext';
 import type { Hooks, Telemetry } from '@fwa/ports';
@@ -94,13 +95,15 @@ export async function startEgressServe(options: EgressServeStart): Promise<Runni
 
   const opened = openLedger(options.directory, role, options.now);
   if (opened.stopped.kind === 'Some') throw new Error(`the ledger in ${options.directory} says this proxy was stopped: ${opened.stopped.value}`);
-  const secrets = environmentSecrets(config.secrets.names, options.environment);
+  const secretStore = nodeSecretStore(config.secrets, options.environment);
+  checkSignIns(config.egress.credentials, config.secrets.signIns, [options.directory]);
+  const secrets = secretStore.secrets;
   // The proxy holds the keys: its signals pass the same redaction as a session's (OB5).
   const signals = openProcessSignals({
     settings: config.observability,
     base: options.directory,
     role: 'egress-serve',
-    redact: await signalRedactor(config.secrets.names.map((source) => source.id), secrets),
+    redact: await signalRedactor(secretStore.ids, secrets),
     also: options.also,
     version: options.version,
     attributes: [['fwa.role', role]],
@@ -112,7 +115,7 @@ export async function startEgressServe(options: EgressServeStart): Promise<Runni
   const { hooks, definitions } = egressHooks(config);
   const transport = fetchTransport(options.fetch);
   // An edge hands no token out: only an agent asks for one (24.3).
-  const proxy = createEgressProxy({ parameters: config.egress, secrets, transport, mint: createCredentialMint({ transport, now: options.now }), initialUsage: opened.usage, handedOut: [] });
+  const proxy = createEgressProxy({ parameters: config.egress, secrets, transport, mint: createCredentialMint({ transport, now: options.now, keep: secretStore.keep }), initialUsage: opened.usage, handedOut: [] });
   // Unique in the ledger across restarts: the start time, then the order of the call.
   const started = options.now();
   let made = 0;

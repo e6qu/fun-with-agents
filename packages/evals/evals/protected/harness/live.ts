@@ -15,7 +15,7 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { EffectId, TokenCount, err, ok } from '@fwa/core';
 import type { ModelPricing, ModelUsage } from '@fwa/core';
-import { EDGE_ROUTES, EgressDeniedError, UsageMeter, ZERO_USAGE, attachedHeaderNames, createCredentialMint, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
+import { EDGE_ROUTES, EgressDeniedError, UsageMeter, ZERO_USAGE, attachedHeaderNames, createCredentialMint, keepNowhere, createEgressProxy, environmentSecrets, fetchTransport } from '@fwa/egress';
 import type { EdgeProvider, EdgeTokens, EgressProxy } from '@fwa/egress';
 import type { Config, DecisionsConfig } from '@fwa/runtime';
 import { decisionBound, decisionServiceAt, decisionUsageIn } from './decision-relay.ts';
@@ -44,7 +44,7 @@ function proxyFor(config: Config, access: LiveAccess): EgressProxy {
     parameters: config.egress,
     secrets: environmentSecrets(config.secrets.names, access.environment),
     transport,
-    mint: createCredentialMint({ transport, now: Date.now }),
+    mint: createCredentialMint({ transport, now: Date.now, keep: keepNowhere }),
     initialUsage: { session: ZERO_USAGE, perRole: [] },
     // A live run starts from nothing: no token was handed out before it.
     handedOut: [],

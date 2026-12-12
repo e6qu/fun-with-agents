@@ -24,6 +24,22 @@ export const NONCONFORMING_ANSWER = 11;
 /** The exit code of a run the user ended with a second Ctrl-C. */
 export const INTERRUPTED = 130;
 
+/** `fwa login chatgpt` and `fwa logout chatgpt` (24.4). The callback's path and port are those of `sign-in/chatgpt-protocol.ts`. */
+export const LOGIN_USAGE = `sign in with ChatGPT (the OpenAI models paid for by a ChatGPT plan):
+  fwa login chatgpt --sign-in <file> [--port <port>]
+  fwa logout chatgpt --sign-in <file>
+
+\`login\` prints an address to open in a browser, where you sign in to ChatGPT
+and allow this application to use your plan, and keeps the sign-in in <file>
+(an absolute path, outside every session directory; it is made mode 600). It
+waits for the browser on http://127.0.0.1:<port>/auth/callback (port
+1455 unless --port says another); if the browser runs on
+another machine, paste the address it ends at instead. It prints the client ID
+OpenAI issued: name it, with <file>, in the configuration's ChatGptSignIn
+credential and secrets.signIns (examples/config.chatgpt.json). Signing in again
+with the same file keeps its client ID. \`logout\` revokes the sign-in at OpenAI
+when OpenAI names where, and removes <file>.`;
+
 export const SIGNALS_USAGE = `signals (logs, traces and metrics, design 31):
   fwa logs    --signals <directory> --limit <count> [filters] [--json]
   fwa traces  --signals <directory> --limit <count> [filters] [--json]

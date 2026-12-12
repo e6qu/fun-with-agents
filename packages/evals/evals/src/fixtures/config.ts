@@ -7,6 +7,12 @@ import type { DecisionApi } from '@fwa/runtime';
 
 export interface ExampleOptions {
   readonly provider: 'anthropic' | 'openai';
+  /**
+   * How the model's requests are paid for (24.3): with an API key, or, for
+   * `openai`, with the ChatGPT plan of a person signed in with
+   * `fwa login chatgpt`, whose sign-in the egress proxy renews.
+   */
+  readonly modelAccess: ExampleModelAccess;
   readonly model: string;
   readonly tools: readonly string[];
   readonly hooks: readonly { readonly name: string; readonly points: readonly string[]; readonly source: string }[];
@@ -47,6 +53,8 @@ export interface ExampleOptions {
   /** The project's protected paths (30.1): the user's choice per project. */
   readonly protectedPaths: readonly ExampleProtectedPath[];
 }
+
+export type ExampleModelAccess = { readonly kind: 'ApiKey' } | { readonly kind: 'ChatGptSignIn'; readonly clientId: string; readonly file: string };
 
 /** One entry of `project.protectedPaths` (30.1). */
 export interface ExampleProtectedPath {
@@ -451,6 +459,7 @@ export const EXTENSION_TOOLS = ['tool_search', 'skill_index', 'skill_load', 'plu
 
 export const DEFAULT_EXAMPLE: ExampleOptions = {
   provider: 'anthropic',
+  modelAccess: { kind: 'ApiKey' },
   model: 'claude-opus-5-5',
   tools: ALL_TOOLS,
   hooks: [],
@@ -648,6 +657,10 @@ export function exampleConfig(options: ExampleOptions): string {
   const decisions = options.decisions;
   const sendingRoles = [...(mode === 'off' ? [] : mode === 'report' ? [RECORD_FILER_ROLE] : [RECORD_FILER_ROLE, REPOSITORY_ROLE]), ...decisionRoles(decisions)];
   const bearer = { kind: 'Header', header: 'authorization', prefix: 'Bearer ' };
+  const access = options.modelAccess;
+  if (access.kind === 'ChatGptSignIn' && options.provider !== 'openai') throw new Error('a ChatGPT sign-in pays for OpenAI models only');
+  // With a sign-in the proxy mints the model's token from it: a credential, which the binding names as it would a key.
+  const modelSecret = access.kind === 'ApiKey' ? 'model-key' : 'chatgpt';
   const services = decisions.kind === 'On' ? decisions.services : [];
   // One rule for each role a decision service is asked as: the one request, at its endpoint (27.2).
   const serviceRules = decisionRoles(decisions).map((name) => {
@@ -763,14 +776,14 @@ export function exampleConfig(options: ExampleOptions): string {
         ],
         bindings: [
           // The model's key goes with model calls only, not with anything else the rules allow there (24.3).
-          { secret: 'model-key', hosts: [host], requests: { kind: 'Only', methods: ['POST'], paths: [{ pathPrefix: path }] }, attach: bearer, roles: agentRoles },
+          { secret: modelSecret, hosts: [host], requests: { kind: 'Only', methods: ['POST'], paths: [{ pathPrefix: path }] }, attach: bearer, roles: agentRoles },
           ...(mode === 'off' ? [] : [{ secret: 'records-token', hosts: [EXAMPLE_DESTINATION.host], requests: { kind: 'Only', methods: ['POST'], paths: [{ pathExact: EXAMPLE_DESTINATION.path }] }, attach: bearer, roles: [RECORD_FILER_ROLE] }]),
           // X7: the repository's credential is bound to the repository role alone. No agent runs as it.
           ...(mode === 'propose' ? [{ secret: 'repository-token', hosts: [EXAMPLE_REPOSITORY.host], requests: { kind: 'Every' }, attach: bearer, roles: [REPOSITORY_ROLE] }] : []),
           ...serviceBindings,
         ],
-        // Credentials the proxy mints itself (24.3): none in the examples; USAGE shows one.
-        credentials: [],
+        // Credentials the proxy mints itself (24.3): a ChatGPT sign-in where the plan pays; USAGE shows the other kinds.
+        credentials: access.kind === 'ApiKey' ? [] : [{ kind: 'ChatGptSignIn', id: modelSecret, clientId: access.clientId, signIn: 'chatgpt-sign-in', handOut: { kind: 'Never' } }],
         // Room for an npm install of a large tree, one request a package and one a packument: prettier's is about 2000 (7.6).
         budgets: {
           perSession: { requests: 6000, bytes: 500_000_000, spend: 50_000_000 },
@@ -784,11 +797,13 @@ export function exampleConfig(options: ExampleOptions): string {
         // In a browser that holds its own keys they are in the app origin's storage; everywhere else, in the environment of the process that runs the egress proxy.
         store: options.browser.kind === 'Browser' && options.browser.modelAccess.kind === 'local-key' ? 'AppOriginStorage' : 'Environment',
         names: [
-          { id: 'model-key', variable: options.provider === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY' },
+          ...(access.kind === 'ApiKey' ? [{ id: 'model-key', variable: options.provider === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY' }] : []),
           ...(mode === 'off' ? [] : [{ id: 'records-token', variable: 'FWA_RECORDS_TOKEN' }]),
           ...(mode === 'propose' ? [{ id: 'repository-token', variable: 'FWA_REPOSITORY_TOKEN' }] : []),
           ...serviceKeys,
         ],
+        // A sign-in is kept in a file of the host's, which the proxy rewrites as it renews the sign-in (24.4).
+        signIns: access.kind === 'ApiKey' ? [] : [{ id: 'chatgpt-sign-in', file: access.file }],
       },
       egressServe: { missingOutputLimit },
       // C1.2: the connections a server of this configuration holds at once (`serve`, `relay`, `egress serve`, the browser
