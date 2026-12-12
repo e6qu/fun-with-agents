@@ -45,12 +45,21 @@ export interface ThreadSwitchControl {
 }
 
 /**
- * Whether this host can switch WebAssembly stacks, which threads need. Pyodide
- * decides the same way.
+ * Whether Pyodide will switch WebAssembly stacks here, which threads need. It
+ * decides as Pyodide does: the host must also compile WebAssembly from bytes,
+ * which Cloudflare refuses although it has `WebAssembly.Suspending`.
  */
 export function stackSwitching(): boolean {
   const api: unknown = Reflect.get(globalThis, 'WebAssembly');
-  return typeof api === 'object' && api !== null && typeof Reflect.get(api, 'Suspending') === 'function';
+  if (typeof api !== 'object' || api === null || typeof Reflect.get(api, 'Suspending') !== 'function') return false;
+  const moduleConstructor: unknown = Reflect.get(api, 'Module');
+  if (typeof moduleConstructor !== 'function') return false;
+  try {
+    Reflect.construct(moduleConstructor, [new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])]);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

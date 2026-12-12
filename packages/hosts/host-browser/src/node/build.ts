@@ -138,8 +138,8 @@ function scriptOptions(kind: ScriptKind): BuildOptions {
 
 async function build(name: string, options: BuildOptions): Promise<Uint8Array> {
   const result = await esbuild.build(options);
-  const file = result.outputFiles[0];
-  if (file === undefined || result.outputFiles.length !== 1) throw new Error(`building ${name} did not give one file`);
+  const [file, ...more] = result.outputFiles ?? [];
+  if (file === undefined || more.length > 0) throw new Error(`building ${name} did not give one file`);
   if (result.warnings.length > 0) throw new Error(`building ${name}: ${result.warnings.map((warning) => warning.text).join('; ')}`);
   return file.contents;
 }

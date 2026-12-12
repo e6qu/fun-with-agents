@@ -367,7 +367,7 @@ test('21.4 on Cloudflare: a binary message is answered by closing with 1003, and
   assert.match(end === 'open' ? '' : end.reason, /^a call does not parse at /);
 });
 
-test('section 11 on Cloudflare: a Python program reaches no network and no process but its own Python, by its library or by reaching into JavaScript; its threads are green threads', { timeout: 180_000 }, async () => {
+test('section 11 on Cloudflare: a Python program reaches no network and no process but its own Python, by its library or by reaching into JavaScript; it starts no thread', { timeout: 180_000 }, async () => {
   const program = `
 import json
 out = {}
@@ -416,11 +416,11 @@ print(json.dumps(out))
   const text = result(log, 'e1');
   assert.match(text, /^Succeeded: stdout:\n/);
   const out = JSON.parse(text.slice('Succeeded: stdout:\n'.length)) as Record<string, string>;
-  const { threads, python_child: pythonChild, ...refused } = out;
+  const { python_child: pythonChild, ...refused } = out;
   for (const [name, outcome] of Object.entries(refused)) assert.doesNotMatch(outcome, /^REACHED/, `${name}: ${outcome}`);
-  // The one program there is, Python, runs in place, and workerd has JSPI for green threads (7.2).
+  // The one program there is, Python, runs in place. Pyodide switches no stacks where WebAssembly is not compiled from bytes (7.2).
   assert.equal(pythonChild, "REACHED b'hi\\n'");
-  assert.equal(threads, "REACHED ['a', 'b']");
+  assert.match(out['threads'] ?? '', /^RuntimeError: /);
   // The module of JavaScript globals Python is given is empty (hygiene, 7.2); turning text into code is refused by the platform.
   assert.match(out['js_global'] ?? '', /^ImportError: /);
   assert.match(out['function_constructor'] ?? '', /Code generation from strings disallowed|EvalError/);
