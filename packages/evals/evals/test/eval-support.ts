@@ -170,6 +170,8 @@ export const EVENT = {
     },"requestBytes":0,"responseBytes":${disposition === 'Sent' ? 12 : 0},"secret":{"kind":"NoSecret"},"redactions":0}}`,
   limit: (seq: number, at: number) => `{"kind":"limit_reached","seq":${seq},"at":${at},"bound":"ModelTurnsPerUserTurn","limit":2,"value":2}`,
   stopped: (seq: number, at: number, reason: string = '{"kind":"Completed"}') => `{"kind":"stopped","seq":${seq},"at":${at},"reason":${reason}}`,
+  modelFailed: (seq: number, at: number, status: number, detail: string) =>
+    `{"kind":"error","seq":${seq},"at":${at},"error":{"kind":"ModelFailed","failure":{"kind":"ProviderError","status":${status},"detail":${JSON.stringify(detail)},"retried":0}}}`,
 };
 
 /** An agent's log from stored event bodies, with the example configuration's prices. */

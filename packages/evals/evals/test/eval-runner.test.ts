@@ -280,6 +280,21 @@ test('17.2: a run whose process fails is recorded as failed, and the evaluation 
   assert.equal(solved.outcome.kind, 'Solved');
 });
 
+test('17.2: a run whose model call fails is recorded as failed for that reason and not graded, and the evaluation goes on', async () => {
+  // A script with no reply: the first model call fails with a server error, which says nothing of later runs.
+  const silent = sessionTask('dev', statement('no-answer', {}), COMPLETED);
+  const lines: string[] = [];
+  const options = evaluation(suiteOf([silent, hello], { 'no-answer': [scriptedRun([])], 'write-hello': [helloRun] }), { progress: (line) => lines.push(line) });
+  const end = await runEvaluation(options);
+  assert.equal(end.kind, 'Finished');
+  const [failed, solved] = end.records;
+  assert.ok(failed !== undefined && solved !== undefined);
+  assert.deepEqual(failed.outcome.kind === 'Failed' ? failed.outcome.reasons.map((reason) => reason.kind) : [], ['RunFailed'], 'no grader ran');
+  assert.match(lines.join('\n'), /no-answer \[baseline\] run 1 of 1: Failed: the model call failed: the provider answered 500 after 2 repeat\(s\): the script has no reply number 1/);
+  assert.equal(failed.graderSpend, 0);
+  assert.equal(solved.outcome.kind, 'Solved');
+});
+
 test('17.2: a run that cannot be started leaves no relay listening: the harness closes it before the failure ends the evaluation', async () => {
   const servers = (): number => process.getActiveResourcesInfo().filter((kind) => kind === 'TCPServerWrap').length;
   const before = servers();
