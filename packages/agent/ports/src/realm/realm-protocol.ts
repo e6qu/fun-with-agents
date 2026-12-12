@@ -5,8 +5,8 @@
 import type { ExecRequest, ExecutionId, Option, FileChange, FsReply, FsRequest, HostCallResult, LayerId, Payload, ProcessEnd, Sha256, WheelTarget, WheelUnpackReply, WorkspacePath } from '@fwa/core';
 import { gitReplyCodec, gitRequestCodec } from '@fwa/git';
 import type { GitReply, GitRequest } from '@fwa/git';
-import { npmReplyCodec, npmRequestCodec } from '@fwa/npm';
-import type { NpmReply, NpmRequest } from '@fwa/npm';
+import { npmReplyCodec, npmRequestCodec } from '@fwa/npm/protocol';
+import type { NpmReply, NpmRequest } from '@fwa/npm/protocol';
 import { fields, integer, list, oneOf, optional, payload, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 

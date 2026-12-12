@@ -631,24 +631,24 @@ already describes is not repeated.
 ### Budgets
 
 `scripts/budgets.ts`, on Node 26.15.0, Deno 2.9.6 and Chrome Headless Shell 158, on a shared
-four-core machine (2026-12-11). No budget is exceeded.
+four-core machine (2026-12-12). No budget is exceeded.
 
 | Budget | Measured | Limit |
 |---|---|---|
-| Core bundle, browser | 85.4 KB gzipped | 150 KB |
-| Agent Worker script, browser host | 799.8 KB gzipped, not minified; the hook Worker's script, 92.0 KB, has no budget | 1 MB |
-| Realm Worker script, browser host | 1,992.5 KB gzipped, 6,763.6 KB as served; Pyodide not in it | 2.5 MB |
-| Agent Worker script, Cloudflare host | 418.6 KB gzipped, minified, both SDKs | 1 MB |
+| Core bundle, browser | 85.6 KB gzipped | 150 KB |
+| Agent Worker script, browser host | 845.6 KB gzipped, not minified; the hook Worker's script, 92.0 KB, has no budget | 1 MB |
+| Realm Worker script, browser host | 2,095.0 KB gzipped, 7,210.5 KB as served; Pyodide not in it | 2.5 MB |
+| Agent Worker script, Cloudflare host | 450.5 KB gzipped, minified, both SDKs | 1 MB |
 | Filesystem page cache | 8 MiB in every shipped configuration | 8 MiB |
-| Recovery, 10,000 events, Node | 0.82 s scaled (1.85 s here) | 1 s |
-| Recovery, Deno | 0.48 s scaled | 1 s |
-| Recovery, browser (Chromium) | 0.78 s scaled | 1 s |
-| Startup heap, Node | 19.95 MiB, 95% of the limit | baseline 19.95 MiB + 5% |
-| Startup heap, Deno | 14.02 MiB, 95% | baseline 14.02 MiB + 5% |
-| Startup heap, browser agent Worker | 3.62 MiB, 95%; the hook Worker's heap not counted | baseline 3.62 MiB + 5% (Chromium 158), 3.67 MiB (153, CI) |
-| Named sandbox process heap, Node | 12.87 MiB with four sessions joined (12.54 MiB with none) | 32 MiB |
-| Named sandbox process heap, Deno | 22.09 MiB with four sessions joined (21.79 MiB with none) | 32 MiB |
-| Workspace code on Cloudflare | 9.29 MB gzipped, numpy included | 10 MB |
+| Recovery, 10,000 events, Node | 0.71 s scaled (1.13 s here) | 1 s |
+| Recovery, Deno | 0.44 s scaled | 1 s |
+| Recovery, browser (Chromium) | 0.72 s scaled | 1 s |
+| Startup heap, Node | 20.12 MiB, 96% of the limit | baseline 19.95 MiB + 5% |
+| Startup heap, Deno | 14.17 MiB, 96% | baseline 14.02 MiB + 5% |
+| Startup heap, browser agent Worker | 3.74 MiB, 98%; the hook Worker's heap not counted | baseline 3.62 MiB + 5% (Chromium 158), 3.67 MiB (153, CI) |
+| Named sandbox process heap, Node | 12.06 MiB with four sessions joined (12.50 MiB with none) | 32 MiB |
+| Named sandbox process heap, Deno | 22.19 MiB with four sessions joined (21.86 MiB with none) | 32 MiB |
+| Workspace code on Cloudflare | 9.36 MB gzipped, numpy included | 10 MB |
 | Agent Durable Object steady heap | Not measured: local workerd reports no isolate heap | 64 MB |
 | Workspace isolate heap | Not measured, the same | 112 MB |
 
@@ -669,6 +669,17 @@ four-core machine (2026-12-11). No budget is exceeded.
   were 3.85 MiB (browser), 20.46 (Node) and 14.48 (Deno). The three baselines were recorded again;
   Chromium 153's, which CI uses, was not, so CI may note that its heap is below that baseline by
   more than the tolerance.
+- **Installing packages loads its code on first use.** `npm_install`'s work (the resolver, the
+  layout, the tarball reader, the registry client) and the Python installer's (the PEP 440 and 508
+  grammars, wheel metadata, the simple index, editable installs) are imported when a session first
+  installs; the realm's protocol takes only npm's messages and codecs (`@fwa/npm/protocol`), and a
+  host that names the Pyodide pins or unpacks wheels does not load the resolver
+  (`@fwa/python/resolve`). Before this, the three hosts' heaps measured 20.50 MiB (Node), 14.51
+  (Deno) and 3.74 (browser), most of the codec saving above spent again. The browser's figure does
+  not move: its agent is one classic script, in which esbuild defers the modules' values but
+  declares their functions when the script starts, about 80 KiB (3.66 MiB without the two).
+- **CI's check job runs Node 26.15.0**, the version the Node baseline was recorded on: on 26.13.1,
+  which `node-version: 26` gave CI, the same code measured 0.76 MiB more.
 - **The browser figure**, by a heap snapshot (3.66 MiB of objects): code 1.76 MiB (machine code
   555 KiB, bytecode 216 KiB, "(script line ends)" 162 KiB, the rest scope and feedback data),
   object shapes 409 KiB, strings 363 KiB, the browser's bindings 358 KiB, arrays 309 KiB, objects

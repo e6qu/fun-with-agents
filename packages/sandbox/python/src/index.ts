@@ -15,6 +15,7 @@ export type {
 } from './runtime/interpreter.ts';
 
 export * from './install/install.ts';
+export * from './install/resolve.ts';
 
 export {
   createSyncFsBackend,

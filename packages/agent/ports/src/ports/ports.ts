@@ -41,7 +41,7 @@ import type {
   WorkspacePath,
 } from '@fwa/core';
 import type { GitReply, GitRequest } from '@fwa/git';
-import type { NpmReply, NpmRequest } from '@fwa/npm';
+import type { NpmReply, NpmRequest } from '@fwa/npm/protocol';
 
 // --- Store ----------------------------------------------------------------------
 

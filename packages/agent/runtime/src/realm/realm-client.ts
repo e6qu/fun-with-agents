@@ -14,7 +14,7 @@ import { correlation } from '../observability/observer.ts';
 import type { Observer } from '../observability/observer.ts';
 import { parseJson } from '@fwa/codec';
 import type { GitReply, GitRequest } from '@fwa/git';
-import type { NpmReply, NpmRequest } from '@fwa/npm';
+import type { NpmReply, NpmRequest } from '@fwa/npm/protocol';
 import { realmMessage, realmRequest } from '@fwa/ports';
 import type { ExecWatch, HostCallRequest, KillMode, MountPiece, MountPlan, ProcessResult, RealmMessageBody, RealmRequestBody, WheelInstallRequest, Workspace } from '@fwa/ports';
 

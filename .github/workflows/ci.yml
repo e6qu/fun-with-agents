@@ -15,7 +15,9 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26
+          # The exact version the startup-heap baseline was recorded on (scripts/budgets-baseline.json):
+          # the heap of one major version moves between its minor versions, by 0.75 MiB from 26.13.1 to 26.15.0.
+          node-version: 26.15.0
           cache: pnpm
       # Install scripts are disabled in .npmrc; the lockfile is the only source of versions (O7).
       - run: pnpm install --frozen-lockfile
