@@ -63,14 +63,21 @@ function evaluatorOf(config: Config): EvaluationPort {
 const gone = (cause: unknown): boolean => cause instanceof Error && 'code' in cause && (cause.code === 'ENOENT' || cause.code === 'ESRCH');
 
 /**
- * Lets this user remove what the candidate's user made here: directories it
- * owns hold files this user may not unlink, so the temporary directory could
- * not be removed after the run. A directory it cannot read is this user's,
- * closed to it, and holds nothing of its own.
+ * Lets this user remove what the candidate's user made here. The harness
+ * closes each run's directory (its own) once the run ends, and the sessions
+ * inside are the candidate's: neither user can empty the other's directories.
+ * Each opens its own, in turns, until both can read everything; then this
+ * user can remove the whole tree.
  */
 function openToThisUser(): void {
-  const opened = spawnSync('sudo', ['-n', '-u', user ?? '', '--', 'find', place, '(', '-type', 'd', '!', '-readable', '-prune', ')', '-o', '-user', user ?? '', '-exec', 'chmod', 'a+rwX', '{}', '+'], { encoding: 'utf8' });
-  if (opened.status !== 0) throw new Error(`could not open ${user ?? ''}'s files under ${place} to this user: ${opened.stderr}`);
+  const self = ['find', place, '(', '-type', 'd', '!', '-readable', '-prune', ')', '-o', '-user', String(process.getuid?.() ?? ''), '-type', 'd', '-exec', 'chmod', 'a+rwx', '{}', '+'];
+  const other = ['sudo', '-n', '-u', user ?? '', '--', 'find', place, '(', '-type', 'd', '!', '-readable', '-prune', ')', '-o', '-user', user ?? '', '-exec', 'chmod', 'a+rwX', '{}', '+'];
+  for (let round = 0; round < 8; round++) {
+    const opened = [self, other].map(([command = '', ...args]) => spawnSync(command, args, { encoding: 'utf8' }));
+    // find says it could not read a directory: the other user has not opened it yet.
+    if (opened.every((done) => done.status === 0 && done.stderr === '')) return;
+  }
+  throw new Error(`could not open ${user ?? ''}'s files under ${place} to this user`);
 }
 
 function endHarnesses(): void {

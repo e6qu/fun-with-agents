@@ -3,7 +3,6 @@
 // except the model and the network beyond the relay, which the test supplies.
 
 import { mkdtempSync, rmSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +14,7 @@ import { RELAY_SECTIONS, observer } from '@fwa/runtime';
 import { nodeHost, stderrTelemetry } from '@fwa/host-node';
 import type { RunningServer } from '@fwa/host-node';
 import { startRelay } from '@fwa/host-node/relay';
+import { freePort } from '@fwa/host-node/testing';
 import { ENTRIES, startBrowserHost } from '../src/node/index.ts';
 import type { BuildEntries, RunningBrowserHost } from '../src/node/index.ts';
 import type { TestHooks } from './web/hooks.ts';
@@ -71,17 +71,7 @@ export interface Host {
 
 export const offline: typeof fetch = () => Promise.reject(new Error('this test must not reach the network'));
 
-export function freePort(): Promise<number> {
-  return new Promise((done, fail) => {
-    const server = createServer();
-    server.once('error', fail);
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address();
-      const port = typeof address === 'object' && address !== null ? address.port : 0;
-      server.close(() => done(port));
-    });
-  });
-}
+export { freePort };
 
 /** The example configuration for the browser host at these origins. */
 export function browserConfig(options: Pick<HostOptions, 'access' | 'decisions' | 'provider' | 'configure'>, origins: { readonly app: string; readonly sandbox: string; readonly relay: string }): string {
