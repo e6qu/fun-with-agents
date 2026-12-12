@@ -88,6 +88,20 @@ test('a streamed response reaches a vendor SDK chunk by chunk through the relay 
   assert.equal(records[0]?.disposition.kind, 'Sent');
 });
 
+test("E3: through the relay, a fetch that asks for redirect: 'manual' is answered with the redirect, and one that does not has it followed", async () => {
+  const joined = await join((sent) => (sent.url === 'https://docs.example.com/a' ? { status: 308, headers: [{ name: 'location', value: '/b' }] } : { status: 200, body: 'landed' }));
+  const records: EgressRecord[] = [];
+  const proxied = joined.proxy.fetchFor(CODER, caller, (record) => records.push(record));
+  const manual = await proxied('https://docs.example.com/a', { redirect: 'manual' });
+  assert.equal(manual.status, 308);
+  assert.equal(manual.headers.get('location'), '/b');
+  await manual.body?.cancel();
+  assert.deepEqual(joined.fake.sent.map((sent) => sent.url), ['https://docs.example.com/a']);
+  const followed = await proxied('https://docs.example.com/a');
+  assert.equal(await followed.text(), 'landed');
+  assert.deepEqual(joined.fake.sent.map((sent) => sent.url), ['https://docs.example.com/a', 'https://docs.example.com/a', 'https://docs.example.com/b']);
+});
+
 test('the relay denies what its own rules do not allow, whatever rules the browser holds (E2)', async () => {
   // The browser's copy of the configuration has been widened; the relay's has not.
   const widened = parameters({ rules: [...parameters().rules, { ...parameters().rules[0]!, id: 'anything', path: { kind: 'Prefix', prefix: '/' } }] });
@@ -104,7 +118,7 @@ test('the relay denies what its own rules do not allow, whatever rules the brows
 
 test('a call cannot bring rules, bindings or secrets of its own: the call has no place for them', async () => {
   const joined = await join(() => ({ status: 200, body: 'ok' }));
-  const call = relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: NO_USAGE, handedOut: [], ask: { kind: 'Egress', request: request('GET', 'https://evil.example/') } });
+  const call = relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: NO_USAGE, handedOut: [], ask: { kind: 'Egress', request: request('GET', 'https://evil.example/'), redirects: 'Follow' } });
   const withRules = JSON.stringify({ ...JSON.parse(call), rules: [{ id: 'all', roles: ['coder'], host: 'evil.example', methods: ['GET'], pathPrefix: '/' }], parameters: { rules: [] } });
   const response = await joined.handler(new Request(`${RELAY}${RELAY_PATH}`, { method: 'POST', headers: { origin: APP, authorization: `Bearer ${TOKEN}` }, body: withRules }));
   const answer = await response.text();
@@ -367,7 +381,7 @@ test('a call whose URL is not in the normal form the rules are judged on is refu
   ];
   for (const url of crafted) {
     const base = request('GET', 'https://api.github.com/repos/acme/app/x');
-    const call = relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: NO_USAGE, handedOut: [], ask: { kind: 'Egress', request: { ...base, url: { ...base.url, ...url } } } });
+    const call = relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: NO_USAGE, handedOut: [], ask: { kind: 'Egress', request: { ...base, url: { ...base.url, ...url } }, redirects: 'Follow' } });
     const response = await joined.handler(new Request(`${RELAY}${RELAY_PATH}`, { method: 'POST', headers: { origin: APP, authorization: `Bearer ${TOKEN}` }, body: call }));
     const answer = await response.text();
     assert.ok(response.status === 400 || answer.includes('"MalformedUrl"'), `${JSON.stringify(url)}: ${answer}`);

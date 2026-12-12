@@ -184,5 +184,8 @@ export function acceptWebSocket(request: IncomingMessage, socket: Socket, head: 
 
   socket.on('data', (chunk: Buffer) => feed(chunk));
   socket.on('close', finish);
+  // node:http keeps a socket open after its client ends its side. A client that ends it without the closing handshake
+  // has gone, and the socket goes too: left half open, it would hold one of the server's connections for ever (C1.2).
+  socket.on('end', () => socket.destroy());
   if (head.length > 0) feed(head);
 }

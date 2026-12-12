@@ -1,0 +1,40 @@
+diff --git a/more_itertools/more.py b/more_itertools/more.py
+index 032c4a1..884380f 100755
+--- a/more_itertools/more.py
++++ b/more_itertools/more.py
+@@ -4659,11 +4659,6 @@ def chunked_even(iterable, n):
+     [[1, 2, 3], [4, 5, 6], [7]]
+ 
+     """
+-    if n < 0:
+-        raise ValueError('n must be at least 0')
+-    if n == 0:
+-        return
+-
+     iterator = iter(iterable)
+ 
+     # Initialize a buffer to process the chunks while keeping
+diff --git a/tests/test_more.py b/tests/test_more.py
+index 8fa660b..a3819f2 100644
+--- a/tests/test_more.py
++++ b/tests/test_more.py
+@@ -5675,19 +5675,6 @@ class ChunkedEvenTests(TestCase):
+     def test_0(self):
+         self._test_finite('', 3, [])
+ 
+-    def test_zero_chunk_size(self):
+-        self._test_finite('ABC', 0, [])
+-
+-        source = iter('ABC')
+-        self.assertEqual(list(mi.chunked_even(source, 0)), [])
+-        self.assertEqual(list(source), list('ABC'))
+-
+-    def test_negative_chunk_size(self):
+-        source = iter('ABC')
+-        with self.assertRaisesRegex(ValueError, 'n must be at least 0'):
+-            list(mi.chunked_even(source, -1))
+-        self.assertEqual(list(source), list('ABC'))
+-
+     def test_1(self):
+         self._test_finite('A', 1, [['A']])
+ 

@@ -17,6 +17,9 @@ The [comparison table](#comparison) sums up each combination. The worked configu
   (`@earendil-works/pi-coding-agent`), Qwen Code 0.29.3 (`@qwen-code/qwen-code`), Codex CLI
   0.173.0 (`@openai/codex`) and Claude Code 2.1.335 (`@anthropic-ai/claude-code`), installed
   outside the repository, on Linux with Node 26, on 2026-12-03.
+- **Libraries in the tests.** The protocols' own libraries, and pi 1.9.1, are test-only
+  dependencies at exact versions, and `pnpm test` runs them against our side on every run
+  ([below](#the-protocols-own-libraries)). Those runs are dated by the tests, not by this page.
 - **No real model.** Every run used the scripted vendors of
   `packages/hosts/host-node/test-node/fake-vendor.ts`, loaded into `fwa egress serve` in place of
   api.anthropic.com and api.openai.com. The fake model asks for one call of the served
@@ -90,8 +93,8 @@ harness.
 | Its loop, our AGENTS.md | Works and documented only | Works and documented only | Works and documented only (from its bundled source) | Works and documented only | Works and documented only (through `@AGENTS.md` in a `CLAUDE.md`) |
 | Our loop, its skills | Works and verified (open format, opencode's optional keys) | Works and verified (open format); not possible with `disable-model-invocation` | Not possible with `allowedTools` or its other keys; open format works | Works and documented only, in the open format | Not possible with its keys or tool names in `allowed-tools`; open format works |
 | Our loop, its instruction files | Works and verified: `AGENTS.md` | Works and verified: `AGENTS.md` | `AGENTS.md` works and verified; `QWEN.md` only if named in `instructionFiles.names` | Works and verified: `AGENTS.md` | `AGENTS.md` works and verified; `CLAUDE.md` only if named in `instructionFiles.names` |
-| Our loop, its sessions | Not possible: no importer | Ours out to pi only, works and verified against its documented format (`fwa export --pi-session`); not possible the other way | Not possible: no importer | Not possible: no importer | Not possible: no importer |
-| Its front end driving our loop | Not possible: it is an ACP agent, not a client | Works and verified on our side (`fwa rpc --dialect pi`); no pi front end run | Not possible: it is an ACP agent, not a client | Not possible: it has no ACP client | Not possible: it has no ACP client |
+| Our loop, its sessions | Not possible: no importer | Ours out to pi only, works and verified: pi 1.9.1 opened an export (`fwa export --pi-session`) with its library and its program; not possible the other way | Not possible: no importer | Not possible: no importer | Not possible: no importer |
+| Its front end driving our loop | Not possible: it is an ACP agent, not a client | Works and verified with pi 1.9.1's own RPC client (`fwa rpc --dialect pi`); pi's interactive front end not run | Not possible: it is an ACP agent, not a client | Not possible: it has no ACP client | Not possible: it has no ACP client |
 
 - "Checked in the served tools": `fwa mcp serve` applies the role's policy and protected paths on
   every call, whatever the client ([below](#protected-paths-and-policy)).
@@ -364,13 +367,34 @@ Limitations:
 As in the [comparison](#comparison), and:
 
 - **Its sessions**: `fwa export --pi-session <file>` writes our main conversation as a pi session
-  file, version 3, checked against pi's documented format by `test-node/cli-interop.test.ts`; no pi
-  read one here. A pi session cannot be imported.
+  file, version 3. `test-node/cli-interop.test.ts` checks it against pi's documented format, and
+  `test-node/pi-rpc-client.test.ts` has pi 1.9.1 open one:
+  - pi's `SessionManager` reads the header as its current version (so it migrates nothing), builds
+    the same four messages our RPC gave, with the model `anthropic/claude-opus-5-5`, and leaves the
+    file as it was.
+  - The `pi` program, `--offline` with a made-up key and never prompted, resumes the file in its
+    RPC mode: the same messages, the last reply, one tool call and one result in its statistics,
+    and the model restored from its own list. Run by hand with no Anthropic key at all, it warned
+    that it could not restore the model and picked another provider's.
+  - The export names no thinking level, since ours is configured, not set in the session (DESIGN
+    29.5). pi, resuming, appends a `thinking_level_change` entry with its own default, `medium`;
+    our RPC reports `high`. That is the only line pi adds.
+  - A pi session cannot be imported.
 - **Its front ends**: `fwa rpc --dialect pi` speaks pi's RPC mode (`prompt`, `steer`, `follow_up`,
   `abort`, the state queries, model changes and pi's events); commands with no counterpart
-  (`bash`, `fork`, `set_thinking_level`) fail with the reason. Tested in
-  `test-node/cli-rpc.test.ts` against exchanges transcribed from pi's RPC documentation; no pi front
-  end was run against it.
+  (`bash`, `fork`, `set_thinking_level`) fail with the reason. `test-node/cli-rpc.test.ts` tests it
+  against exchanges transcribed from pi's RPC documentation. `test-node/pi-rpc-client.test.ts`
+  drives it with pi 1.9.1's own `RpcClient`, which pi's front ends and SDK users use: a prompt's
+  events in pi's order to `agent_settled`; a tool call as `tool_execution_start` and `_end` with
+  its arguments and result; `get_state`, `get_messages`, `get_last_assistant_text` and
+  `get_session_stats` parsed by pi's types; a prompt while running refused without
+  `streamingBehavior`, and a follow-up queued; `abort`; `set_model` to a configured model and
+  refused for another; `bash` refused with the reason.
+  - `RpcClient` always starts its program with `--mode rpc`, so the test points it at
+    `test-node/pi-rpc-launcher.ts`, which loads the scripted model and starts `fwa rpc --dialect
+    pi`. To drive `fwa` from pi's client, use a launcher like it.
+  - Not verified: pi's interactive front end on `fwa`; pi with a real model (prompting pi itself
+    needs a key and the vendor's host, which this environment refuses).
 
 Sources: [README](https://github.com/earendil-works/pi),
 [MCP](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md),
@@ -619,7 +643,9 @@ setting. In Zed's `settings.json`:
   `additionalDirectories` and `systemPrompt`, never asks the editor for permission, files or a
   terminal, and answers `authenticate`, `session/set_mode`, `session/set_model` and a few others
   with "method not found" and the reason.
-- Verified: `test-node/cli-acp.test.ts` drives it as a scripted ACP client.
+- Verified: `test-node/cli-acp.test.ts` drives it as a scripted ACP client, and
+  `test-node/acp-sdk-client.test.ts` with the ACP library's own client
+  ([below](#fwa-acp-and-the-acp-library)).
 - Not verified: Zed itself, or any other editor. The settings follow the `command`, `args` and
   `env` shape of Zed's documentation; check its page for any further key your version wants.
 - Limitation: the editor's `cwd` is checked but not used; the agent works in its session's
@@ -628,6 +654,98 @@ setting. In Zed's `settings.json`:
 
 Sources: [Zed external agents](https://zed.dev/docs/ai/external-agents),
 [ACP agents](https://agentclientprotocol.com/overview/agents).
+
+## The protocols' own libraries
+
+Our own tests of `fwa mcp serve`, `fwa acp` and our MCP client write the protocols by hand, so they
+can only show that we agree with ourselves. These tests put the protocols' published libraries on
+the other side. Each library is a test-only dependency, at an exact version, of the package whose
+tests use it; nothing outside the tests loads it. The model is scripted and every key is made up.
+
+| Library | Version | Our side | Test |
+|---|---|---|---|
+| `@modelcontextprotocol/server-everything`, the MCP reference server | 2.4.1, and 2026.1.26 as `mcp-server-everything-2025` | The agent's MCP client, through the egress proxy | `packages/evals/evals/test-node/mcp-real-server.test.ts` |
+| `@modelcontextprotocol/client`, the MCP TypeScript SDK's client | 2.5.0 | `fwa mcp serve` | `packages/hosts/host-node/test-node/mcp-sdk-client.test.ts` |
+| `@agentclientprotocol/sdk`, the ACP library | 2.14.0 (ACP version 1) | `fwa acp` | `packages/hosts/host-node/test-node/acp-sdk-client.test.ts` |
+| `@earendil-works/pi-coding-agent`, pi | 1.9.1 | `fwa rpc --dialect pi`, `fwa export --pi-session` | `packages/hosts/host-node/test-node/pi-rpc-client.test.ts` ([under pi](#pi)) |
+
+### Our MCP client and a real MCP server
+
+The server runs as its launcher runs it (`streamableHttp`) on a loopback port. The session, the
+tool search, the egress proxy's rules and credential binding and the client are all real. The
+configuration names `https://mcp.example.com/mcp`, since it must name an HTTPS URL, and the proxy's
+transport sends each request to the loopback port by plain HTTP instead.
+
+Verified against 2.4.1, which serves revision 2026-07-28:
+
+- The probe (`server/discover`) found 2026-07-28, so no handshake followed; then `tools/list`.
+- The tools were deferred until the model searched for them, then called directly and from
+  `run_code`.
+- Every request carried `MCP-Protocol-Version: 2026-07-28`, no session id, the tool's name in
+  `Mcp-Name`, and the credential the proxy attached; each made for a tool call is in the session log
+  under the rule that let it out.
+- Results: text; a structured result checked against the tool's declared output schema; an argument
+  the tool asks to be mirrored into a header, sent base64-encoded because it was not plain ASCII,
+  which the server said back; an image, named and not carried; arguments outside the server's
+  schema, refused before anything was sent.
+
+Verified against 2026.1.26, the last release before 2026-07-28: the server refused the probe, our
+client set up a 2025-11-25 session with `initialize`, and sent the session id it was given on every
+later request, with nothing of the body repeated in headers.
+
+Not verified:
+
+- Setting up a new session when a server answers 404 for a forgotten one, as the protocol asks.
+  2.4.1 speaks 2026-07-28 to us, which has no sessions. 2026.1.26, restarted, answers a forgotten
+  session with 400; our client takes that as the failure it says it is, and the call fails naming
+  the status. The test records this.
+- Any other server, and any server across a real network.
+
+### `fwa mcp serve` and the MCP SDK client
+
+The SDK client starts `fwa mcp serve` with its stdio transport. Verified in each of its three ways
+of choosing a revision: pinned to 2026-07-28; `legacy`, its default, which opened with the 2025
+handshake at 2025-11-25; and `auto`, whose probe runs in a second, short-lived `fwa mcp serve` on
+the same session directory before it connected at 2026-07-28. In each:
+
+- Our name, version and instructions; in 2026-07-28 the four revisions we speak; in 2025-11-25 a
+  `ping`.
+- The role's tools only; a write and a read, both in the session log.
+
+Also verified, pinned to 2026-07-28:
+
+- Tool errors with the reason, which the SDK passes on: a path the policy refuses, a tool the role
+  lacks, bad arguments, an unknown tool, a missing file. `resources/list` is a protocol error,
+  -32601. The connection still serves after all of them.
+- Pinned to a revision we do not speak, the client fails to connect with error -32022, told the
+  revisions we do.
+- A call the client gives up on, by its abort signal or by its timeout, is cancelled: the turn it
+  ran in stops as a user's stop does, and the next call works. This found a fault, now fixed:
+  a stop that came while the turn's opening snapshot was being taken left the session on the
+  sealed layer, and every later write was refused "layer is sealed". The agent now moves to the
+  layer the snapshot opened (`packages/agent/core/test/turn-snapshots.test.ts`).
+
+Not verified: other MCP client libraries, and the clients of the five harnesses beyond what their
+sections say. Over stdio there is no HTTP status, so the 404 still unverified for Claude Code is its
+answer from `fwa egress serve` on a route the proxy does not serve, which no library here reaches.
+
+### `fwa acp` and the ACP library
+
+The library's client starts `fwa acp` and speaks to it through its own parsing and session helpers.
+Verified:
+
+- `initialize` at version 1, a new session, and a prompt with text and a resource link: the reply
+  streams as agent message chunks before the prompt ends `end_turn`.
+- A tool call arrives as a `tool_call` of kind `edit`, pending, with its title and raw input, then
+  `in_progress` and `completed`.
+- `session/cancel` ends the prompt under way `cancelled`.
+- `session/load` in a new process replays the conversation before it is answered; a session that
+  does not exist is error -32002.
+- Refused with a reason: an MCP server from the editor and a relative directory (-32602),
+  `authenticate` (-32601).
+- `fwa acp` asked the editor nothing in any of them, and exits 0 when its input ends.
+
+Not verified: an editor built on the library, Zed among them.
 
 ## What this harness does not take from others, and why
 
@@ -664,3 +782,8 @@ Listed, not built.
   Codex or Claude Code sessions.
 - **MCP over HTTP.** `fwa mcp serve` speaks stdio only; a harness running in another container
   cannot reach it.
+- **A thinking level in the pi export.** `fwa export --pi-session` could write the configured
+  effort as a `thinking_level_change` entry, so pi resumes at it rather than at its own default.
+- **A 2025 MCP server that forgets a session with 400.** Our client sets up a new session only on
+  404, as the protocol says; against such a server, restarted, the call fails with the status
+  (`mcp-real-server.test.ts`) and the stale session is kept.

@@ -182,11 +182,11 @@ export const RELAY_USAGE = `also:
             --max-request-bytes <bytes> --max-concurrent <calls>
 
 \`relay\` is the egress proxy for an agent in a browser whose configuration
-says model access is "relay". Its file has the egress and browser settings of
-that configuration (egress, secrets, browser) and no other section. It serves
-the app origin the file names and no other, and every call must present the
-token read from the environment variable named. The egress rules and the
-secrets are this process's own; a caller cannot send any.`;
+says model access is "relay". Its file has the egress, browser and server
+settings of that configuration (egress, secrets, browser, server) and no other
+section. It serves the app origin the file names and no other, and every call
+must present the token read from the environment variable named. The egress
+rules and the secrets are this process's own; a caller cannot send any.`;
 
 // The usage of `fwa policy` (30.7).
 export const POLICY_USAGE = `what a configuration allows:

@@ -16,6 +16,11 @@ export type RedirectStep =
 
 const REDIRECT_STATUSES: readonly number[] = [301, 302, 303, 307, 308];
 
+/** True for a status that asks for a redirect, whether or not the answer says where. */
+export function isRedirectStatus(status: number): boolean {
+  return REDIRECT_STATUSES.includes(status);
+}
+
 /** Headers that describe a body; dropped when a redirect drops the body. */
 const BODY_HEADERS: readonly string[] = ['content-encoding', 'content-language', 'content-location', 'content-type'];
 
@@ -61,7 +66,7 @@ function dropsBody(status: number, method: HttpMethod): boolean {
 }
 
 export function redirectStep(previous: EgressRequest, status: number, responseHeaders: readonly HttpHeader[]): RedirectStep {
-  if (!REDIRECT_STATUSES.includes(status)) return { kind: 'NotRedirect' };
+  if (!isRedirectStatus(status)) return { kind: 'NotRedirect' };
   const location = headerValue(responseHeaders, 'location');
   if (location.kind === 'None') return { kind: 'NotRedirect' };
   const toGet = dropsBody(status, previous.method);

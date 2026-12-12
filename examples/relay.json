@@ -28,6 +28,42 @@
           "GET"
         ],
         "pathPrefix": "/pyodide/v314.0.8/full/"
+      },
+      {
+        "id": "npm-registry",
+        "roles": [
+          "lead",
+          "implementer"
+        ],
+        "host": "registry.npmjs.org",
+        "methods": [
+          "GET"
+        ],
+        "pathPrefix": "/"
+      },
+      {
+        "id": "python-index",
+        "roles": [
+          "lead",
+          "implementer"
+        ],
+        "host": "pypi.org",
+        "methods": [
+          "GET"
+        ],
+        "pathPrefix": "/simple/"
+      },
+      {
+        "id": "python-index-files",
+        "roles": [
+          "lead",
+          "implementer"
+        ],
+        "host": "files.pythonhosted.org",
+        "methods": [
+          "GET"
+        ],
+        "pathPrefix": "/packages/"
       }
     ],
     "bindings": [
@@ -65,7 +101,7 @@
     "credentials": [],
     "budgets": {
       "perSession": {
-        "requests": 2000,
+        "requests": 6000,
         "bytes": 500000000,
         "spend": 50000000
       },
@@ -73,7 +109,7 @@
         {
           "role": "lead",
           "budget": {
-            "requests": 2000,
+            "requests": 6000,
             "bytes": 500000000,
             "spend": 50000000
           }
@@ -81,7 +117,7 @@
         {
           "role": "implementer",
           "budget": {
-            "requests": 2000,
+            "requests": 6000,
             "bytes": 500000000,
             "spend": 50000000
           }
@@ -89,7 +125,7 @@
         {
           "role": "reviewer",
           "budget": {
-            "requests": 2000,
+            "requests": 6000,
             "bytes": 500000000,
             "spend": 50000000
           }
@@ -97,7 +133,7 @@
         {
           "role": "reader",
           "budget": {
-            "requests": 2000,
+            "requests": 6000,
             "bytes": 500000000,
             "spend": 50000000
           }
@@ -105,7 +141,7 @@
         {
           "role": "searcher",
           "budget": {
-            "requests": 2000,
+            "requests": 6000,
             "bytes": 500000000,
             "spend": 50000000
           }
@@ -113,7 +149,7 @@
         {
           "role": "test-runner",
           "budget": {
-            "requests": 2000,
+            "requests": 6000,
             "bytes": 500000000,
             "spend": 50000000
           }
@@ -140,6 +176,9 @@
       "kind": "relay",
       "origin": "http://127.0.0.1:8789"
     }
+  },
+  "server": {
+    "maxConnections": 64
   },
   "observability": {
     "directory": "signals",

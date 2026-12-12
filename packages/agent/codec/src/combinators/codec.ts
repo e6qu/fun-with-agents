@@ -37,15 +37,49 @@ function describe(value: unknown): string {
   return typeof value;
 }
 
-/** Parses JSON text with `codec`. Malformed JSON is a `ParseError` at the root. */
-export function parseJson<T>(codec: Codec<T>, text: string): Result<T, ParseError> {
-  let raw: unknown;
+/**
+ * How deeply JSON text may nest its lists and structures. Readers recurse on
+ * the nesting, recursive codecs (a type shape, a slot) among them, and run out
+ * of stack a few thousand levels down; nothing this agent writes comes near
+ * this.
+ */
+export const MAX_JSON_DEPTH = 512;
+
+/** Whether `text` opens more than `limit` lists and structures inside each other, outside its strings. */
+function nestsDeeperThan(text: string, limit: number): boolean {
+  let depth = 0;
+  let inString = false;
+  for (let at = 0; at < text.length; at++) {
+    const code = text.charCodeAt(at);
+    if (inString) {
+      if (code === 0x5c) at += 1;
+      else if (code === 0x22) inString = false;
+    } else if (code === 0x22) {
+      inString = true;
+    } else if (code === 0x5b || code === 0x7b) {
+      depth += 1;
+      if (depth > limit) return true;
+    } else if (code === 0x5d || code === 0x7d) {
+      depth -= 1;
+    }
+  }
+  return false;
+}
+
+/** Reads JSON text. Malformed JSON, or JSON nested deeper than `MAX_JSON_DEPTH`, is a `ParseError` at the root. */
+export function readJson(text: string): Result<unknown, ParseError> {
+  if (nestsDeeperThan(text, MAX_JSON_DEPTH)) return err({ path: '$', expected: `JSON nested at most ${MAX_JSON_DEPTH} deep`, found: 'deeper nesting' });
   try {
-    raw = JSON.parse(text);
+    return ok(JSON.parse(text));
   } catch (cause) {
     return err({ path: '$', expected: 'JSON text', found: cause instanceof Error ? cause.message : 'malformed text' });
   }
-  return codec.read(raw, '$');
+}
+
+/** Parses JSON text with `codec`. Malformed JSON, or JSON nested too deeply, is a `ParseError` at the root. */
+export function parseJson<T>(codec: Codec<T>, text: string): Result<T, ParseError> {
+  const raw = readJson(text);
+  return raw.ok ? codec.read(raw.value, '$') : raw;
 }
 
 export function parseJsonBytes<T>(codec: Codec<T>, bytes: Uint8Array): Result<T, ParseError> {
@@ -92,35 +126,105 @@ export const boolean: Codec<boolean> = {
   encode: (value) => (value ? 'true' : 'false'),
 };
 
+/**
+ * A codec whose shape is described when asked for, from what it holds, and
+ * not kept (3.8). A session parses with over a thousand codecs and asks few of
+ * them for a shape: the tools' schemas and the self-manifest's, once each.
+ * Holding every shape from load, as plain data beside the codec, was about
+ * 120 KB of the browser agent's heap (a heap snapshot, Chromium 158). The
+ * getter is on the prototype, so an instance holds no more than a reference to
+ * what its shape is made from; a shape asked for twice is built twice, as
+ * equal data.
+ */
+abstract class Described<T> implements Codec<T> {
+  readonly read: (input: unknown, path: string) => Result<T, ParseError>;
+  readonly encode: (value: T) => string;
+
+  constructor(read: Codec<T>['read'], encode: Codec<T>['encode']) {
+    this.read = read;
+    this.encode = encode;
+  }
+
+  abstract get shape(): TypeShape;
+}
+
+/** The shape of another codec, unchanged: an option, a refinement, a list that must not be empty. */
+class SameShape<T> extends Described<T> {
+  readonly #of: { readonly shape: TypeShape };
+
+  constructor(of: { readonly shape: TypeShape }, read: Codec<T>['read'], encode: Codec<T>['encode']) {
+    super(read, encode);
+    this.#of = of;
+  }
+
+  get shape(): TypeShape {
+    return this.#of.shape;
+  }
+}
+
+class ListShape<T> extends Described<T> {
+  readonly #item: { readonly shape: TypeShape };
+
+  constructor(item: { readonly shape: TypeShape }, read: Codec<T>['read'], encode: Codec<T>['encode']) {
+    super(read, encode);
+    this.#item = item;
+  }
+
+  get shape(): TypeShape {
+    return { kind: 'List', item: this.#item.shape };
+  }
+}
+
+class LiteralShape<T> extends Described<T> {
+  readonly #value: string;
+
+  constructor(value: string, read: Codec<T>['read'], encode: Codec<T>['encode']) {
+    super(read, encode);
+    this.#value = value;
+  }
+
+  get shape(): TypeShape {
+    return { kind: 'Literal', value: this.#value };
+  }
+}
+
+class OneOfShape<T> extends Described<T> {
+  readonly #values: NonEmptyArray<string>;
+
+  constructor(values: NonEmptyArray<string>, read: Codec<T>['read'], encode: Codec<T>['encode']) {
+    super(read, encode);
+    this.#values = values;
+  }
+
+  get shape(): TypeShape {
+    const [first, ...rest] = this.#values;
+    return { kind: 'Union', options: [{ kind: 'Literal', value: first }, ...rest.map((value): TypeShape => ({ kind: 'Literal', value }))] };
+  }
+}
+
 export function literal<const V extends string>(value: V): Codec<V> {
   const is = (input: unknown): input is V => input === value;
-  return {
-    shape: { kind: 'Literal', value },
-    read: (input, path) => (is(input) ? ok(input) : err(parseError(path, `"${value}"`, input))),
-    encode: () => JSON.stringify(value),
-  };
+  return new LiteralShape<V>(
+    value,
+    (input, path) => (is(input) ? ok(input) : err(parseError(path, `"${value}"`, input))),
+    () => JSON.stringify(value),
+  );
 }
 
 /** A closed set of text values, for modes written as unions. */
 export function oneOf<const V extends string>(values: NonEmptyArray<V>): Codec<V> {
   const is = (input: unknown): input is V => typeof input === 'string' && values.some((v) => v === input);
-  const [first, ...rest] = values;
-  const options: NonEmptyArray<TypeShape> = [
-    { kind: 'Literal', value: first },
-    ...rest.map((value): TypeShape => ({ kind: 'Literal', value })),
-  ];
-  return {
-    shape: { kind: 'Union', options },
-    read: (input, path) =>
-      is(input) ? ok(input) : err(parseError(path, `one of ${values.map((v) => `"${v}"`).join(', ')}`, input)),
-    encode: (value) => JSON.stringify(value),
-  };
+  return new OneOfShape<V>(
+    values,
+    (input, path) => (is(input) ? ok(input) : err(parseError(path, `one of ${values.map((v) => `"${v}"`).join(', ')}`, input))),
+    (value) => JSON.stringify(value),
+  );
 }
 
 export function list<T>(item: Codec<T>): Codec<readonly T[]> {
-  return {
-    shape: { kind: 'List', item: item.shape },
-    read: (input, path) => {
+  return new ListShape<readonly T[]>(
+    item,
+    (input, path) => {
       if (!Array.isArray(input)) return err(parseError(path, 'a list', input));
       const out: T[] = [];
       for (let i = 0; i < input.length; i++) {
@@ -131,21 +235,21 @@ export function list<T>(item: Codec<T>): Codec<readonly T[]> {
       }
       return ok(out);
     },
-    encode: (value) => `[${value.map((v) => item.encode(v)).join(',')}]`,
-  };
+    (value) => `[${value.map((v) => item.encode(v)).join(',')}]`,
+  );
 }
 
 export function nonEmptyList<T>(item: Codec<T>): Codec<NonEmptyArray<T>> {
   const inner = list(item);
-  return {
-    shape: inner.shape,
-    read: (input, path) => {
+  return new SameShape<NonEmptyArray<T>>(
+    inner,
+    (input, path) => {
       const parsed = inner.read(input, path);
       if (!parsed.ok) return parsed;
       return isNonEmpty(parsed.value) ? ok(parsed.value) : err(parseError(path, 'a list with at least one item', '[]'));
     },
-    encode: (value) => inner.encode(value),
-  };
+    (value) => inner.encode(value),
+  );
 }
 
 // --- structures -------------------------------------------------------------
@@ -172,15 +276,15 @@ const optionals = new WeakSet<object>();
  * absence is a variant. Only meaningful as a field of `fields` or `tagged`.
  */
 export function optional<T>(inner: Codec<T>): Codec<Option<T>> {
-  const codec: Codec<Option<T>> = {
-    shape: inner.shape,
-    read: (input, path) => {
+  const codec = new SameShape<Option<T>>(
+    inner,
+    (input, path) => {
       if (input === undefined || input === null) return ok({ kind: 'None' });
       const parsed = inner.read(input, path);
       return parsed.ok ? ok({ kind: 'Some', value: parsed.value }) : parsed;
     },
-    encode: (value) => (value.kind === 'Some' ? inner.encode(value.value) : 'null'),
-  };
+    (value) => (value.kind === 'Some' ? inner.encode(value.value) : 'null'),
+  );
   optionals.add(codec);
   return codec;
 }
@@ -191,11 +295,11 @@ export function optional<T>(inner: Codec<T>): Codec<Option<T>> {
  * fallback. It is always written.
  */
 export function withDefault<T>(inner: Codec<T>, fallback: T): Codec<T> {
-  const codec: Codec<T> = {
-    shape: inner.shape,
-    read: (input, path) => (input === undefined || input === null ? ok(fallback) : inner.read(input, path)),
-    encode: (value) => inner.encode(value),
-  };
+  const codec = new SameShape<T>(
+    inner,
+    (input, path) => (input === undefined || input === null ? ok(fallback) : inner.read(input, path)),
+    (value) => inner.encode(value),
+  );
   optionals.add(codec);
   return codec;
 }
@@ -241,7 +345,7 @@ function encodeRecord(codecs: ErasedFields, value: Bag, lead: string): string {
   return `{${parts.join(',')}}`;
 }
 
-function fieldShapes(codecs: ErasedFields, docs: { readonly [key: string]: string | undefined }): FieldShape[] {
+function fieldShapes(codecs: ErasedFields, docs: Docs): FieldShape[] {
   const out: FieldShape[] = [];
   for (const key of Object.keys(codecs)) {
     const codec = codecs[key];
@@ -256,17 +360,38 @@ function fieldShapes(codecs: ErasedFields, docs: { readonly [key: string]: strin
   return out;
 }
 
+type Docs = { readonly [key: string]: string | undefined };
+
+/** What a structure with no field described holds: one object for all of them. */
+const NO_DOCS: Docs = {};
+
+class FieldsShape<T> extends Described<T> {
+  readonly #codecs: ErasedFields;
+  readonly #docs: Docs;
+
+  constructor(codecs: ErasedFields, docs: Docs, read: Codec<T>['read'], encode: Codec<T>['encode']) {
+    super(read, encode);
+    this.#codecs = codecs;
+    this.#docs = docs;
+  }
+
+  get shape(): TypeShape {
+    return { kind: 'Fields', fields: fieldShapes(this.#codecs, this.#docs) };
+  }
+}
+
 /** A structure with exactly these fields. An unknown field is a parse error. */
-export function fields<T>(codecs: FieldCodecs<T>, docs: FieldDocs<T> = {}): Codec<T> {
+export function fields<T>(codecs: FieldCodecs<T>, docs?: FieldDocs<T>): Codec<T> {
   const erased = codecs as unknown as ErasedFields;
-  return {
-    shape: { kind: 'Fields', fields: fieldShapes(erased, docs as { readonly [key: string]: string | undefined }) },
-    read: (input, path) => {
+  return new FieldsShape<T>(
+    erased,
+    docs === undefined ? NO_DOCS : (docs as Docs),
+    (input, path) => {
       if (!isRecord(input)) return err(parseError(path, 'a structure', input));
       return readRecord(erased, input, path, '') as Result<T, ParseError>;
     },
-    encode: (value) => encodeRecord(erased, value as Bag, ''),
-  };
+    (value) => encodeRecord(erased, value as Bag, ''),
+  );
 }
 
 type VariantOf<U, Tag extends keyof U, K> = U extends unknown ? (U[Tag] extends K ? U : never) : never;
@@ -285,21 +410,11 @@ export function tagged<U extends { readonly [P in Tag]: string }, const Tag exte
 ): Codec<U> {
   const erased = variants as unknown as { readonly [name: string]: ErasedFields };
   const names = Object.keys(erased);
-  const options: TypeShape[] = [];
-  for (const name of names) {
-    options.push({
-      kind: 'Fields',
-      fields: [
-        { name: tag, shape: { kind: 'Literal', value: name }, presence: 'Required', description: '' },
-        ...fieldShapes(erased[name] ?? {}, {}),
-      ],
-    });
-  }
-  const shape: TypeShape = isNonEmpty(options) ? { kind: 'Union', options } : { kind: 'Unknown' };
   const expected = `one of ${names.map((n) => `"${n}"`).join(', ')}`;
-  return {
-    shape,
-    read: (input, path) => {
+  return new TaggedShape<U>(
+    tag,
+    erased,
+    (input, path) => {
       if (!isRecord(input)) return err(parseError(path, 'a structure', input));
       const name = input[tag];
       const codecs = typeof name === 'string' && Object.hasOwn(erased, name) ? erased[name] : undefined;
@@ -308,13 +423,35 @@ export function tagged<U extends { readonly [P in Tag]: string }, const Tag exte
       if (!parsed.ok) return parsed;
       return ok({ [tag]: name, ...parsed.value } as unknown as U);
     },
-    encode: (value) => {
+    (value) => {
       const name = value[tag];
       const codecs = Object.hasOwn(erased, name) ? erased[name] : undefined;
       if (codecs === undefined) throw new Error(`no codec for variant "${name}"`);
       return encodeRecord(codecs, value as unknown as Bag, `${JSON.stringify(tag)}:${JSON.stringify(name)}`);
     },
-  };
+  );
+}
+
+class TaggedShape<U> extends Described<U> {
+  readonly #tag: string;
+  readonly #variants: { readonly [name: string]: ErasedFields };
+
+  constructor(tag: string, variants: { readonly [name: string]: ErasedFields }, read: Codec<U>['read'], encode: Codec<U>['encode']) {
+    super(read, encode);
+    this.#tag = tag;
+    this.#variants = variants;
+  }
+
+  get shape(): TypeShape {
+    const options: TypeShape[] = [];
+    for (const name of Object.keys(this.#variants)) {
+      options.push({
+        kind: 'Fields',
+        fields: [{ name: this.#tag, shape: { kind: 'Literal', value: name }, presence: 'Required', description: '' }, ...fieldShapes(this.#variants[name] ?? {}, NO_DOCS)],
+      });
+    }
+    return isNonEmpty(options) ? { kind: 'Union', options } : { kind: 'Unknown' };
+  }
 }
 
 /** Maps a codec through a refinement, such as a branded type's parser. */
@@ -323,16 +460,16 @@ export function refine<A, B>(
   to: (value: A) => Result<B, BrandError>,
   from: (value: B) => A,
 ): Codec<B> {
-  return {
-    shape: inner.shape,
-    read: (input, path) => {
+  return new SameShape<B>(
+    inner,
+    (input, path) => {
       const parsed = inner.read(input, path);
       if (!parsed.ok) return parsed;
       const refined = to(parsed.value);
       return refined.ok ? refined : err({ path, expected: refined.error.expected, found: refined.error.found });
     },
-    encode: (value) => inner.encode(from(value)),
-  };
+    (value) => inner.encode(from(value)),
+  );
 }
 
 /** A branded text value. */

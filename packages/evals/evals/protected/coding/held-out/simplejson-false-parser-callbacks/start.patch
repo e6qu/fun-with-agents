@@ -1,0 +1,122 @@
+diff --git a/simplejson/decoder.py b/simplejson/decoder.py
+index e7f79f5..b4cde83 100644
+--- a/simplejson/decoder.py
++++ b/simplejson/decoder.py
+@@ -377,11 +377,9 @@ class JSONDecoder(object):
+         self.encoding = encoding
+         self.object_hook = object_hook
+         self.object_pairs_hook = object_pairs_hook
+-        self.parse_float = float if parse_float is None else parse_float
+-        self.parse_int = bounded_int if parse_int is None else parse_int
+-        if parse_constant is None:
+-            parse_constant = allow_nan and _CONSTANTS.__getitem__ or None
+-        self.parse_constant = parse_constant
++        self.parse_float = parse_float or float
++        self.parse_int = parse_int or bounded_int
++        self.parse_constant = parse_constant or (allow_nan and _CONSTANTS.__getitem__ or None)
+         self.strict = strict
+         self.array_hook = array_hook
+         self.parse_object = JSONObject
+diff --git a/simplejson/scanner.py b/simplejson/scanner.py
+index 21d5045..e6f6b34 100644
+--- a/simplejson/scanner.py
++++ b/simplejson/scanner.py
+@@ -62,11 +62,11 @@ def py_make_scanner(context):
+             else:
+                 res = parse_int(integer)
+             return res, m.end()
+-        elif parse_constant is not None and nextchar == 'N' and string[idx:idx + 3] == 'NaN':
++        elif parse_constant and nextchar == 'N' and string[idx:idx + 3] == 'NaN':
+             return parse_constant('NaN'), idx + 3
+-        elif parse_constant is not None and nextchar == 'I' and string[idx:idx + 8] == 'Infinity':
++        elif parse_constant and nextchar == 'I' and string[idx:idx + 8] == 'Infinity':
+             return parse_constant('Infinity'), idx + 8
+-        elif parse_constant is not None and nextchar == '-' and string[idx:idx + 9] == '-Infinity':
++        elif parse_constant and nextchar == '-' and string[idx:idx + 9] == '-Infinity':
+             return parse_constant('-Infinity'), idx + 9
+         else:
+             raise JSONDecodeError(errmsg, string, idx)
+diff --git a/simplejson/tests/test_decode.py b/simplejson/tests/test_decode.py
+index 4203c26..f483e2b 100644
+--- a/simplejson/tests/test_decode.py
++++ b/simplejson/tests/test_decode.py
+@@ -7,25 +7,6 @@ import simplejson as json
+ from simplejson.compat import StringIO, b, binary_type
+ from simplejson import OrderedDict
+ 
+-
+-class RecordingParser(list):
+-    def __call__(self, value):
+-        self.append(value)
+-        return 'parsed:' + value
+-
+-
+-class FalsyParser(RecordingParser):
+-    def __bool__(self):
+-        return False
+-    __nonzero__ = __bool__
+-
+-
+-class UncheckedParser(RecordingParser):
+-    def __bool__(self):
+-        raise AssertionError('parser truth value was checked')
+-    __nonzero__ = __bool__
+-
+-
+ class MisbehavingBytesSubtype(binary_type):
+     def decode(self, encoding=None):
+         return "bad decode"
+@@ -35,53 +16,6 @@ class MisbehavingBytesSubtype(binary_type):
+         return b("bad __bytes__")
+ 
+ class TestDecode(TestCase):
+-    def check_parser_callback(self, parser_type, option, text, values,
+-                              allow_nan=False):
+-        for decode in (json.loads, json.JSONDecoder):
+-            parser = parser_type()
+-            kwargs = {option: parser, 'allow_nan': allow_nan}
+-            if decode is json.JSONDecoder:
+-                result = decode(**kwargs).decode(text)
+-            else:
+-                result = decode(text, **kwargs)
+-            self.assertEqual(result, ['parsed:' + value for value in values])
+-            self.assertEqual(list(parser), values)
+-
+-    def test_parse_int_false_callable(self):
+-        for parser_type in (RecordingParser, FalsyParser):
+-            self.check_parser_callback(
+-                parser_type, 'parse_int', '[1, -2, 300]', ['1', '-2', '300'])
+-
+-    def test_parse_float_false_callable(self):
+-        for parser_type in (RecordingParser, FalsyParser):
+-            self.check_parser_callback(
+-                parser_type, 'parse_float', '[1.5, -2e3]', ['1.5', '-2e3'])
+-
+-    def test_parse_constant_false_callable(self):
+-        for parser_type in (RecordingParser, FalsyParser):
+-            self.check_parser_callback(
+-                parser_type, 'parse_constant', '[NaN, Infinity, -Infinity]',
+-                ['NaN', 'Infinity', '-Infinity'])
+-
+-    def test_parse_constant_false_callable_with_allow_nan(self):
+-        for parser_type in (RecordingParser, FalsyParser, UncheckedParser):
+-            self.check_parser_callback(
+-                parser_type, 'parse_constant', '[NaN, Infinity, -Infinity]',
+-                ['NaN', 'Infinity', '-Infinity'], allow_nan=True)
+-
+-    def test_parse_int_does_not_check_truth(self):
+-        self.check_parser_callback(
+-            UncheckedParser, 'parse_int', '[1, -2]', ['1', '-2'])
+-
+-    def test_parse_float_does_not_check_truth(self):
+-        self.check_parser_callback(
+-            UncheckedParser, 'parse_float', '[1.5, -2e3]', ['1.5', '-2e3'])
+-
+-    def test_parse_constant_does_not_check_truth(self):
+-        self.check_parser_callback(
+-            UncheckedParser, 'parse_constant', '[NaN, Infinity, -Infinity]',
+-            ['NaN', 'Infinity', '-Infinity'])
+-
+     def test_decimal(self):
+         rval = json.loads('1.1', parse_float=decimal.Decimal)
+         self.assertTrue(isinstance(rval, decimal.Decimal))

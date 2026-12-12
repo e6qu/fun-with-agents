@@ -14,6 +14,7 @@ import { correlation } from '../observability/observer.ts';
 import type { Observer } from '../observability/observer.ts';
 import { parseJson } from '@fwa/codec';
 import type { GitReply, GitRequest } from '@fwa/git';
+import type { NpmReply, NpmRequest } from '@fwa/npm/protocol';
 import { realmMessage, realmRequest } from '@fwa/ports';
 import type { ExecWatch, HostCallRequest, KillMode, MountPiece, MountPlan, ProcessResult, RealmMessageBody, RealmRequestBody, WheelInstallRequest, Workspace } from '@fwa/ports';
 
@@ -233,7 +234,7 @@ export class RealmClient implements Workspace {
   }
 
   async installWheel(request: WheelInstallRequest): Promise<WheelUnpackReply> {
-    const reply = await this.request({ kind: 'InstallWheel', layer: request.layer, fileName: request.fileName, sha256: request.sha256, target: request.target, wheel: octetPayload(request.wheel) }, () => undefined);
+    const reply = await this.request({ kind: 'InstallWheel', layer: request.layer, fileName: request.fileName, sha256: request.sha256, target: request.target, wheel: octetPayload(request.wheel), record: request.record }, () => undefined);
     if (reply.kind === 'WheelDone') return reply.reply;
     throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
   }
@@ -244,6 +245,14 @@ export class RealmClient implements Workspace {
     // A git request that faulted may have written part of a directory without committing it. The realm ends
     // itself where it can; it is killed from here as well, so that on every host the next request finds a
     // fresh realm on what was committed (K1).
+    await this.terminate();
+    throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
+  }
+
+  async npm(request: NpmRequest): Promise<NpmReply> {
+    const reply = await this.request({ kind: 'Npm', request }, () => undefined);
+    if (reply.kind === 'NpmDone') return reply.reply;
+    // As for git: a request that faulted may have written part of a package without committing it (K1).
     await this.terminate();
     throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
   }

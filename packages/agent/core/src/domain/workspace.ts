@@ -4,7 +4,7 @@
 
 import type { Count, EventSeq, ExecutionId, LayerId, Millis, Sha256, WorkspacePath } from '../base/brand.ts';
 import type { Payload } from '../base/payload.ts';
-import type { NonEmptyArray, Option } from '../base/result.ts';
+import type { NonEmptyArray, Option, Result } from '../base/result.ts';
 import type { ProtectedChange, ProtectedZone } from '../control/protected-zones.ts';
 import type { FilePatch } from './patch.ts';
 
@@ -356,6 +356,28 @@ export type SyncFsResult<T> = { readonly ok: true; readonly value: T } | { reado
 
 /** Where a wheel is unpacked: `site-packages`, or the directory for shared libraries (S10). */
 export type WheelTarget = 'SitePackages' | 'DynamicLibraries';
+
+/** Where an installed Python package came from (S10). */
+export type PackageSource =
+  /** The interpreter's lock file, from `pythonWheels.baseUrl`. */
+  | { readonly kind: 'Lock'; readonly url: string }
+  /** The package index of `pythonWheels.index`. */
+  | { readonly kind: 'Index'; readonly url: string }
+  /**
+   * A checkout in the workspace, installed as editable: `paths` are what it
+   * put on `sys.path`, `wrote` the version file it wrote into the checkout.
+   */
+  | { readonly kind: 'Editable'; readonly directory: WorkspacePath; readonly paths: readonly string[]; readonly wrote: Option<WorkspacePath> };
+
+/** The calling agent's rules for the files an editable install reads and writes (S10). */
+export interface PackageFileAccess {
+  /** Whether the agent may read the file; the error says why not. */
+  readonly read: (path: WorkspacePath) => Result<true, string>;
+  /** Whether the agent may write the file; the error says why not. */
+  readonly write: (path: WorkspacePath) => Result<true, string>;
+  /** The agent's read-only zones, which the workspace enforces as it writes. */
+  readonly protected: readonly ProtectedZone[];
+}
 
 /** What the workspace answers when asked to unpack a wheel into a layer (S10). */
 export type WheelUnpackReply =

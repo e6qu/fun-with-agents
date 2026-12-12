@@ -32,5 +32,10 @@
     "@fwa/ext": "workspace:*",
     "@fwa/facts": "workspace:*",
     "@fwa/ui-web": "workspace:*"
+  },
+  "devDependencies": {
+    "@agentclientprotocol/sdk": "2.14.0",
+    "@earendil-works/pi-coding-agent": "1.9.1",
+    "@modelcontextprotocol/client": "2.5.0"
   }
 }

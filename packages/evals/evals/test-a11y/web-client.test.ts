@@ -93,6 +93,16 @@ const PROSE = ['The workflow finished.', '', '## What changed', '', '- **out/a.t
 let browser: Browser;
 /** Every page's context, closed at the end, before the browser is. */
 const contexts: BrowserContext[] = [];
+// One close per context, shared: a page's close event and after() both close it, and after() must wait for
+// a close the event began before it closes the browser.
+const closing = new Map<BrowserContext, Promise<void>>();
+function closeContext(context: BrowserContext): Promise<void> {
+  const started = closing.get(context);
+  if (started !== undefined) return started;
+  const close = context.close();
+  closing.set(context, close);
+  return close;
+}
 let served: Served;
 
 before(async () => {
@@ -119,7 +129,7 @@ before(async () => {
 });
 
 after(async () => {
-  for (const context of contexts) await context.close();
+  for (const context of contexts) await closeContext(context);
   await browser.close();
   await served.close();
 });
@@ -139,6 +149,9 @@ async function clientPage(colorScheme: 'light' | 'dark', options: PageOptions): 
   const context = await browser.newContext({ colorScheme, viewport: { width: options.width, height: 800 }, hasTouch: options.touch });
   contexts.push(context);
   const page = await context.newPage();
+  // A page's context goes with it: an open context keeps its idle connections to the server, and the
+  // server holds server.maxConnections at once (C1.2), so contexts kept to the end would fill it.
+  page.once('close', () => void closeContext(context));
   const problems: string[] = [];
   page.on('console', (entry) => {
     if (entry.type() === 'error' || entry.type() === 'warning') problems.push(`${entry.type()}: ${entry.text()}`);

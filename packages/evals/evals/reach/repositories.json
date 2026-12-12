@@ -1,0 +1,1069 @@
+{
+  "revision": 1,
+  "repositories": [
+    {
+      "name": "more-itertools/more-itertools",
+      "remote": "https://github.com/more-itertools/more-itertools",
+      "commit": "a54fa18cd4c8be04382216eb026ec686fda69e3d",
+      "group": "PurePython",
+      "ci": "python -m unittest -v",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "."
+        ],
+        "requirements": [
+          "pytest"
+        ],
+        "modules": [
+          "more_itertools"
+        ]
+      }
+    },
+    {
+      "name": "pallets/click",
+      "remote": "https://github.com/pallets/click",
+      "commit": "656c391b60c93f2cb052967f7e9c66a8d678900d",
+      "group": "PurePython",
+      "ci": "pytest",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "src"
+        ],
+        "requirements": [
+          "pytest"
+        ],
+        "modules": [
+          "click"
+        ]
+      }
+    },
+    {
+      "name": "pallets/itsdangerous",
+      "remote": "https://github.com/pallets/itsdangerous",
+      "commit": "672971d66a2ef9f85151e53283113f33d642dabd",
+      "group": "PurePython",
+      "ci": "pytest",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "src"
+        ],
+        "requirements": [
+          "pytest",
+          "freezegun"
+        ],
+        "modules": [
+          "itsdangerous"
+        ]
+      }
+    },
+    {
+      "name": "pallets/jinja",
+      "remote": "https://github.com/pallets/jinja",
+      "commit": "5ef70112a1ff19c05324ff889dd30405b1002044",
+      "group": "PurePython",
+      "ci": "pytest",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "src"
+        ],
+        "requirements": [
+          "pytest",
+          "markupsafe",
+          "trio",
+          "pytest-timeout"
+        ],
+        "modules": [
+          "jinja2"
+        ]
+      }
+    },
+    {
+      "name": "pallets/flask",
+      "remote": "https://github.com/pallets/flask",
+      "commit": "49943b5a94413a530761350f04e896f76e8d620e",
+      "group": "PurePython",
+      "ci": "pytest",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "src"
+        ],
+        "requirements": [
+          "pytest",
+          "asgiref",
+          "python-dotenv",
+          "blinker",
+          "click",
+          "itsdangerous",
+          "jinja2",
+          "markupsafe",
+          "werkzeug"
+        ],
+        "modules": [
+          "flask"
+        ]
+      }
+    },
+    {
+      "name": "pallets/werkzeug",
+      "remote": "https://github.com/pallets/werkzeug",
+      "commit": "0f43c6ebd426039e4b99ec22535c2c8a2ec2f69f",
+      "group": "PurePython",
+      "ci": "pytest",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "src"
+        ],
+        "requirements": [
+          "pytest",
+          "markupsafe",
+          "cffi",
+          "cryptography",
+          "ephemeral-port-reserve",
+          "pytest-timeout",
+          "watchdog"
+        ],
+        "modules": [
+          "werkzeug"
+        ]
+      }
+    },
+    {
+      "name": "psf/requests",
+      "remote": "https://github.com/psf/requests",
+      "commit": "76dfda3dbbe33933fa68700320ad889a3b97aa6a",
+      "group": "PurePython",
+      "ci": "pytest",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "src"
+        ],
+        "requirements": [
+          "pytest",
+          "charset-normalizer",
+          "idna",
+          "urllib3",
+          "certifi",
+          "pysocks",
+          "pytest-httpbin",
+          "httpbin",
+          "pytest-mock",
+          "trustme"
+        ],
+        "modules": [
+          "requests"
+        ]
+      }
+    },
+    {
+      "name": "python-attrs/attrs",
+      "remote": "https://github.com/python-attrs/attrs",
+      "commit": "d58e3a2c63cb392ffae9503ba49f547a3033a403",
+      "group": "PurePython",
+      "ci": "pytest",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "src"
+        ],
+        "requirements": [
+          "pytest",
+          "hypothesis",
+          "pympler",
+          "cloudpickle"
+        ],
+        "modules": [
+          "attr",
+          "attrs"
+        ]
+      }
+    },
+    {
+      "name": "dateutil/dateutil",
+      "remote": "https://github.com/dateutil/dateutil",
+      "commit": "261e2913961865300032cf30df1d59f4f0ff6f1a",
+      "group": "PurePython",
+      "ci": "pytest",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "src"
+        ],
+        "requirements": [
+          "pytest",
+          "freezegun",
+          "hypothesis",
+          "tzdata",
+          "attrs"
+        ],
+        "modules": [
+          "dateutil"
+        ]
+      }
+    },
+    {
+      "name": "hukkin/tomli",
+      "remote": "https://github.com/hukkin/tomli",
+      "commit": "43a86ade8b795c6ef9b4ec53372a607cd1ed426f",
+      "group": "PurePython",
+      "ci": "python -m unittest",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "src"
+        ],
+        "requirements": [
+          "pytest"
+        ],
+        "modules": [
+          "tomli"
+        ]
+      }
+    },
+    {
+      "name": "pyparsing/pyparsing",
+      "remote": "https://github.com/pyparsing/pyparsing",
+      "commit": "2b41a32f2e9a3ee322d44d65b415547a2e64b569",
+      "group": "PurePython",
+      "ci": "pytest tests examples/tiny/tests",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "."
+        ],
+        "requirements": [
+          "pytest"
+        ],
+        "modules": [
+          "pyparsing"
+        ]
+      }
+    },
+    {
+      "name": "andialbrecht/sqlparse",
+      "remote": "https://github.com/andialbrecht/sqlparse",
+      "commit": "7d5bbe37a381913c2e86c135833ce4329c642cd0",
+      "group": "PurePython",
+      "ci": "pytest tests/",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "."
+        ],
+        "requirements": [
+          "pytest"
+        ],
+        "modules": [
+          "sqlparse"
+        ]
+      }
+    },
+    {
+      "name": "pytoolz/toolz",
+      "remote": "https://github.com/pytoolz/toolz",
+      "commit": "451af60dec590a6010e2babdbf391ea8f815122f",
+      "group": "PurePython",
+      "ci": "pytest",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "toolz"
+        ],
+        "pythonPath": [
+          "."
+        ],
+        "requirements": [
+          "pytest"
+        ],
+        "modules": [
+          "toolz",
+          "tlz"
+        ]
+      }
+    },
+    {
+      "name": "benjaminp/six",
+      "remote": "https://github.com/benjaminp/six",
+      "commit": "c8e394065cd541a16c040515dc0afb85cf22a7c3",
+      "group": "PurePython",
+      "ci": "python -m pytest -rfsxX",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "test_six.py"
+        ],
+        "pythonPath": [
+          "."
+        ],
+        "requirements": [
+          "pytest"
+        ],
+        "modules": [
+          "six"
+        ]
+      }
+    },
+    {
+      "name": "kjd/idna",
+      "remote": "https://github.com/kjd/idna",
+      "commit": "afd11ea4d4be2164a64a948dfc335f478495f864",
+      "group": "PurePython",
+      "ci": "pytest",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "."
+        ],
+        "requirements": [
+          "pytest"
+        ],
+        "modules": [
+          "idna"
+        ]
+      }
+    },
+    {
+      "name": "pypa/packaging",
+      "remote": "https://github.com/pypa/packaging",
+      "commit": "7ca67dc89c204fd4773793da8d9cfb38b738ea07",
+      "group": "PurePython",
+      "ci": "pytest",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "src"
+        ],
+        "requirements": [
+          "pytest",
+          "pretend",
+          "tomli-w",
+          "hypothesis",
+          "pip"
+        ],
+        "modules": [
+          "packaging"
+        ]
+      }
+    },
+    {
+      "name": "tkem/cachetools",
+      "remote": "https://github.com/tkem/cachetools",
+      "commit": "e1d6511a04d61a819c61691965b5bbdc7511418c",
+      "group": "PurePython",
+      "ci": "pytest",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "src"
+        ],
+        "requirements": [
+          "pytest"
+        ],
+        "modules": [
+          "cachetools"
+        ]
+      }
+    },
+    {
+      "name": "chardet/chardet",
+      "remote": "https://github.com/chardet/chardet",
+      "commit": "2aa912f79680e3d9d27d9020a14a7bd50b27442c",
+      "group": "PurePython",
+      "ci": "pytest tests/ scripts/tests/ --ignore=tests/test_accuracy.py",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests",
+          "scripts/tests"
+        ],
+        "pythonPath": [
+          "src",
+          "scripts"
+        ],
+        "requirements": [
+          "pytest"
+        ],
+        "modules": [
+          "chardet"
+        ]
+      }
+    },
+    {
+      "name": "python-jsonschema/jsonschema",
+      "remote": "https://github.com/python-jsonschema/jsonschema",
+      "commit": "c17aa66023580f5cdf901a11009984427c62f4d9",
+      "group": "PurePython",
+      "ci": "virtue jsonschema (or pytest)",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "jsonschema/tests"
+        ],
+        "pythonPath": [
+          "."
+        ],
+        "requirements": [
+          "pytest",
+          "attrs",
+          "jsonschema-specifications",
+          "referencing",
+          "rpds-py",
+          "jsonpath-ng"
+        ],
+        "modules": [
+          "jsonschema"
+        ]
+      }
+    },
+    {
+      "name": "tqdm/tqdm",
+      "remote": "https://github.com/tqdm/tqdm",
+      "commit": "9cf5a12b1f955468a17f0ba3c59092b23e4258ac",
+      "group": "PurePython",
+      "ci": "pytest",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "."
+        ],
+        "requirements": [
+          "pytest",
+          "pytest-asyncio",
+          "pytest-timeout"
+        ],
+        "modules": [
+          "tqdm"
+        ]
+      }
+    },
+    {
+      "name": "arrow-py/arrow",
+      "remote": "https://github.com/arrow-py/arrow",
+      "commit": "2224255c4acc594d734cef0bbc83360452a67983",
+      "group": "PurePython",
+      "ci": "pytest",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "."
+        ],
+        "requirements": [
+          "pytest",
+          "python-dateutil",
+          "tzdata",
+          "pytz",
+          "simplejson",
+          "dateparser",
+          "pytest-mock"
+        ],
+        "modules": [
+          "arrow"
+        ]
+      }
+    },
+    {
+      "name": "python-humanize/humanize",
+      "remote": "https://github.com/python-humanize/humanize",
+      "commit": "4816b4628454a575df508c6b4e2eecd6fe47803b",
+      "group": "PurePython",
+      "ci": "pytest",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "src"
+        ],
+        "requirements": [
+          "pytest",
+          "freezegun"
+        ],
+        "modules": [
+          "humanize"
+        ]
+      }
+    },
+    {
+      "name": "simplejson/simplejson",
+      "remote": "https://github.com/simplejson/simplejson",
+      "commit": "ea9a30222f6747e3c9d93bdd50612c4aeb8e11d4",
+      "group": "PurePython",
+      "ci": "python -m simplejson.tests",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "simplejson/tests"
+        ],
+        "pythonPath": [
+          "."
+        ],
+        "requirements": [
+          "pytest"
+        ],
+        "modules": [
+          "simplejson"
+        ]
+      }
+    },
+    {
+      "name": "msgpack/msgpack-python",
+      "remote": "https://github.com/msgpack/msgpack-python",
+      "commit": "e3a7160bfa8b91591dd27d7b2fb1301001876360",
+      "group": "PurePython",
+      "ci": "pytest -v test",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "test"
+        ],
+        "pythonPath": [
+          "."
+        ],
+        "requirements": [
+          "pytest"
+        ],
+        "modules": [
+          "msgpack"
+        ]
+      }
+    },
+    {
+      "name": "ultrajson/ultrajson",
+      "remote": "https://github.com/ultrajson/ultrajson",
+      "commit": "16b57df77ff85ba56e59efa94ed7e204b9a305ba",
+      "group": "NativePython",
+      "ci": "pytest tests",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "."
+        ],
+        "requirements": [
+          "pytest"
+        ],
+        "modules": [
+          "ujson"
+        ]
+      }
+    },
+    {
+      "name": "numpy/numpy-financial",
+      "remote": "https://github.com/numpy/numpy-financial",
+      "commit": "06ec9833e8f7f3cb88646582b1e583f34a756301",
+      "group": "NativePython",
+      "ci": "pytest",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "numpy_financial/tests"
+        ],
+        "pythonPath": [
+          "."
+        ],
+        "requirements": [
+          "pytest",
+          "numpy",
+          "hypothesis"
+        ],
+        "modules": [
+          "numpy_financial"
+        ]
+      }
+    },
+    {
+      "name": "shapely/shapely",
+      "remote": "https://github.com/shapely/shapely",
+      "commit": "c4bc4647bd9fc7f3ea4d33b59a6af064979fddcc",
+      "group": "NativePython",
+      "ci": "pytest --pyargs shapely.tests",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "src/shapely/tests"
+        ],
+        "pythonPath": [
+          "src"
+        ],
+        "requirements": [
+          "pytest",
+          "numpy"
+        ],
+        "modules": [
+          "shapely"
+        ]
+      }
+    },
+    {
+      "name": "networkx/networkx",
+      "remote": "https://github.com/networkx/networkx",
+      "commit": "c53aed5e4a7c574112b957a0eb6b49d98cddb3dd",
+      "group": "Larger",
+      "ci": "pytest --pyargs networkx",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "networkx"
+        ],
+        "pythonPath": [
+          "."
+        ],
+        "requirements": [
+          "pytest",
+          "numpy",
+          "scipy"
+        ],
+        "modules": [
+          "networkx"
+        ]
+      }
+    },
+    {
+      "name": "sympy/sympy",
+      "remote": "https://github.com/sympy/sympy",
+      "commit": "1a7b9a2e8e5ae5322c6fd1ba94640ac66b91a3fe",
+      "group": "Larger",
+      "ci": "bin/test (or pytest sympy)",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "sympy"
+        ],
+        "pythonPath": [
+          "."
+        ],
+        "requirements": [
+          "pytest",
+          "mpmath",
+          "hypothesis"
+        ],
+        "modules": [
+          "sympy"
+        ]
+      }
+    },
+    {
+      "name": "encode/httpx",
+      "remote": "https://github.com/encode/httpx",
+      "commit": "e347fb5e93b91f7cf63a575f595f33db8d90fe20",
+      "group": "Larger",
+      "ci": "pytest",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "tests"
+        ],
+        "pythonPath": [
+          "."
+        ],
+        "requirements": [
+          "pytest",
+          "certifi",
+          "httpcore",
+          "anyio",
+          "idna",
+          "h11",
+          "sniffio",
+          "trio",
+          "trustme",
+          "uvicorn",
+          "chardet",
+          "rich",
+          "click",
+          "pygments",
+          "h2",
+          "socksio",
+          "brotli",
+          "zstandard"
+        ],
+        "modules": [
+          "httpx"
+        ]
+      }
+    },
+    {
+      "name": "django/django",
+      "remote": "https://github.com/django/django",
+      "commit": "6fa1a5a554c0d6e0c643604d2125376d181eea7c",
+      "group": "Larger",
+      "ci": "cd tests && python runtests.py --parallel=1",
+      "suite": {
+        "kind": "DjangoRunner",
+        "script": "tests/runtests.py",
+        "labels": "tests/*/__init__.py",
+        "pythonPath": [
+          "."
+        ],
+        "requirements": [
+          "asgiref",
+          "sqlparse"
+        ],
+        "modules": [
+          "django"
+        ]
+      }
+    },
+    {
+      "name": "pandas-dev/pandas",
+      "remote": "https://github.com/pandas-dev/pandas",
+      "commit": "2e66d5fbe77f10d936f9e4b720cfd59f3fda3277",
+      "group": "Larger",
+      "ci": "pytest pandas",
+      "suite": {
+        "kind": "Pytest",
+        "paths": [
+          "pandas/tests"
+        ],
+        "pythonPath": [
+          "."
+        ],
+        "requirements": [
+          "pytest",
+          "numpy",
+          "python-dateutil",
+          "tzdata",
+          "hypothesis"
+        ],
+        "modules": [
+          "pandas"
+        ]
+      }
+    },
+    {
+      "name": "ai/nanoid",
+      "remote": "https://github.com/ai/nanoid",
+      "commit": "ad8bc48da1da1e07398c8ad830c9020f6a8d10d2",
+      "group": "JavaScript",
+      "ci": "node --test test/*.test.js (pnpm run /^test:/)",
+      "suite": {
+        "kind": "NodeTest",
+        "runner": "NodeTest",
+        "files": [
+          "test/*.test.js"
+        ],
+        "exclude": []
+      }
+    },
+    {
+      "name": "markedjs/marked",
+      "remote": "https://github.com/markedjs/marked",
+      "commit": "3bbd6b2774a27a1da7b964576da8ca02885006a0",
+      "group": "JavaScript",
+      "ci": "npm run build && node --test test/unit/*.test.js",
+      "suite": {
+        "kind": "NodeTest",
+        "runner": "NodeTest",
+        "files": [
+          "test/unit/*.test.js"
+        ],
+        "exclude": []
+      }
+    },
+    {
+      "name": "uuidjs/uuid",
+      "remote": "https://github.com/uuidjs/uuid",
+      "commit": "4337511b5539394296d45d1ce3e07daa51ce968a",
+      "group": "JavaScript",
+      "ci": "tsc build, then node --test dist-node/test/*.js",
+      "suite": {
+        "kind": "NodeTest",
+        "runner": "NodeTest",
+        "files": [
+          "src/test/*.test.ts"
+        ],
+        "exclude": []
+      }
+    },
+    {
+      "name": "tj/commander.js",
+      "remote": "https://github.com/tj/commander.js",
+      "commit": "1000d9999b5390900577a46f7fd51e9f8a1ec9b5",
+      "group": "JavaScript",
+      "ci": "node --test",
+      "suite": {
+        "kind": "NodeTest",
+        "runner": "NodeTest",
+        "files": [
+          "tests/*.test.js"
+        ],
+        "exclude": []
+      }
+    },
+    {
+      "name": "chalk/chalk",
+      "remote": "https://github.com/chalk/chalk",
+      "commit": "72110019e147683f60e13fa0ff5c14a0c27cd9fe",
+      "group": "JavaScript",
+      "ci": "node --test 'test/[!_]*.js'",
+      "suite": {
+        "kind": "NodeTest",
+        "runner": "NodeTest",
+        "files": [
+          "test/*.js"
+        ],
+        "exclude": [
+          "test/_*"
+        ]
+      }
+    },
+    {
+      "name": "nodeca/js-yaml",
+      "remote": "https://github.com/nodeca/js-yaml",
+      "commit": "0f55ac6f54c3de6721c5468666c00fb2474c1576",
+      "group": "JavaScript",
+      "ci": "npm run build && node --test 'test/core/**/*.test.mjs'",
+      "suite": {
+        "kind": "NodeTest",
+        "runner": "NodeTest",
+        "files": [
+          "test/core/**/*.test.mjs"
+        ],
+        "exclude": []
+      }
+    },
+    {
+      "name": "acornjs/acorn",
+      "remote": "https://github.com/acornjs/acorn",
+      "commit": "a6778602db10a56c6dec967cb91ccc4472ca5181",
+      "group": "JavaScript",
+      "ci": "node test/run.js",
+      "suite": {
+        "kind": "NodeTest",
+        "runner": "Custom",
+        "files": [
+          "test/run.js"
+        ],
+        "exclude": []
+      }
+    },
+    {
+      "name": "npm/node-semver",
+      "remote": "https://github.com/npm/node-semver",
+      "commit": "b37b033b585ad5e575afeccadb426ea41bc6cea4",
+      "group": "JavaScript",
+      "ci": "tap",
+      "suite": {
+        "kind": "NodeTest",
+        "runner": "Tap",
+        "files": [
+          "test/**/*.js"
+        ],
+        "exclude": [
+          "test/fixtures/**"
+        ]
+      }
+    },
+    {
+      "name": "jashkenas/underscore",
+      "remote": "https://github.com/jashkenas/underscore",
+      "commit": "5c1e5f686f8500af9c9d15614ed60289d6d35d6b",
+      "group": "JavaScript",
+      "ci": "qunit test/",
+      "suite": {
+        "kind": "NodeTest",
+        "runner": "Qunit",
+        "files": [
+          "test/*.js"
+        ],
+        "exclude": []
+      }
+    },
+    {
+      "name": "ramda/ramda",
+      "remote": "https://github.com/ramda/ramda",
+      "commit": "f4b2e35ff433e18c751326b82acc3c6ab3585e18",
+      "group": "JavaScript",
+      "ci": "mocha --require @babel/register",
+      "suite": {
+        "kind": "NodeTest",
+        "runner": "Mocha",
+        "files": [
+          "test/*.js"
+        ],
+        "exclude": []
+      }
+    },
+    {
+      "name": "date-fns/date-fns",
+      "remote": "https://github.com/date-fns/date-fns",
+      "commit": "a9739fb3e5384a810e90d7376446f6d84ecc5029",
+      "group": "JavaScript",
+      "ci": "vitest run",
+      "suite": {
+        "kind": "NodeTest",
+        "runner": "Vitest",
+        "files": [
+          "pkgs/core/src/**/test.ts"
+        ],
+        "exclude": []
+      }
+    },
+    {
+      "name": "colinhacks/zod",
+      "remote": "https://github.com/colinhacks/zod",
+      "commit": "9758cb66f47e82328f80ca59974dad0707f9ed48",
+      "group": "JavaScript",
+      "ci": "vitest run",
+      "suite": {
+        "kind": "NodeTest",
+        "runner": "Vitest",
+        "files": [
+          "packages/zod/src/v4/classic/tests/*.test.ts"
+        ],
+        "exclude": []
+      }
+    },
+    {
+      "name": "immerjs/immer",
+      "remote": "https://github.com/immerjs/immer",
+      "commit": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "group": "JavaScript",
+      "ci": "vitest run",
+      "suite": {
+        "kind": "NodeTest",
+        "runner": "Vitest",
+        "files": [
+          "__tests__/*.js",
+          "__tests__/*.ts"
+        ],
+        "exclude": []
+      }
+    },
+    {
+      "name": "iamkun/dayjs",
+      "remote": "https://github.com/iamkun/dayjs",
+      "commit": "86949ca09f12ad94762ce676ba9611b44369be44",
+      "group": "JavaScript",
+      "ci": "jest (several time zones)",
+      "suite": {
+        "kind": "NodeTest",
+        "runner": "Jest",
+        "files": [
+          "test/**/*.test.js"
+        ],
+        "exclude": []
+      }
+    },
+    {
+      "name": "ljharb/qs",
+      "remote": "https://github.com/ljharb/qs",
+      "commit": "40fd4f9bfc8673b19cd904995c94a4c3363d520a",
+      "group": "JavaScript",
+      "ci": "tape 'test/**/*.js'",
+      "suite": {
+        "kind": "NodeTest",
+        "runner": "Tape",
+        "files": [
+          "test/*.js"
+        ],
+        "exclude": []
+      }
+    },
+    {
+      "name": "validatorjs/validator.js",
+      "remote": "https://github.com/validatorjs/validator.js",
+      "commit": "9ff342479591ca5a43cb30000195bcf55c1bbed9",
+      "group": "JavaScript",
+      "ci": "mocha --require @babel/register --recursive",
+      "suite": {
+        "kind": "NodeTest",
+        "runner": "Mocha",
+        "files": [
+          "test/**/*.test.js",
+          "test/*.js"
+        ],
+        "exclude": []
+      }
+    },
+    {
+      "name": "prettier/prettier",
+      "remote": "https://github.com/prettier/prettier",
+      "commit": "acd7b3e2aaa6b66a7326d57c57f3f2057ab027b4",
+      "group": "Larger",
+      "ci": "jest",
+      "suite": {
+        "kind": "NodeTest",
+        "runner": "Jest",
+        "files": [
+          "tests/unit/*.js"
+        ],
+        "exclude": []
+      }
+    },
+    {
+      "name": "axios/axios",
+      "remote": "https://github.com/axios/axios",
+      "commit": "26fd9fd43a0c8690341a4254abcd60649c27e9c2",
+      "group": "Larger",
+      "ci": "vitest",
+      "suite": {
+        "kind": "NodeTest",
+        "runner": "Vitest",
+        "files": [
+          "tests/unit/*.test.js"
+        ],
+        "exclude": []
+      }
+    }
+  ]
+}

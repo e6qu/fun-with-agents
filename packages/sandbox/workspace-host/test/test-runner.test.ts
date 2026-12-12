@@ -1,18 +1,14 @@
 // The sandbox's test runner (18.3 step 5, V11) on its own: the fixed program
 // of test-runner.ts in QuickJS with the TypeScript compiler, reading modules
-// from a map of files as the realm reads them from the workspace. What is
+// from a map of files through the host calls the realm answers. What is
 // checked is that what Node would report as failed, skipped or not loaded is
 // reported so here, and never as passed.
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { test } from 'node:test';
 
-import { QuickJs, compileQuickJs } from '@fwa/wasm-tools';
-import { testReportCodec } from '../src/realm/test-report.ts';
-import { TEST_RUNNER_PROGRAM } from '../src/realm/test-runner.ts';
-import { parseJson } from '@fwa/codec';
+import { memoryFs } from './support/memory-fs.ts';
+import { runTestsInEngine } from './support/test-engine.ts';
 
 const FILES: ReadonlyMap<string, string> = new Map([
   ['/repo/broken.ts', "export const value = 1;\nthrow new Error('broken at load');\n"],
@@ -66,43 +62,14 @@ const FILES: ReadonlyMap<string, string> = new Map([
     ].join('\n'),
   ],
   ['/repo/async-suite.test.ts', "import { describe, it } from 'node:test';\ndescribe('later', async () => { await Promise.resolve(); it('lost', () => {}); });\n"],
+  ['/repo/half.mjs', 'export function half(n) {\n  return n / 2;\n}\n'],
+  ['/repo/half.test.mjs', "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { half } from './half.mjs';\ntest('halves', () => { assert.equal(half(4), 2); });\n"],
 ]);
 
-const ORDER = ['/repo/first.test.ts', '/repo/second.test.ts', '/repo/errors.test.ts', '/repo/suites.test.ts', '/repo/callbacks.test.ts', '/repo/equality.test.ts', '/repo/async-suite.test.ts'];
+const ORDER = ['/repo/first.test.ts', '/repo/second.test.ts', '/repo/errors.test.ts', '/repo/suites.test.ts', '/repo/callbacks.test.ts', '/repo/equality.test.ts', '/repo/async-suite.test.ts', '/repo/half.test.mjs'];
 
 async function runAll() {
-  const wasm = await compileQuickJs(readFileSync(new URL('../../wasm-tools/dist/quickjs.wasm', import.meta.url)));
-  const compiler = readFileSync(createRequire(new URL('../../../../package.json', import.meta.url)).resolve('typescript/lib/typescript.js'), 'utf8');
-  const engine = QuickJs.instantiate(
-    wasm,
-    { memoryBytes: 512 * 1024 * 1024, stackBytes: 256 * 1024 },
-    {
-      shouldInterrupt: () => 'Continue',
-      callSync: (name, argsJson) => {
-        const [path] = JSON.parse(argsJson) as [string];
-        if (name !== 'read') return { kind: 'Threw', message: `no host call ${name}` };
-        const text = FILES.get(path);
-        return { kind: 'Returned', json: JSON.stringify(text === undefined ? { kind: 'Unreadable', why: 'it is not there' } : { kind: 'Text', text }) };
-      },
-      callAsync: () => undefined,
-      log: () => undefined,
-      nowMs: () => 1_700_000_000_000,
-      random: () => 0.5,
-    },
-  );
-  try {
-    assert.equal(engine.evalScript(`${compiler}\n;void 0;`, 'typescript.js').kind, 'Returned');
-    assert.equal(engine.evalScript(TEST_RUNNER_PROGRAM, 'test-runner.js').kind, 'Returned');
-    assert.equal(engine.startAsyncMain(`return await __fwaRunTests('/repo', ${JSON.stringify(ORDER)});`, 'tests.js').kind, 'Started');
-    assert.equal(engine.runJobs().kind, 'Idle');
-    const state = engine.mainState();
-    if (state.kind !== 'Fulfilled' || state.value.kind !== 'Json') assert.fail(`the runner did not answer: ${JSON.stringify(state)}`);
-    const report = parseJson(testReportCodec, state.value.json);
-    if (!report.ok) assert.fail('the runner answered something that is not a report');
-    return report.value;
-  } finally {
-    engine.dispose();
-  }
+  return (await runTestsInEngine(memoryFs(Object.fromEntries(FILES)), '/repo', ORDER)).report;
 }
 
 const ran = runAll();
@@ -169,8 +136,22 @@ test('V11: assert.deepEqual compares boxed primitives by their value and buffers
   ]);
 });
 
-test('V11: a suite whose body is async is refused when its file loads, not left to register tests no one runs', async () => {
+test('a suite whose body is async is built after its file loads, so the tests it adds after an await are its own and run (found by the reach study)', async () => {
   const suite = await file('/repo/async-suite.test.ts');
-  assert.equal(suite.loaded, false);
-  assert.match(suite.problem, /async/);
+  assert.equal(suite.problem, '');
+  assert.deepEqual(
+    suite.tests.map((entry) => [entry.name, entry.outcome]),
+    [['later > lost', 'Passed']],
+  );
+  const half = await file('/repo/half.test.mjs');
+  assert.deepEqual(half.tests.map((entry) => entry.name), ['halves'], 'the async suite of one file adds nothing to the next');
+});
+
+test('V11: an .mjs test file and the .mjs modules it imports load as .js ones do, not as ES modules the engine cannot link (found by the reach study)', async () => {
+  const half = await file('/repo/half.test.mjs');
+  assert.equal(half.problem, '');
+  assert.deepEqual(
+    half.tests.map((entry) => [entry.name, entry.outcome]),
+    [['halves', 'Passed']],
+  );
 });

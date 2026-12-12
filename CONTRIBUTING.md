@@ -13,12 +13,16 @@
 | Chromium | The build the pinned Playwright runs | `test:browser`, `test:a11y`, `budgets`. `FWA_BROWSER=firefox` or `webkit` runs `test:browser` in that engine, after `pnpm --filter @fwa/host-browser exec playwright install --with-deps firefox` (or `webkit`) |
 | Python | 3.13 | `test:wasmtime` |
 | OpenTelemetry Collector | 0.166.0, the contrib build for Linux x86-64, pinned with its hashes in `scripts/otelcol.json` | `test:otel`; `fetch-otelcol.sh` fetches it |
+| git servers | 2.43.0 and 2.56.1, built from source pinned by commit and by the SHA-256 of its files in `scripts/git-servers.json`; the build needs a C compiler, make and the zlib headers (`zlib1g-dev`) | `test:git-server`; `fetch-git.sh` builds them |
+| Network access to github.com | | `test:git-live` |
+| Network access to registry.npmjs.org | | `test:npm-live` |
 
 ```bash
 pnpm install
 pnpm --filter @fwa/host-browser exec playwright install --with-deps --only-shell chromium
 bash scripts/fetch-test-wheels.sh
 bash scripts/fetch-otelcol.sh
+bash scripts/fetch-git.sh
 npm ci --ignore-scripts --prefix packages/hosts/host-wasmtime/toolchain
 pip install --require-hashes -r packages/hosts/host-wasmtime/host/requirements.txt
 ```
@@ -26,8 +30,11 @@ pip install --require-hashes -r packages/hosts/host-wasmtime/host/requirements.t
 `fetch-test-wheels.sh` caches the numpy, scipy and libopenblas wheels the Python tests install
 (`FWA_PYODIDE_WHEEL_CACHE` moves the cache). `fetch-otelcol.sh` puts the OpenTelemetry Collector
 `test:otel` runs in `/opt/toolchains/otelcol/v<version>` (`FWA_OTELCOL_CACHE` moves it), after
-checking the archive and the binary against their pins. Neither test downloads anything: a missing
-wheel or Collector fails it, saying how to fetch it. The last two lines are the wasmtime host's toolchain.
+checking the archive and the binary against their pins. `fetch-git.sh` fetches each pinned git
+release from github.com with git, checks the commit and the files against their pins, and builds it
+into `/opt/toolchains/git/v<version>` (`FWA_GIT_CACHE` moves it); it takes some minutes per release.
+None of these tests downloads anything: a missing wheel, Collector or git build fails it, saying how
+to fetch it. The last two lines are the wasmtime host's toolchain.
 `.npmrc` saves exact versions, runs no install scripts and enforces the engines.
 
 ## House rules
@@ -66,8 +73,9 @@ Packages are grouped by component (D53): `packages/agent/*`, `packages/sandbox/*
 `packages/evals/evals`. [docs/HARNESS.md](docs/HARNESS.md#the-parts) says what each holds. In a
 package, `src/` holds `index.ts` and one directory per concern; a new file never goes directly under
 `src/`. Tests are beside `src/`: `test/` runs on Node; `test-node`, `test-deno`, `test-browser`,
-`test-workerd`, `test-wasmtime`, `test-otel` (the OpenTelemetry Collector) and `test-a11y` each need
-what their name says.
+`test-workerd`, `test-wasmtime`, `test-otel` (the OpenTelemetry Collector), `test-git-live`
+(github.com), `test-npm-live` (registry.npmjs.org), `test-git-server` (the pinned git builds) and
+`test-a11y` each need what their name says.
 
 | Package | Directories of `src/` |
 |---|---|
@@ -76,7 +84,8 @@ what their name says.
 | `codemode` | `stubs` (the typed `.d.ts` stubs), `prelude` (the `tools` object a program is given) |
 | `ports` | `ports` (the port interfaces), `realm` (the workspace channel's messages and their codecs) |
 | `runtime` | `session`, `client`, `realm`, `config`, `store`, `improve`, `evaluation`, `decisions`, `project`, `terminal`, `observability`, `conformance` (a suite for each port that has one) |
-| `git`; `tools`; `ext` | `objects`, `pack`, `wire` (pkt-line), `model`; `registry`, `workspace`, `agents`, `facts`, `git`; `extensions`, `hooks`, `mcp` |
+| `git`; `tools`; `ext` | `objects`, `pack`, `wire` (pkt-line), `model`; `registry`, `workspace`, `agents`, `facts`, `git`, `npm`; `extensions`, `hooks`, `mcp` |
+| `npm` | `semver`, `tar`, `manifest` (`package.json`, lock files, packuments), `layout` (places and tarball URLs), `plan` (the tree, from a lock or resolved), `install` (what an install changes), `model` (what crosses to the realm) |
 | `self`; `facts` | `manifest`, `protected-paths`, `proposal`, `review`; `pure`, `indexers`, `store` |
 | `workspace-core`; `workspace-host` | `paths`, `content`, `layers`, `shell`; `fs`, `shell`, `realm` |
 | `python`; `wasm-tools`; `egress` | `runtime`, `install`; `quickjs`, `plugin`, `wasi`, `wasm-api`; `pure`, `proxy`, `relay`, `edge` |
@@ -100,6 +109,7 @@ that imports `node:` anything needs an entry of its own, out of reach of the bun
 | `pnpm run test` | Every `test/` and `test-node/` file, on Node, four at a time | `check` |
 | `sha256sum --check` | The committed QuickJS and WASI tool binaries match their pins | `check` |
 | `pnpm run budgets` | The budgets of DESIGN 3.8 (below) | `check` |
+| `pnpm run fuzz` | Fuzzes the parsers of untrusted input, one target after another on one core, 60 s each (`--target`, `--seconds`, `--seed`, `--list`). It prints the seed, saves each finding with its input to `fuzz-findings/`, and `--replay` runs a saved one again. A few hundred inputs per target, with fixed seeds, run in `pnpm run test` (`test/fuzz.test.ts`) | None: run it by hand, for minutes per target, after changing a parser |
 | `pnpm run test:deno` | The workspace, the Node host and the end-to-end tests on Deno | `deno` |
 | `pnpm run test:cloudflare` | The Cloudflare host in local workerd | `cloudflare` |
 | The scripted evaluation | Every task under every arm once, with a scripted model; must solve 19 of 19 | `evaluation` |
@@ -108,6 +118,9 @@ that imports `node:` anything needs an entry of its own, out of reach of the bun
 | `pnpm run storybook:build`, `demo:build`, `site:build`, `test:a11y` | Storybook, the demo and the site (built, not deployed), and the accessibility tests (below) | `a11y` |
 | `pnpm run test:wasmtime` | The wasmtime host's components under the Python host | `wasmtime` |
 | `pnpm run test:otel` | A real OpenTelemetry Collector reads the signal files of `fwa run`, also while they are rotated | `otel` |
+| `pnpm run test:git-live` | The git tools against github.com: public repositories fetched and compared with real git, a pack over the limit, a redirect, a missing repository, and pushes GitHub refuses. Needs no secret, and fails, not skips, without the network | `git-live` |
+| `pnpm run test:npm-live` | `npm_install` against registry.npmjs.org, under the shipped configuration and its egress rule: a pinned project, a scoped package among it, resolved and placed. Needs no secret, and fails, not skips, without the network | `npm-live` |
+| `pnpm run test:git-server` | The git tools against `git http-backend` of each pinned git release: fetch, push, protocol version 0, wrong and missing credentials, redirects, and a pack near the limit over a throttled connection (about 2 minutes) | `git-server` (the builds are cached) |
 
 `pnpm run check` runs the first three. `node scripts/with-temp.ts node --test <file>` runs one test
 file in a temporary directory of its own, and removes it. Run as root, `pnpm run test` also checks

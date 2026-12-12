@@ -91,7 +91,26 @@ function syntax(detail: string, at: number): never {
 interface Cursor {
   text: string;
   at: number;
+  /** How many command substitutions the cursor is inside. */
+  depth: number;
+  /** Counts for the whole command line, here-documents' bodies included. */
+  readonly line: { hereDocuments: number };
 }
+
+/**
+ * How deeply command substitutions may nest. The parser and the runner recurse
+ * on each, and a few thousand ran them out of stack; no command line needs more
+ * than a few.
+ */
+export const MAX_SUBSTITUTION_DEPTH = 64;
+
+/**
+ * How many here-documents a command line may hold. Each is taken out of the
+ * text, which is copied, so their number multiplies the time the line takes:
+ * twenty thousand on one line took seconds. A script writing a file with each
+ * needs far fewer.
+ */
+export const MAX_HERE_DOCUMENTS = 1000;
 
 function peek(cursor: Cursor, offset = 0): string {
   return cursor.text.charAt(cursor.at + offset);
@@ -118,8 +137,11 @@ function readDollar(cursor: Cursor, quoted: boolean): WordPart {
   const next = peek(cursor, 1);
   if (next === '(') {
     if (peek(cursor, 2) === '(') unsupported('arithmetic `$((...))`', start);
+    if (cursor.depth >= MAX_SUBSTITUTION_DEPTH) unsupported(`command substitutions nested more than ${MAX_SUBSTITUTION_DEPTH} deep`, start);
     cursor.at += 2;
+    cursor.depth += 1;
     const script = readScript(cursor, ')');
+    cursor.depth -= 1;
     if (peek(cursor) !== ')') syntax('`$(` is never closed', start);
     cursor.at += 1;
     return { kind: 'Substitution', script, quoted };
@@ -269,6 +291,8 @@ function endOfLine(cursor: Cursor): number {
  * the current line parses as if they were not there.
  */
 function readHereDocument(cursor: Cursor, at: number): Word {
+  if (cursor.line.hereDocuments >= MAX_HERE_DOCUMENTS) unsupported(`more than ${MAX_HERE_DOCUMENTS} here-documents in one command line`, at);
+  cursor.line.hereDocuments += 1;
   const stripTabs = peek(cursor) === '-';
   if (stripTabs) cursor.at += 1;
   skipBlanks(cursor);
@@ -303,7 +327,7 @@ function readHereDocument(cursor: Cursor, at: number): Word {
   cursor.text = `${cursor.text.slice(0, bodyStart)}${cursor.text.slice(scan)}`;
   if (!expands) return { parts: [{ kind: 'Literal', text: body }] };
   // An unquoted delimiter: variables and substitutions in the body are expanded, as inside double quotes.
-  return { parts: readDoubleQuoted({ text: body, at: 0 }, 'HereDocument') };
+  return { parts: readDoubleQuoted({ text: body, at: 0, depth: cursor.depth, line: cursor.line }, 'HereDocument') };
 }
 
 /** Reads a redirection if the cursor is on one. */
@@ -473,7 +497,7 @@ function readScript(cursor: Cursor, closer: string): Script {
 
 /** Parses a command line. An empty one is a script with no steps. */
 export function parseShell(text: string): Result<Script, ShellSyntaxError> {
-  const cursor: Cursor = { text, at: 0 };
+  const cursor: Cursor = { text, at: 0, depth: 0, line: { hereDocuments: 0 } };
   try {
     return ok(readScript(cursor, ''));
   } catch (cause) {

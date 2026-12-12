@@ -3,10 +3,11 @@
 // does not load Pyodide, so it can be used on the agent side, where the
 // interpreter never runs.
 
-export { PYODIDE_PINS } from '../runtime/pins.ts';
+export { PYODIDE_MARKERS, PYODIDE_PINS, WORKSPACE_MOUNT } from '../runtime/pins.ts';
 export type { PyodidePins } from '../runtime/pins.ts';
 
-export { normalizePackageName, parsePyodideLock, resolveWheels } from './lock.ts';
+export { parsePyodideLock, resolveWheels } from './lock.ts';
+export { normalizePackageName } from './pure/names.ts';
 export type {
   LockInfo,
   LockPackage,

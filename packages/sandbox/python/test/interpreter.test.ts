@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { countingSyncFs, createDiskSyncFs } from './support/disk-syncfs.ts';
 import { emptyTrees, run, temporaryDirectory, text } from './support/harness.ts';
+import { PYODIDE_MARKERS } from '../src/index.ts';
+import { describeThrown } from '../src/runtime/describe.ts';
 
 test('hello world: stdout is captured and the program exits with 0', async (t) => {
   const trees = emptyTrees(t);
@@ -184,4 +186,43 @@ test('a program run with a host function exchanges text with it; one run without
   const without = await run({ ...trees, code: 'print(__fwa_host__("anything"))' });
   assert.deepEqual(without.end, { kind: 'Exited', code: 1 });
   assert.match(text(without.stderr), /NameError: name '__fwa_host__' is not defined/);
+});
+
+test('S10: the marker environment install evaluates requirements in is the one the interpreter reports', async (t) => {
+  const trees = emptyTrees(t);
+  // PEP 508's definitions of the variables, as packaging.markers.default_environment computes them.
+  const code = [
+    'import json, os, platform, sys',
+    'v = sys.implementation.version',
+    'iv = f"{v.major}.{v.minor}.{v.micro}" + ("" if v.releaselevel == "final" else v.releaselevel[0] + str(v.serial))',
+    'print(json.dumps({',
+    '  "implementation_name": sys.implementation.name, "implementation_version": iv,',
+    '  "os_name": os.name, "platform_machine": platform.machine(), "platform_release": platform.release(),',
+    '  "platform_system": platform.system(), "platform_version": platform.version(),',
+    '  "python_full_version": platform.python_version(), "platform_python_implementation": platform.python_implementation(),',
+    '  "python_version": ".".join(platform.python_version_tuple()[:2]), "sys_platform": sys.platform,',
+    '}, sort_keys=True))',
+  ].join('\n');
+  const result = await run({ ...trees, code });
+  assert.deepEqual(result.end, { kind: 'Exited', code: 0 }, text(result.stderr));
+  const reported: unknown = JSON.parse(text(result.stdout));
+  assert.deepEqual(reported, { ...PYODIDE_MARKERS });
+});
+
+test('a crash is reported with what was thrown, also when that is not an Error, as Emscripten file system errors are not', () => {
+  // The shape of Emscripten's FS.ErrnoError: a class of its own with a name and an errno.
+  class ErrnoError {
+    readonly name = 'ErrnoError';
+    readonly errno: number;
+    constructor(errno: number) {
+      this.errno = errno;
+    }
+  }
+  assert.equal(describeThrown(new ErrnoError(44)), 'ErrnoError {name: ErrnoError, errno: 44}');
+  assert.equal(describeThrown({ status: 7, nested: { a: 1 } }), 'an object {status: 7, nested: an object}');
+  assert.equal(describeThrown({}), 'an object with no fields');
+  assert.equal(describeThrown(new RangeError('too far')), 'RangeError: too far');
+  assert.equal(describeThrown('text'), 'text');
+  assert.equal(describeThrown(Object.create(null)), 'an object with no fields');
+  assert.equal(describeThrown('x'.repeat(3000)).length, 2001);
 });

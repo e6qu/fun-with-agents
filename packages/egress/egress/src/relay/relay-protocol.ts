@@ -34,15 +34,15 @@
 // nothing between calls but the tokens its mint holds (24.3), which it renews
 // as it needs to.
 
-import { bytes, fields, integer, list, string, tagged, wire } from '@fwa/codec';
+import { bytes, fields, integer, list, oneOf, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { EgressDenial, EgressRecord, EgressRequest, EgressUsage, HttpHeader } from '@fwa/core';
-import type { EgressUsageSnapshot, HandOutRequest } from '../proxy/proxy.ts';
+import type { EgressUsageSnapshot, HandOutRequest, RedirectMode } from '../proxy/proxy.ts';
 import type { HandedOutToken } from '../proxy/mint.ts';
 
-/** What a call asks the relay for. */
+/** What a call asks the relay for. `redirects` is what a redirect does to the request (`RedirectMode`). */
 export type RelayAsk =
-  | { readonly kind: 'Egress'; readonly request: EgressRequest }
+  | { readonly kind: 'Egress'; readonly request: EgressRequest; readonly redirects: RedirectMode }
   | { readonly kind: 'HandOut'; readonly request: HandOutRequest };
 
 /**
@@ -53,8 +53,9 @@ export type RelayAsk =
  *   4  a call asks for a request or for a token (`HandOut`); records of the
  *      proxy's own requests for tokens (`Exchange`); `Token` and `Withheld`
  *   5  `Token` carries its seal, and a call the tokens handed out (`handedOut`)
+ *   6  a request says whether a redirect is followed or returned (`redirects`)
  */
-export const RELAY_PROTOCOL_VERSION = 5;
+export const RELAY_PROTOCOL_VERSION = 6;
 export const RELAY_PATH = '/relay/v1/egress';
 
 export interface RelayCall {
@@ -81,7 +82,7 @@ export const relayCall: Codec<RelayCall> = fields<RelayCall>({
   version: integer,
   usage: relayUsage,
   handedOut: list(handedOutToken),
-  ask: tagged<RelayAsk, 'kind'>('kind', { Egress: { request: wire.egressRequest }, HandOut: { request: handOutRequest } }),
+  ask: tagged<RelayAsk, 'kind'>('kind', { Egress: { request: wire.egressRequest, redirects: oneOf<RedirectMode>(['Follow', 'Return']) }, HandOut: { request: handOutRequest } }),
 });
 
 export type RelayFrame =

@@ -21,7 +21,7 @@ import type { Hooks, ModelProvider, Store, Telemetry, Timers } from '@fwa/ports'
 import type { WasmModule } from '@fwa/wasm-tools';
 import { SELF_IMPROVEMENT_TOOL_NAMES, buildManifest, selfImprovementToolNames, selfManifestCodec, summariseManifest } from '@fwa/self';
 import type { DocumentFile, SelfManifest, SourceFile } from '@fwa/self';
-import { agentTools, createRegistry, delegationTools, diffTool, execTools, factsIndexTool, factsTools, fileTools, gitTools, installTools, memoryTools, toolSearch, typecheckRefused, typecheckTool } from '@fwa/tools';
+import { agentTools, createRegistry, delegationTools, diffTool, execTools, factsIndexTool, factsTools, fileTools, gitTools, installTools, memoryTools, npmTools, toolSearch, typecheckRefused, typecheckTool } from '@fwa/tools';
 import type { BuiltinTool, ToolRegistry } from '@fwa/tools';
 import { quickJsVersion, quickJsWasmSha256, wasiToolPins } from '@fwa/wasm-tools';
 import { expectedMounts, settleBuildMounts } from './self-mount.ts';
@@ -29,7 +29,7 @@ import type { ExpectedMounts } from './self-mount.ts';
 
 /** This build's own tools, apart from the search over the whole manifest. */
 function ownTools(): readonly BuiltinTool<SessionToolHost>[] {
-  return [...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools, factsIndexTool, typecheckTool, diffTool, ...installTools, ...gitTools, ...memoryTools, ...skillTools, ...pluginTools, ...improveTools];
+  return [...fileTools, ...execTools, ...delegationTools, ...agentTools, ...factsTools, factsIndexTool, typecheckTool, diffTool, ...installTools, ...gitTools, ...npmTools, ...memoryTools, ...skillTools, ...pluginTools, ...improveTools];
 }
 
 /** What a host can run of this build, beyond what every host runs (P7). */
@@ -93,6 +93,7 @@ const EXEC_TOOLS = [
   'install',
   'git_fetch',
   'git_push',
+  'npm_install',
   'spawn',
   'spawn_workflow',
   'plan',
@@ -411,7 +412,7 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
 
   const sitePackages = WorkspacePath.parse(SITE_PACKAGES);
   if (!sitePackages.ok) throw new Error('the site-packages directory is not a workspace path');
-  const packagesPort = createWheelInstaller({ lock: readLock, compiled: options.profile.compiledPython, baseUrl: config.pythonWheels.baseUrl, workspace: opened.workspace, sitePackages: sitePackages.value });
+  const packagesPort = createWheelInstaller({ lock: readLock, compiled: options.profile.compiledPython, baseUrl: config.pythonWheels.baseUrl, index: config.pythonWheels.index, workspace: opened.workspace, sitePackages: sitePackages.value, workspaceMount: config.workingDirectory });
 
   const running = new Session({
     config,

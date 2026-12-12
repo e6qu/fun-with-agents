@@ -13,7 +13,7 @@ import { concatBytes, none, some, utf8Encode } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import { ObjectId, encodeCommit, encodeTree, indexPack, objectId, packBuilder, pktData, pktLine, PKT_FLUSH } from '@fwa/git';
 import type { GitRef, PackIndex } from '@fwa/git';
-import { fetchCommit, formatRemote, parseRemote, receivePackState, sendPack } from '../src/git/client.ts';
+import { describeRemoteFailure, fetchCommit, formatRemote, parseRemote, receivePackState, sendPack } from '../src/git/client.ts';
 import type { GitRemote, RemoteContext } from '../src/git/client.ts';
 import { git, gitText, remote, repository } from './support/git-remote.ts';
 import type { Remote, RemoteOptions, Repository } from './support/git-remote.ts';
@@ -162,7 +162,14 @@ test('24.1 fetch: a ref the remote does not have, a repository it does not have,
   assert.equal((await fetchCommit(context(server), parsed(URL_TEXT), { kind: 'Tag', name: 'main' }, 1)).ok, false);
   assert.equal((await fetchCommit(context(server), parsed(URL_TEXT), { kind: 'Branch', name: 'mai' }, 1)).ok, false);
   const elsewhere = await fetchCommit(context(server), parsed(`https://${HOST}/team/other.git`), { kind: 'Branch', name: 'main' }, 1);
-  assert.deepEqual(elsewhere, { ok: false, error: { kind: 'HttpStatus', status: 404, request: 'the request for its capabilities' } });
+  // The remote's own text is kept, made safe to show.
+  assert.deepEqual(elsewhere, { ok: false, error: { kind: 'HttpStatus', status: 404, request: 'the request for its capabilities', said: some('not found') } });
+  const unauthorised: Remote = { fetch: async () => new Response('Invalid username or token.\n\u001b[31mred', { status: 401, headers: { 'content-type': 'text/plain; charset=utf-8' } }), requests: [] };
+  const refused = await fetchCommit(context(unauthorised), parsed(URL_TEXT), { kind: 'Branch', name: 'main' }, 1);
+  assert.deepEqual(refused, { ok: false, error: { kind: 'HttpStatus', status: 401, request: 'the request for its capabilities', said: some('Invalid username or token.  [31mred') } });
+  assert.match(describeRemoteFailure(refused.ok ? assert.fail() : refused.error), /^the remote answered 401 .* \(it said: "Invalid username or token\.  \[31mred"\)\. The repository may not exist, or the credential may be missing or wrong/);
+  const silent: Remote = { fetch: async () => new Response('<html>no</html>', { status: 403, headers: { 'content-type': 'text/html' } }), requests: [] };
+  assert.deepEqual(await fetchCommit(context(silent), parsed(URL_TEXT), { kind: 'Branch', name: 'main' }, 1), { ok: false, error: { kind: 'HttpStatus', status: 403, request: 'the request for its capabilities', said: none } });
   const page: Remote = { fetch: async () => new Response('<html>hello</html>', { status: 200, headers: { 'content-type': 'text/html' } }), requests: [] };
   const notGit = await fetchCommit(context(page), parsed(URL_TEXT), { kind: 'Branch', name: 'main' }, 1);
   assert.equal(!notGit.ok && notGit.error.kind, 'ProtocolError');
@@ -185,17 +192,29 @@ test('24.1 fetch: a remote that speaks only the older protocol is refused, not f
   assert.equal(old.requests.length, 1, 'nothing more was asked');
 });
 
-test('24.2 fetch: a redirect is not followed here, and an answer over the limit is a failure, not a shorter pack', async () => {
+test('7.5, 24.2 fetch: a redirect is not followed here but is the failure, saying where it leads; an answer over the limit is a failure, not a shorter pack', async () => {
   const { repo } = history();
   const seen: string[] = [];
-  const redirecting: typeof fetch = async (input, init) => {
-    seen.push(String(input));
-    assert.equal(init?.redirect, 'manual');
-    return new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/team/project.git/info/refs' } });
-  };
-  const moved = await fetchCommit({ fetch: redirecting, signal: new AbortController().signal, maxResponseBytes: 1 << 24 }, parsed(URL_TEXT), { kind: 'Branch', name: 'main' }, 1);
-  assert.deepEqual(moved, { ok: false, error: { kind: 'HttpStatus', status: 302, request: 'the request for its capabilities' } });
-  assert.equal(seen.length, 1);
+  const redirecting =
+    (status: number, location: string): typeof fetch =>
+    async (input, init) => {
+      seen.push(String(input));
+      assert.equal(init?.redirect, 'manual');
+      return new Response(null, { status, headers: { location } });
+    };
+  const fetchWith = (fetchFn: typeof fetch) => fetchCommit({ fetch: fetchFn, signal: new AbortController().signal, maxResponseBytes: 1 << 24 }, parsed(URL_TEXT), { kind: 'Branch', name: 'main' }, 1);
+  const moved = await fetchWith(redirecting(301, 'https://elsewhere.example/team/moved.git/info/refs?service=git-upload-pack'));
+  assert.deepEqual(moved, {
+    ok: false,
+    error: { kind: 'Redirected', status: 301, request: 'the request for its capabilities', location: 'https://elsewhere.example/team/moved.git/info/refs?service=git-upload-pack', repository: some('https://elsewhere.example/team/moved.git') },
+  });
+  assert.equal(
+    describeRemoteFailure(moved.ok ? assert.fail() : moved.error),
+    'the remote answered the request for its capabilities with a redirect (301) to https://elsewhere.example/team/moved.git/info/refs?service=git-upload-pack. No redirect is followed: if the repository has moved to https://elsewhere.example/team/moved.git, give that as the remote',
+  );
+  // A relative location is resolved against the request; one that is not the same request elsewhere names no repository.
+  assert.deepEqual(await fetchWith(redirecting(307, '/login')), { ok: false, error: { kind: 'Redirected', status: 307, request: 'the request for its capabilities', location: `https://${HOST}/login`, repository: none } });
+  assert.equal(seen.length, 2);
 
   const large = await fetchCommit(context(serve(repo), 300), parsed(URL_TEXT), { kind: 'Branch', name: 'main' }, 1);
   assert.deepEqual(large, { ok: false, error: { kind: 'ResponseTooLarge', limit: 300 } });

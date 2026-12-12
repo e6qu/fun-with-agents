@@ -26,6 +26,8 @@ import type {
   Option,
   Payload,
   Priority,
+  PackageFileAccess,
+  PackageSource,
   ProcessEnd,
   ProviderName,
   Result,
@@ -36,8 +38,10 @@ import type {
   TraceContext,
   WheelTarget,
   WheelUnpackReply,
+  WorkspacePath,
 } from '@fwa/core';
 import type { GitReply, GitRequest } from '@fwa/git';
+import type { NpmReply, NpmRequest } from '@fwa/npm/protocol';
 
 // --- Store ----------------------------------------------------------------------
 
@@ -199,32 +203,52 @@ export interface Workspace {
   readonly installWheel: (request: WheelInstallRequest) => Promise<WheelUnpackReply>;
   /** The file side of the git tools: unpacks a fetched pack, or builds the commit a push sends (24.1). */
   readonly git: (request: GitRequest) => Promise<GitReply>;
+  /** The file side of `npm_install`: reads what a project holds, and places or removes one package (7.6). */
+  readonly npm: (request: NpmRequest) => Promise<NpmReply>;
 }
 
 export interface WheelInstallRequest {
   readonly layer: LayerId;
   readonly fileName: string;
-  /** The hash the interpreter's lock file gives for the wheel; the realm checks the bytes against it. */
+  /** The hash the wheel must have: the lock file's, or the package index's; the realm checks the bytes against it. */
   readonly sha256: Sha256;
   /** Where the lock file says the wheel is unpacked. */
   readonly target: WheelTarget;
   readonly wheel: Uint8Array;
+  /** The text of the wheel's record in the layer, written once its last file is: what was installed and where from. */
+  readonly record: string;
 }
 
 export interface InstalledPackage {
   readonly name: string;
   readonly version: string;
   readonly state: 'Installed' | 'AlreadyInstalled';
+  readonly source: PackageSource;
+  readonly fileName: string;
+  readonly sha256: Sha256;
+}
+
+export interface PackageInstallRequest {
+  /** Requirements, as `pip` takes them: a name, perhaps with extras and a version specifier, such as "attrs>=23". */
+  readonly requirements: readonly string[];
+  /** Checkouts in the workspace to install as editable, each with the extras whose requirements are installed too. */
+  readonly editable: readonly { readonly directory: WorkspacePath; readonly extras: readonly string[] }[];
+  /** Whether what the packages depend on is installed too. */
+  readonly dependencies: boolean;
+  readonly layer: LayerId;
+  /** The egress proxy's fetch, for the calling role. */
+  readonly fetch: typeof globalThis.fetch;
+  readonly access: PackageFileAccess;
 }
 
 /** Installs Python packages (S10). A host without a Python executor has one that refuses. */
 export interface PackageInstaller {
   /**
-   * Installs the named packages and what they depend on into `layer`. `fetch`
-   * is the egress proxy's, for the calling role. The error is a sentence that
-   * can be shown to a model.
+   * Installs the packages asked for, and unless told not to what they depend
+   * on, into the request's layer. The error is a sentence that can be shown to
+   * a model.
    */
-  readonly install: (names: readonly string[], layer: LayerId, fetch: typeof globalThis.fetch) => Promise<Result<readonly InstalledPackage[], string>>;
+  readonly install: (request: PackageInstallRequest) => Promise<Result<readonly InstalledPackage[], string>>;
 }
 
 // --- the rest ------------------------------------------------------------------------

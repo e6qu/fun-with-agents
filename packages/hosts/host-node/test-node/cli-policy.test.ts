@@ -110,7 +110,7 @@ test('Y2, 30.7: `chat` prints what the root role may do before it starts, and a 
   });
   assert.equal(ran.status, 0, ran.stderr);
   assert.match(ran.stderr, /^# runs without asking \(D50\) as role "lead": \d+ tools; paths \/workspace read and write;/m);
-  assert.match(ran.stderr, /^# requests may go to: api\.anthropic\.com, cdn\.jsdelivr\.net; secrets: model-key to api\.anthropic\.com$/m);
+  assert.match(ran.stderr, /^# requests may go to: api\.anthropic\.com, cdn\.jsdelivr\.net, registry\.npmjs\.org, pypi\.org, files\.pythonhosted\.org; secrets: model-key to api\.anthropic\.com$/m);
   assert.ok(ran.stderr.includes('  denied: no policy rule allows role "lead" to read /private/notes.txt'), ran.stderr);
 });
 

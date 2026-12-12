@@ -48,71 +48,98 @@ function classEnd(chars: readonly string[], open: number): number {
   return -1;
 }
 
-interface BraceGroup {
-  readonly open: number;
-  readonly close: number;
-  readonly alternatives: readonly string[];
-}
+/** A pattern read for its braces: text, and groups of alternatives, each a sequence of its own. */
+type BraceItem = { readonly kind: 'Text'; readonly text: string } | { readonly kind: 'Group'; readonly alternatives: readonly (readonly BraceItem[])[] };
 
-type BraceScan = { readonly kind: 'NoBrace' } | { readonly kind: 'Group'; readonly group: BraceGroup };
+/** The longest pattern: far longer than any path, and short enough that expanding it is quick. */
+const MAX_PATTERN_LENGTH = 65_536;
 
-function firstBraceGroup(chars: readonly string[]): Result<BraceScan, GlobError> {
-  let open = -1;
-  let depth = 0;
-  let pieceStart = 0;
-  const alternatives: string[] = [];
+/** How deeply braces may nest; they are expanded by recursion. */
+const MAX_BRACE_DEPTH = 32;
+
+/**
+ * Reads the braces of a pattern in one pass. Escapes and character classes
+ * are kept as text, as they are written: a brace or a comma inside them is
+ * not one.
+ */
+function readBraces(chars: readonly string[]): Result<readonly BraceItem[], GlobError> {
+  const root: BraceItem[] = [];
+  const open: { readonly alternatives: BraceItem[][]; current: BraceItem[] }[] = [];
+  let text = '';
+  const items = (): BraceItem[] => open[open.length - 1]?.current ?? root;
+  const flush = (): void => {
+    if (text !== '') items().push({ kind: 'Text', text });
+    text = '';
+  };
   for (let i = 0; i < chars.length; i++) {
-    const ch = chars[i];
+    const ch = chars[i] ?? '';
+    const group = open[open.length - 1];
     if (ch === '\\') {
+      text += ch + (chars[i + 1] ?? '');
       i++;
     } else if (ch === '[') {
       const end = classEnd(chars, i);
       if (end < 0) return err({ detail: 'unclosed [' });
+      text += chars.slice(i, end + 1).join('');
       i = end;
     } else if (ch === '{') {
-      if (depth === 0) {
-        open = i;
-        pieceStart = i + 1;
-      }
-      depth++;
-    } else if (ch === ',' && depth === 1) {
-      alternatives.push(chars.slice(pieceStart, i).join(''));
-      pieceStart = i + 1;
-    } else if (ch === '}' && depth > 0) {
-      depth--;
-      if (depth === 0) {
-        alternatives.push(chars.slice(pieceStart, i).join(''));
-        return ok({ kind: 'Group', group: { open, close: i, alternatives } });
-      }
+      if (open.length >= MAX_BRACE_DEPTH) return err({ detail: `braces nested more than ${MAX_BRACE_DEPTH} deep` });
+      flush();
+      open.push({ alternatives: [], current: [] });
+    } else if (ch === ',' && group !== undefined) {
+      flush();
+      group.alternatives.push(group.current);
+      group.current = [];
+    } else if (ch === '}' && group !== undefined) {
+      flush();
+      open.pop();
+      group.alternatives.push(group.current);
+      items().push({ kind: 'Group', alternatives: group.alternatives });
+    } else {
+      text += ch;
     }
   }
-  if (depth > 0) return err({ detail: 'unclosed {' });
-  return ok({ kind: 'NoBrace' });
+  if (open.length > 0) return err({ detail: 'unclosed {' });
+  flush();
+  return ok(root);
 }
 
-function expandBraces(pattern: string): Result<readonly string[], GlobError> {
-  const done: string[] = [];
-  const pending: string[] = [pattern];
-  while (pending.length > 0) {
-    const next = pending.pop();
-    if (next === undefined) break;
-    const chars = Array.from(next);
-    const scan = firstBraceGroup(chars);
-    if (!scan.ok) return scan;
-    if (scan.value.kind === 'NoBrace') {
-      done.push(next);
-    } else {
-      const { open, close, alternatives } = scan.value.group;
-      const prefix = chars.slice(0, open).join('');
-      const suffix = chars.slice(close + 1).join('');
-      // Pushed in reverse so that alternatives come out in the order written.
-      for (const alternative of [...alternatives].reverse()) pending.push(`${prefix}${alternative}${suffix}`);
+/** Every text a sequence stands for, in the order written: the first group's alternatives outermost. */
+function expandItems(items: readonly BraceItem[]): Result<readonly string[], GlobError> {
+  let texts: string[] = [''];
+  for (const item of items) {
+    if (item.kind === 'Text') {
+      texts = texts.map((before) => before + item.text);
+      continue;
     }
-    if (done.length + pending.length > MAX_ALTERNATIVES) {
-      return err({ detail: `more than ${MAX_ALTERNATIVES} brace alternatives` });
+    const options: string[] = [];
+    for (const alternative of item.alternatives) {
+      const expanded = expandItems(alternative);
+      if (!expanded.ok) return expanded;
+      options.push(...expanded.value);
+      if (options.length > MAX_ALTERNATIVES) return err({ detail: `more than ${MAX_ALTERNATIVES} brace alternatives` });
     }
+    const next: string[] = [];
+    for (const before of texts) {
+      for (const option of options) {
+        next.push(before + option);
+        if (next.length > MAX_ALTERNATIVES) return err({ detail: `more than ${MAX_ALTERNATIVES} brace alternatives` });
+      }
+    }
+    texts = next;
   }
-  return ok(done);
+  return ok(texts);
+}
+
+/**
+ * The patterns a pattern's braces stand for. Read in one pass and expanded
+ * once: expanding the first group and reading the result again took time in
+ * the square of the number of groups.
+ */
+function expandBraces(pattern: string): Result<readonly string[], GlobError> {
+  if (pattern.length > MAX_PATTERN_LENGTH) return err({ detail: `a pattern longer than ${MAX_PATTERN_LENGTH} characters` });
+  const items = readBraces(Array.from(pattern));
+  return items.ok ? expandItems(items.value) : items;
 }
 
 function codePoint(char: string): number {

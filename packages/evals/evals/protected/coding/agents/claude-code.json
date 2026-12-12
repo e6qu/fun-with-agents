@@ -1,0 +1,31 @@
+{
+  "name": "claude-code",
+  "description": "Claude Code in print mode, as examples/interop/try.sh drives it: its model calls through fwa egress serve, its tools only the served role's (fwa mcp serve), its own tools turned off.",
+  "vendor": "anthropic",
+  "role": "implementer",
+  "command": "claude",
+  "args": [
+    "-p",
+    "--mcp-config",
+    "{mcpConfig}",
+    "--strict-mcp-config",
+    "--allowedTools",
+    "mcp__fwa",
+    "--disallowedTools",
+    "Bash,Read,Edit,MultiEdit,Write,NotebookEdit,Glob,Grep,WebFetch,WebSearch,Task",
+    "--",
+    "{prompt}"
+  ],
+  "environment": [
+    { "name": "HOME", "value": "{home}" },
+    { "name": "NO_PROXY", "value": "127.0.0.1" },
+    { "name": "ANTHROPIC_BASE_URL", "value": "{egressUrl}" },
+    { "name": "ANTHROPIC_API_KEY", "value": "{egressToken}" },
+    { "name": "ANTHROPIC_MODEL", "value": "{model}" },
+    { "name": "ANTHROPIC_DEFAULT_HAIKU_MODEL", "value": "{model}" },
+    { "name": "ANTHROPIC_SMALL_FAST_MODEL", "value": "{model}" },
+    { "name": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "value": "1" },
+    { "name": "DISABLE_AUTOUPDATER", "value": "1" },
+    { "name": "ENABLE_TOOL_SEARCH", "value": "false" }
+  ]
+}

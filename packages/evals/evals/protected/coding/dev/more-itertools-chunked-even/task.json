@@ -1,0 +1,46 @@
+{
+  "id": "more-itertools-chunked-even",
+  "repository": "more-itertools",
+  "kind": "BugFix",
+  "title": "chunked_even with a chunk size of zero or less",
+  "origin": {
+    "kind": "Upstream",
+    "commit": "fbd55137fe47b44f55190c3714c75f1b21bf834d",
+    "subject": "fix: validate the chunk size in chunked_even"
+  },
+  "start": {
+    "kind": "Patched",
+    "patch": "start.patch"
+  },
+  "reference": "reference.patch",
+  "prompt": "`more_itertools.chunked_even(iterable, n)` misbehaves when `n` is not positive: with `n=0` it fails with an unhelpful error from deep inside, and with a negative `n` it does not complain at all. Make `n=0` yield no chunks at all, and make a negative `n` raise `ValueError('n must be at least 0')`. In both cases the input iterable must not be consumed.\n\nThe repository is in /workspace. Run its tests with Python's unittest (for example `python -m unittest tests.test_more` from /workspace); they need no installation. Do not change the existing tests.",
+  "checks": [
+    {
+      "kind": "HiddenTests",
+      "name": "hidden-tests",
+      "file": "hidden_test.py",
+      "minimum": 2
+    },
+    {
+      "kind": "Suite",
+      "name": "suite",
+      "minimum": 931
+    },
+    {
+      "kind": "TestsUnchanged",
+      "name": "tests-unchanged"
+    }
+  ],
+  "limits": {
+    "wallMsPerPrompt": 1200000,
+    "tokens": 3000000,
+    "spend": 3000000,
+    "modelTurnsPerUserTurn": 60
+  },
+  "expected": {
+    "input": 20000,
+    "output": 8000,
+    "cacheRead": 600000,
+    "cacheWrite": 80000
+  }
+}

@@ -28,6 +28,7 @@
         "run_tests",
         "typecheck",
         "install",
+        "npm_install",
         "git_fetch",
         "git_push",
         "web_fetch",
@@ -138,6 +139,7 @@
         "run_tests",
         "typecheck",
         "install",
+        "npm_install",
         "todo"
       ],
       "paths": [
@@ -428,7 +430,12 @@
   "shell": "on",
   "userShell": "on",
   "pythonWheels": {
-    "baseUrl": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/"
+    "baseUrl": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/",
+    "index": {
+      "kind": "Simple",
+      "url": "https://pypi.org/simple/",
+      "filesUrl": "https://files.pythonhosted.org/packages/"
+    }
   },
   "git": {
     "maxPackBytes": 10000000,
@@ -439,6 +446,13 @@
       "name": "fwa agent",
       "email": "agent@fwa.invalid"
     }
+  },
+  "npm": {
+    "kind": "Registry",
+    "url": "https://registry.npmjs.org/",
+    "maxPackages": 2500,
+    "maxDownloadBytes": 300000000,
+    "maxUnpackedBytes": 1500000000
   },
   "hooks": [],
   "hooksFile": {
@@ -473,6 +487,42 @@
           "GET"
         ],
         "pathPrefix": "/pyodide/v314.0.8/full/"
+      },
+      {
+        "id": "npm-registry",
+        "roles": [
+          "lead",
+          "implementer"
+        ],
+        "host": "registry.npmjs.org",
+        "methods": [
+          "GET"
+        ],
+        "pathPrefix": "/"
+      },
+      {
+        "id": "python-index",
+        "roles": [
+          "lead",
+          "implementer"
+        ],
+        "host": "pypi.org",
+        "methods": [
+          "GET"
+        ],
+        "pathPrefix": "/simple/"
+      },
+      {
+        "id": "python-index-files",
+        "roles": [
+          "lead",
+          "implementer"
+        ],
+        "host": "files.pythonhosted.org",
+        "methods": [
+          "GET"
+        ],
+        "pathPrefix": "/packages/"
       }
     ],
     "bindings": [
@@ -510,7 +560,7 @@
     "credentials": [],
     "budgets": {
       "perSession": {
-        "requests": 2000,
+        "requests": 6000,
         "bytes": 500000000,
         "spend": 50000000
       },
@@ -518,7 +568,7 @@
         {
           "role": "lead",
           "budget": {
-            "requests": 2000,
+            "requests": 6000,
             "bytes": 500000000,
             "spend": 50000000
           }
@@ -526,7 +576,7 @@
         {
           "role": "implementer",
           "budget": {
-            "requests": 2000,
+            "requests": 6000,
             "bytes": 500000000,
             "spend": 50000000
           }
@@ -534,7 +584,7 @@
         {
           "role": "reviewer",
           "budget": {
-            "requests": 2000,
+            "requests": 6000,
             "bytes": 500000000,
             "spend": 50000000
           }
@@ -542,7 +592,7 @@
         {
           "role": "reader",
           "budget": {
-            "requests": 2000,
+            "requests": 6000,
             "bytes": 500000000,
             "spend": 50000000
           }
@@ -550,7 +600,7 @@
         {
           "role": "searcher",
           "budget": {
-            "requests": 2000,
+            "requests": 6000,
             "bytes": 500000000,
             "spend": 50000000
           }
@@ -558,7 +608,7 @@
         {
           "role": "test-runner",
           "budget": {
-            "requests": 2000,
+            "requests": 6000,
             "bytes": 500000000,
             "spend": 50000000
           }
@@ -640,6 +690,9 @@
         }
       }
     ]
+  },
+  "server": {
+    "maxConnections": 64
   },
   "browser": {
     "kind": "Browser",

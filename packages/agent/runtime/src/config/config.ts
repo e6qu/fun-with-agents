@@ -6,6 +6,7 @@
 
 import { Count, IMAGE_MEDIA_TYPES, WorkspacePath, credentialInputs, err, sameSecretSource, hookFilterProblems, instructionFilePaths, isInstructionFileName, none, ok, patternProblem, some } from '@fwa/core';
 import type {
+  TypeShape,
   InstructionFiles,
   PromptTemplates,
   AgentParameters,
@@ -314,10 +315,29 @@ export interface GitConfig {
   readonly identity: CommitIdentity;
 }
 
+/**
+ * Whether `npm_install` may run, and under what limits (7.6). Which hosts it
+ * reaches is not here: the registry's host must also be allowed by the
+ * egress rules for the roles that install. Off, the tool refuses.
+ */
+export type NpmConfig =
+  | { readonly kind: 'Off' }
+  | {
+      readonly kind: 'Registry';
+      /** The registry's address, `https://…/`: packuments are fetched at `<url><name>`, tarballs at `<url><name>/-/<file>.tgz`. */
+      readonly url: string;
+      /** The most packages one install may place, counting those already in place. */
+      readonly maxPackages: Count;
+      /** The most bytes one install may fetch, packuments and tarballs together. */
+      readonly maxDownloadBytes: Count;
+      /** The most bytes the installed packages' files may hold in all. */
+      readonly maxUnpackedBytes: Count;
+    };
+
 // The configuration is made of sections (29.2), each the settings of one part.
 // A part that is used alone is given a file with only its own sections and
 // refuses any other: `fwa sandbox create` the realm settings, `fwa relay` the
-// egress and browser settings. The session's file has every section.
+// egress, browser and server settings. The session's file has every section.
 
 /** Roles and policy: the role catalogue, the tools' calling styles and limits, the hooks and the decision service. */
 export interface PolicySettings {
@@ -335,13 +355,18 @@ export interface PolicySettings {
    */
   readonly userShell: 'on' | 'off';
   /**
-   * Where the `install` tool downloads Python wheels from (S10): a wheel's
-   * address is this followed by its file name from the interpreter's lock file.
-   * The egress rules must allow it for the roles that install.
+   * Where the `install` tool downloads Python wheels from (S10). `baseUrl`:
+   * a wheel of the interpreter's lock file is this followed by its file name.
+   * `index`: a package index that serves the simple repository API in JSON
+   * (PEP 691), for pure-Python wheels of packages the lock file does not have,
+   * or `None` to install from the lock file only. The egress rules must allow
+   * each address for the roles that install.
    */
-  readonly pythonWheels: { readonly baseUrl: string };
+  readonly pythonWheels: PythonWheels;
   /** The limits and the commit identity of the tools that fetch and push git repositories (24.1). */
   readonly git: GitConfig;
+  /** The registry `npm_install` fetches from, and its limits (7.6). */
+  readonly npm: NpmConfig;
   /** Each a sealed function, a question to the decision service or a command run in the realm (26.3, 26.4, 27.4). */
   readonly hooks: readonly HookConfig[];
   /** A file of command hooks in another harness's form, read once at start and added after `hooks` (26.4). */
@@ -359,6 +384,17 @@ export interface EgressSettings {
 /** `fwa egress serve` (29.3): for each role and route, what is done with another agent's model call that sets no output limit. */
 export interface EgressServeSettings {
   readonly egressServe: { readonly missingOutputLimit: readonly RoleOutputLimits[] };
+}
+
+/**
+ * The HTTP server of `fwa serve`, `fwa relay`, `fwa egress serve` and the
+ * browser host's development server (21.4, C1.2): how many connections it
+ * holds open at once. One more is answered 503 and closed, a warning is
+ * logged and `fwa.server.connections.refused` counts it. Idle connections
+ * kept for reuse, WebSockets and followed streams all count.
+ */
+export interface ServerSettings {
+  readonly server: { readonly maxConnections: Count };
 }
 
 /** Whether the agent runs in a browser, on which origins, and how it reaches its models (11, 24.4). */
@@ -436,6 +472,21 @@ export interface ExtensionSettings {
 }
 
 /** How `chat` tells the user a turn has ended (30.3): not at all, with the terminal's bell, or by running a command of the host's. */
+/** A package index `install` takes pure-Python wheels from (S10), or none. */
+export type PackageIndex =
+  | { readonly kind: 'None' }
+  /**
+   * `url`: the index's simple API, ending with "/"; a project's page is this
+   * followed by its normalised name and "/". `filesUrl`: where it keeps its
+   * files, ending with "/": a file the index lists elsewhere is not fetched.
+   */
+  | { readonly kind: 'Simple'; readonly url: string; readonly filesUrl: string };
+
+export interface PythonWheels {
+  readonly baseUrl: string;
+  readonly index: PackageIndex;
+}
+
 export type TurnEndNotice = { readonly kind: 'None' } | { readonly kind: 'Bell' } | { readonly kind: 'Command'; readonly argv: NonEmptyArray<string> };
 
 /** The model-facing tools of 30.3: images, the type checker, the agent's own diff, and the notice at the end of a turn. */
@@ -480,14 +531,14 @@ export interface ProjectConfig {
   readonly protectedPaths: readonly ProjectProtectedPath[];
 }
 
-/** What `fwa relay` takes: the egress settings, the browser settings, and where the relay's own signals go. */
-export interface RelaySettings extends EgressSettings, BrowserSettings, ObservabilitySettings {}
+/** What `fwa relay` takes: the egress settings, the browser settings, its server's, and where the relay's own signals go. */
+export interface RelaySettings extends EgressSettings, BrowserSettings, ServerSettings, ObservabilitySettings {}
 
 /** What `fwa sandbox create` takes: the realm settings, and where the sandbox process's signals go. */
 export interface SandboxFileSettings extends RealmSettings, ObservabilitySettings {}
 
 /** The session's configuration: every section. */
-export interface Config extends PolicySettings, EgressSettings, EgressServeSettings, BrowserSettings, RunSettings, RealmSettings, ContextSettings, ImprovementSettings, ExtensionSettings, ToolSettings, ProjectSettings, ObservabilitySettings {}
+export interface Config extends PolicySettings, EgressSettings, EgressServeSettings, ServerSettings, BrowserSettings, RunSettings, RealmSettings, ContextSettings, ImprovementSettings, ExtensionSettings, ToolSettings, ProjectSettings, ObservabilitySettings {}
 
 function scope<T>(item: Codec<T>): Codec<Scope<T>> {
   return tagged<Scope<T>, 'kind'>('kind', { Any: {}, Only: { values: nonEmptyList(item) } });
@@ -545,7 +596,9 @@ const exactRule: Codec<ExactRuleWire> = fields<ExactRuleWire>({ ...ruleBase, pat
  * and anything beneath it, or `pathExact`, that path alone (24.2).
  */
 const egressRule: Codec<EgressRule> = {
-  shape: { kind: 'Union', options: [prefixRule.shape, exactRule.shape] },
+  get shape(): TypeShape {
+    return { kind: 'Union', options: [prefixRule.shape, exactRule.shape] };
+  },
   read: (input, path) => {
     if (typeof input === 'object' && input !== null && 'pathExact' in input) {
       const parsed = exactRule.read(input, path);
@@ -575,7 +628,9 @@ const exactPath: Codec<{ readonly pathExact: string }> = fields<{ readonly pathE
 
 /** A path of a binding's scope, written as a rule writes its path: `{ "pathPrefix": ... }` or `{ "pathExact": ... }`. */
 const scopePath: Codec<RulePath> = {
-  shape: { kind: 'Union', options: [prefixPath.shape, exactPath.shape] },
+  get shape(): TypeShape {
+    return { kind: 'Union', options: [prefixPath.shape, exactPath.shape] };
+  },
   read: (input, path) => {
     if (typeof input === 'object' && input !== null && 'pathExact' in input) {
       const parsed = exactPath.read(input, path);
@@ -774,8 +829,12 @@ const policyFields: FieldCodecs<PolicySettings> = {
   sources: list(fields<ToolSourceStyle>({ source: wire.toolSource, style: oneOf(['Direct', 'CodeMode']) })),
   shell: oneOf(['on', 'off']),
   userShell: oneOf(['on', 'off']),
-  pythonWheels: fields({ baseUrl: string }),
+  pythonWheels: fields<PythonWheels>({ baseUrl: string, index: tagged<PackageIndex, 'kind'>('kind', { None: {}, Simple: { url: string, filesUrl: string } }) }),
   git: fields<GitConfig>({ maxPackBytes: wire.count, fetchDepth: wire.count, maxDeltaDepth: wire.count, maxUnpackedBytes: wire.count, identity: identityCodec }),
+  npm: tagged<NpmConfig, 'kind'>('kind', {
+    Off: {},
+    Registry: { url: string, maxPackages: wire.count, maxDownloadBytes: wire.count, maxUnpackedBytes: wire.count },
+  }),
   hooks: list(hookConfig),
   hooksFile: hooksFileSetting,
   decisions: decisionsCodec(httpsUrlText),
@@ -791,6 +850,8 @@ const missingOutputLimit: Codec<MissingOutputLimit> = tagged<MissingOutputLimit,
 const egressServeFields: FieldCodecs<EgressServeSettings> = {
   egressServe: fields({ missingOutputLimit: list(fields<RoleOutputLimits>({ role: wire.roleName, anthropic: missingOutputLimit, openai: missingOutputLimit })) }),
 };
+
+const serverFields: FieldCodecs<ServerSettings> = { server: fields({ maxConnections: wire.count }) };
 
 const browserFields: FieldCodecs<BrowserSettings> = {
   browser: tagged<BrowserSetting, 'kind'>('kind', {
@@ -872,20 +933,21 @@ const observabilityFields: FieldCodecs<ObservabilitySettings> = { observability:
 /** The realm settings alone, with the observability section: the file `fwa sandbox create` takes. */
 export const realmSettingsCodec: Codec<SandboxFileSettings> = fields<SandboxFileSettings>({ ...realmFields, ...observabilityFields });
 
-/** The egress and browser settings alone, with the observability section: the file `fwa relay` takes. */
-export const relaySettingsCodec: Codec<RelaySettings> = fields<RelaySettings>({ ...egressFields, ...browserFields, ...observabilityFields });
+/** The egress, browser and server settings alone, with the observability section: the file `fwa relay` takes. */
+export const relaySettingsCodec: Codec<RelaySettings> = fields<RelaySettings>({ ...egressFields, ...browserFields, ...serverFields, ...observabilityFields });
 
 /** The keys of the realm settings: what a file for `fwa sandbox create` has, and all it may have. */
 export const REALM_SECTIONS: readonly string[] = [...Object.keys(realmFields), ...Object.keys(observabilityFields)];
 
-/** The keys of the egress and browser settings: what a file for `fwa relay` has, and all it may have. */
-export const RELAY_SECTIONS: readonly string[] = [...Object.keys(egressFields), ...Object.keys(browserFields), ...Object.keys(observabilityFields)];
+/** The keys of the egress, browser and server settings: what a file for `fwa relay` has, and all it may have. */
+export const RELAY_SECTIONS: readonly string[] = [...Object.keys(egressFields), ...Object.keys(browserFields), ...Object.keys(serverFields), ...Object.keys(observabilityFields)];
 
 /** The session's configuration: the sections composed, in the order a file lists them. */
 export const configCodec: Codec<Config> = fields<Config>({
   ...policyFields,
   ...egressFields,
   ...egressServeFields,
+  ...serverFields,
   ...browserFields,
   ...runFields,
   ...realmFields,
@@ -1146,16 +1208,27 @@ function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readon
   if (judge === undefined) problems.push(`acceptanceJudge.role "${config.acceptanceJudge.role}" is not in the role catalogue`);
   else if (judge.tier !== 'lead') problems.push(`acceptanceJudge.role "${judge.name}" is in the ${judge.tier} tier; a judge must be in the lead tier`);
   if (config.evaluation.runs < 1) problems.push('evaluation.runs must be at least 1');
-  if (!/^https:\/\/[^/?#]+\/([^?#]*\/)?$/.test(config.pythonWheels.baseUrl)) problems.push('pythonWheels.baseUrl must be an https:// address that ends with "/" and has no query');
+  const wheelAddress = /^https:\/\/[^/?#]+\/([^?#]*\/)?$/;
+  if (!wheelAddress.test(config.pythonWheels.baseUrl)) problems.push('pythonWheels.baseUrl must be an https:// address that ends with "/" and has no query');
+  const index = config.pythonWheels.index;
+  if (index.kind === 'Simple') {
+    if (!wheelAddress.test(index.url)) problems.push('pythonWheels.index.url must be an https:// address that ends with "/" and has no query');
+    if (!wheelAddress.test(index.filesUrl)) problems.push('pythonWheels.index.filesUrl must be an https:// address that ends with "/" and has no query');
+  }
   const limits = config.git;
   if (limits.maxPackBytes < 1 || limits.fetchDepth < 1 || limits.maxDeltaDepth < 1 || limits.maxUnpackedBytes < 1) problems.push('git: every limit must be at least 1');
   // The proxy ends an answer at its own limit, so a larger pack limit would say something that cannot happen.
   if (limits.maxPackBytes > config.egress.maxResponseBytes) problems.push(`git.maxPackBytes (${limits.maxPackBytes}) may not exceed egress.maxResponseBytes (${config.egress.maxResponseBytes})`);
   const identity = identityProblem(limits.identity);
   if (identity.kind === 'Some') problems.push(`git.identity: ${identity.value}`);
+  if (config.npm.kind === 'Registry') {
+    if (!/^https:\/\/[^/?#@]+\/([^?#]*\/)?$/.test(config.npm.url)) problems.push('npm.url must be an https:// address that ends with "/" and has no query or user name');
+    if (config.npm.maxPackages < 1 || config.npm.maxDownloadBytes < 1 || config.npm.maxUnpackedBytes < 1) problems.push('npm: every limit must be at least 1');
+  }
   problems.push(...checkExtensions(config, manifest));
   problems.push(...checkBrowserSettings(config));
   problems.push(...checkEgressSettings(config));
+  problems.push(...checkServerSettings(config));
   for (const problem of checkOutputLimits(config.egressServe.missingOutputLimit, config.roles, config.egress)) problems.push(`egressServe.missingOutputLimit: ${describeOutputLimitProblem(problem)}`);
   problems.push(...checkDelegatedEgress(config));
   problems.push(...checkSelfImprovement(config));
@@ -1364,10 +1437,16 @@ export function parseRealmSettings(text: string): Result<SandboxFileSettings, Co
   return parseSections(realmSettingsCodec, 'realm settings', REALM_SECTIONS, checkRealmSettings, text);
 }
 
-/** The egress and browser settings alone, as `fwa relay` is given them, checked as the session's parser checks them. */
+/** What the server settings must be, in a session's configuration and in the file `fwa relay` takes. */
+function checkServerSettings(settings: ServerSettings): readonly string[] {
+  // A server that may hold no connection serves nobody.
+  return settings.server.maxConnections < 1 ? ['server.maxConnections must be at least 1'] : [];
+}
+
+/** The egress, browser and server settings alone, as `fwa relay` is given them, checked as the session's parser checks them. */
 export function parseRelaySettings(text: string): Result<RelaySettings, ConfigError> {
-  const check = (settings: RelaySettings): readonly string[] => [...checkBrowserSettings(settings), ...checkEgressSettings(settings)];
-  return parseSections(relaySettingsCodec, 'egress and browser settings', RELAY_SECTIONS, check, text);
+  const check = (settings: RelaySettings): readonly string[] => [...checkBrowserSettings(settings), ...checkEgressSettings(settings), ...checkServerSettings(settings)];
+  return parseSections(relaySettingsCodec, 'egress, browser and server settings', RELAY_SECTIONS, check, text);
 }
 
 /** The realm settings of a session's configuration, as the file `fwa sandbox create` takes. */
@@ -1381,9 +1460,9 @@ export function realmSettingsJson(config: SandboxFileSettings): string {
   });
 }
 
-/** The egress and browser settings of a session's configuration, as the file `fwa relay` takes. */
+/** The egress, browser and server settings of a session's configuration, as the file `fwa relay` takes. */
 export function relaySettingsJson(config: RelaySettings): string {
-  return relaySettingsCodec.encode({ egress: config.egress, secrets: config.secrets, browser: config.browser, observability: config.observability });
+  return relaySettingsCodec.encode({ egress: config.egress, secrets: config.secrets, browser: config.browser, server: config.server, observability: config.observability });
 }
 
 const HIDDEN_QUESTION = { instructions: '[not shown]', yes: '[not shown]', no: '[not shown]' } as const;

@@ -3,7 +3,7 @@
 // are checked against their hash and written through the same synchronous
 // filesystem API as everything else.
 
-import { WorkspacePath, describeFsError, hashBytes } from '@fwa/core';
+import { WorkspacePath, describeFsError, hashBytes, utf8Encode } from '@fwa/core';
 import type { LayerId, Sha256, SyncFs } from '@fwa/core';
 import { SHARED_LIBRARY_DIRECTORY, WHEEL_MARKER_DIRECTORY, installWheel, isWheelFileName, wheelLeftovers, wheelPaths } from '@fwa/python/install';
 import type { WheelInstallError, WheelTarget, WheelUnpackReply } from '@fwa/python/install';
@@ -16,12 +16,14 @@ export interface WheelUnpack {
   readonly sha256: Sha256;
   readonly target: WheelTarget;
   readonly wheel: Uint8Array;
+  /** What the wheel's record says once it is installed: what it is and where it came from. */
+  readonly record: string;
 }
 
 function describe(error: WheelInstallError): string {
   switch (error.kind) {
     case 'HashMismatch':
-      return `the wheel's hash is ${error.found}, and the lock file says ${error.expected}`;
+      return `the wheel's hash is ${error.found}, and it should be ${error.expected}`;
     case 'Archive':
       return `the wheel is not a readable archive (${error.error.kind})`;
     case 'UnsafeEntryName':
@@ -141,7 +143,7 @@ export async function unpackWheel(fs: WorkspaceFs, sitePackages: WorkspacePath, 
   if (site.stat(marker).ok) return { kind: 'AlreadyInstalled' };
   // Checked before the first write, so a wrong wheel leaves no trace at all.
   const found = hashBytes(request.wheel);
-  if (found !== request.sha256) return { kind: 'InstallFailed', detail: `the wheel's hash is ${found}, and the lock file says ${request.sha256}` };
+  if (found !== request.sha256) return { kind: 'InstallFailed', detail: `the wheel's hash is ${found}, and it should be ${request.sha256}` };
 
   const interrupted = site.stat(pending).ok;
   const shared = request.target === 'DynamicLibraries';
@@ -191,6 +193,11 @@ export async function unpackWheel(fs: WorkspaceFs, sitePackages: WorkspacePath, 
   }
   const installed = await installWheel({ wheel: request.wheel, sha256: request.sha256, target: unpackInto });
   if (!installed.ok) return fail(describe(installed.error));
+  // The record says what was installed and where from; it is written last, so a record with text is a whole install.
+  const emptied = site.truncate(pending, 0);
+  if (!emptied.ok) return fail(describeFsError(emptied.error));
+  const wrote = site.write(pending, 0, utf8Encode(request.record));
+  if (!wrote.ok) return fail(describeFsError(wrote.error));
   const recorded = site.rename(pending, marker);
   if (!recorded.ok) return fail(describeFsError(recorded.error));
   fs.commit();

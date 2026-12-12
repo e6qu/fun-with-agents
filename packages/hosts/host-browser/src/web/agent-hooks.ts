@@ -3,10 +3,10 @@
 // what the page sends, the timers, the realm's answers would all wait. The
 // agent's Worker starts one hook Worker (`hook-worker.ts`) and sends it the
 // hooks in the order they are asked for, through the queue the Node host's
-// hook thread uses (`@fwa/host-node/hook-queue`): a Worker with no answer
-// `processKillGraceMs` past a hook's deadline is ended, the hook times out and
-// the next hook starts a new Worker; one that fails answers each hook waiting
-// for it with the reason.
+// hook thread uses (`@fwa/host-node/hook-queue`): a Worker with no answer, or
+// not yet ready, `processKillGraceMs` past a hook's deadline is ended, the hook
+// times out and the next hook starts a new Worker; one that fails answers each
+// hook waiting for it with the reason.
 
 import { HookQueue } from '@fwa/host-node/hook-queue';
 import type { HookThreadMessage, StartHookThread } from '@fwa/host-node/hook-queue';

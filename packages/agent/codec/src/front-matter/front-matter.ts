@@ -121,6 +121,8 @@ function indented(text: string): boolean {
 /** The front matter between the opening `---` and the closing one. `first` is the line number of the first of `lines`. */
 function parseBlock(lines: readonly string[], first: number): Result<FrontMatter, ParseError> {
   const entries: [string, FrontMatterValue][] = [];
+  // The keys seen, as a set: a search of the entries for each key took time quadratic in their number.
+  const names = new Set<string>();
   let at = 0;
   while (at < lines.length) {
     const text = lines[at] ?? '';
@@ -132,7 +134,8 @@ function parseBlock(lines: readonly string[], first: number): Result<FrontMatter
     const key = KEY.exec(text);
     if (key === null) return err(problem(number, 'a line "key: value", the key at the start of the line', text));
     const name = key[1] ?? '';
-    if (entries.some(([seen]) => seen === name)) return err(problem(number, `each key once; "${name}" is written again`, text));
+    if (names.has(name)) return err(problem(number, `each key once; "${name}" is written again`, text));
+    names.add(name);
     const rest = (key[2] ?? '').trim();
     at += 1;
     // The lines that belong to this key: indented, or blank between indented ones.
@@ -182,12 +185,14 @@ function parseBlock(lines: readonly string[], first: number): Result<FrontMatter
       continue;
     }
     const map: [string, string][] = [];
+    const innerNames = new Set<string>();
     for (const entry of nested) {
       if (entry.text.trim() === '') continue;
       const inner = KEY.exec(entry.text.trim());
       if (inner === null || (inner[2] ?? '').trim() === '') return err(problem(entry.number, 'an indented line "key: value"', entry.text));
       const innerName = inner[1] ?? '';
-      if (map.some(([seen]) => seen === innerName)) return err(problem(entry.number, `each key once; "${innerName}" is written again`, entry.text));
+      if (innerNames.has(innerName)) return err(problem(entry.number, `each key once; "${innerName}" is written again`, entry.text));
+      innerNames.add(innerName);
       const value = scalar(inner[2] ?? '', entry.number);
       if (!value.ok) return value;
       map.push([innerName, value.value]);

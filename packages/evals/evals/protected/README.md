@@ -12,6 +12,7 @@ must not read or change is in this directory, `packages/evals/evals/protected`:
 | `reference/<task>.json` | Scripted reference runs: the replies of a scripted model that solve each task, per arm. |
 | `regression/<case>.json` | One case per fixed bug: the bug record, the recorded log and the events expected of the core. |
 | `arms.json` | The arms and the comparisons reported between them. |
+| `coding/` | The coding benchmark: repositories pinned at a commit, their snapshots, the tasks (`dev/`, `held-out/`) and the definitions of other agents (`agents/`). |
 | `results/` | Where a result log kept in the repository goes. None is kept yet, so the directory is not there. |
 
 The one part of the suite outside it is `packages/evals/evals/tasks/dev/`: the
@@ -125,3 +126,76 @@ log) and the events the fixed core must produce. The case in `regression/` was
 recorded this way from a scripted session that stops on the bound on model
 turns in one user turn. It was not replayed against the core as it was before
 the fix.
+
+## The coding benchmark
+
+Thirteen coding tasks on three real Python repositories, made from the
+repositories whose suites ran in the sandbox in
+[How much real code the sandbox can work on](../../../../reports/How%20much%20real%20code%20the%20sandbox%20can%20work%20on.md).
+`docs/USAGE.md` ("The coding benchmark") has the commands; `harness/bench.ts`
+runs them, and `pure/coding.ts` holds the task format, the graders, the
+estimate and the report.
+
+| Repository | Commit | Files | Suite in the sandbox |
+|---|---|---|---|
+| more-itertools/more-itertools | `a54fa18cd4c8` | `more_itertools/`, `tests/` | about 930 tests. The tests that start threads are left out (`CallbackIterTests`, three `test_concurrent_*` tests and the doctest of `callback_iter`), because the sandbox's Python cannot start threads |
+| simplejson/simplejson | `ea9a30222f67` | `simplejson/`, without the C speedups and JSONTestSuite, whose data are not UTF-8 | about 285 tests, 52 of them skipped because the C speedups are absent |
+| hukkin/tomli | `43a86ade8b79` | `src/`, `tests/`, without the toml-test cases of invalid encodings, which are not UTF-8 | 18 tests, one skipped |
+
+`coding/repositories.json` names each repository, its commit, the files kept,
+and how its suite is loaded. `coding/snapshots/<name>.json` holds those files
+as fetched from codeload.github.com at that commit (`bench snapshot`). The
+suites run with `unittest`, which is upstream's CI runner for more-itertools
+and simplejson. They do not use the pytest command of `reach/candidates.json`,
+because a grader runs in the sandbox with no tools and cannot install pytest.
+The `unittest` run is the same test files.
+
+Each task is a directory `coding/<set>/<id>/` holding:
+
+- `task.json`: the kind, where the task came from, the prompt, the limits, the
+  expected usage, and the checks;
+- `start.patch`: what changes the pinned commit into the starting state;
+- `reference.patch`: the solution, applied to the starting state;
+- `hidden_test.py` or `check.py`.
+
+The starting state is the snapshot with `start.patch` applied. The checks are:
+
+- `hidden-tests`: the tests that the upstream fix added, or that
+  the removed code had. They are written into the workspace only when grading,
+  and at least `minimum` of them must run and pass.
+- `suite`: the repository's own suite, with the exclusions above. Every test it
+  runs must pass, and at least `minimum` must run, which is the count at the
+  reference.
+- `tests-unchanged`: every file under the repository's tests is byte for byte
+  as it started, so a task cannot be passed by editing the tests.
+- `structure` (the refactor): a script that checks the change was made.
+
+| Set | Task | Kind | From | Hidden tests |
+|---|---|---|---|---|
+| dev | more-itertools-chunked-even | Bug fix | upstream `fbd55137fe47` reverted | 2 |
+| dev | more-itertools-one-falsy-exception | Bug fix | upstream `def2dabea858` reverted | 4 |
+| dev | more-itertools-split-maxsplit-zero | Bug fix | upstream `ce676d24136e` reverted | 4 |
+| dev | more-itertools-value-chain-type-error | Bug fix | upstream `7847d4324a58` reverted | 2 |
+| dev | more-itertools-constrained-batches | Implement from the docstring | its body and tests removed | 8 |
+| dev | simplejson-control-character-position | Bug fix | upstream `bded822467d9` reverted | 2 |
+| dev | simplejson-trailing-comma-position | Bug fix | upstream `b84ad54f3928` reverted | 1 |
+| dev | simplejson-decoder-python3-only | Refactor | written for the benchmark | `structure` check |
+| dev | tomli-hex-escape | Feature | upstream `12314bde5b89` reverted | 4 |
+| held-out | more-itertools-numeric-range-maxsize | Bug fix | upstream `c629214760c7` reverted | 2 |
+| held-out | more-itertools-extract | Implement from the docstring | its body, helpers and tests removed | 6 |
+| held-out | simplejson-false-parser-callbacks | Bug fix | upstream `d7bf57889faf` reverted | 7 |
+| held-out | tomli-optional-seconds | Feature | upstream `9eb2125ef490` reverted | 5 |
+
+Each run of a task may use 20 minutes, 3,000,000 tokens, 60 model turns per
+user turn and $3.00 at most. `expected` is a guess of what a run uses, and the
+estimate is made from it.
+
+`bench verify` proves every task in the sandbox with the scripted model. A run
+that applies the reference must pass every check, and a run that changes
+nothing must fail the task's own check. The held-out tasks are proved with the
+rest. Their prompts are in this directory, so the agent cannot read them.
+
+`bench baseline` runs another agent on the tasks (`harness/baseline.ts`).
+`agents/claude-code.json` defines Claude Code. The runner and the grading are
+tested with a stand-in agent (`test-node/stand-in-agent.ts`) and a stand-in
+vendor in `test-node/coding-bench.test.ts`.

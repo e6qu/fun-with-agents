@@ -44,6 +44,7 @@ import {
   headersSize,
   headerValue,
   isAttachableSecret,
+  isRedirectStatus,
   malformedHeader,
   matchRule,
   parseHttpsUrl,
@@ -55,7 +56,7 @@ import {
   usageOfRecord,
   ZERO_USAGE,
 } from '../pure/index.ts';
-import type { Hop, SecretValue } from '../pure/index.ts';
+import type { Hop, RedirectStep, SecretValue } from '../pure/index.ts';
 import type { MintedToken } from './exchange.ts';
 import type { CredentialMint, ExchangeWatch, HandedOutToken } from './mint.ts';
 import { checkHandedOutSeal, sealHandedOut } from './seal.ts';
@@ -280,6 +281,14 @@ function mediaTypeOf(headers: readonly HttpHeader[]): MediaType {
 }
 
 /**
+ * What a redirect does to a request (24.2): `Follow` makes the redirect a new
+ * request, decided by the rules like any other; `Return` gives the caller the
+ * redirect itself, as the answer, for a caller that asked fetch for
+ * `redirect: 'manual'` or `'error'`, such as the git tools (7.5).
+ */
+export type RedirectMode = 'Follow' | 'Return';
+
+/**
  * Opens one logical request: every hop decided, sent or refused, and recorded
  * through `onRecord`. Just before a hop reaches the transport, `onSending` is
  * given the record that hop has if nothing more is heard of it (its end is
@@ -291,7 +300,13 @@ export type OpenEgress = (
   signal: AbortSignal,
   onRecord: (record: EgressRecord) => void,
   onSending: (record: EgressRecord) => void,
+  redirects: RedirectMode,
 ) => Promise<EgressStream>;
+
+/** The redirect error of a fetch whose caller asked for `redirect: 'error'`. */
+export function redirectRefused(status: number): string {
+  return `the answer is a redirect (${String(status)}), and the request asked for none to be followed`;
+}
 
 /** For a caller that has every hop's end in hand: a hop that is being sent needs no notice. */
 const unnoticed = (): void => undefined;
@@ -312,6 +327,7 @@ export function egressOver(open: OpenEgress, unroutable: (hop: Extract<Hop, { re
         records.push(record);
       },
       unnoticed,
+      'Follow',
     );
     if (opened.kind === 'Denied') return { kind: 'Denied', denial: opened.denial, records: recorded(records) };
     if (opened.kind === 'TransportFailed') return { kind: 'TransportFailed', detail: opened.detail, records: recorded(records) };
@@ -380,9 +396,14 @@ export function egressOver(open: OpenEgress, unroutable: (hop: Extract<Hop, { re
       const { signal } = prepared;
       const failure = (detail: string): unknown => (signal.aborted ? signal.reason : new EgressTransportError(detail));
 
-      const opened = await open(egressRequest, signal, onRecord, unnoticed);
+      // As WHATWG fetch: `follow` follows, here under the rules; `manual` answers with the redirect; `error` fails on one.
+      const opened = await open(egressRequest, signal, onRecord, unnoticed, prepared.redirect === 'follow' ? 'Follow' : 'Return');
       if (opened.kind === 'Denied') throw new EgressDeniedError(opened.denial);
       if (opened.kind === 'TransportFailed') throw failure(opened.detail);
+      if (prepared.redirect === 'error' && isRedirectStatus(opened.status)) {
+        await opened.cancel();
+        throw new EgressTransportError(redirectRefused(opened.status));
+      }
 
       const responseHeaders = new Headers();
       for (const header of opened.headers) responseHeaders.append(header.name, header.value);
@@ -559,6 +580,7 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
     signal: AbortSignal,
     emit: (record: EgressRecord) => void,
     sending: (record: EgressRecord) => void,
+    redirects: RedirectMode,
   ): Promise<EgressStream> => {
     let values = known(loaded);
     let patterns = compileSecretPatterns(values);
@@ -669,7 +691,7 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
       return refuse(sent({ kind: 'Denied', denial: { kind: 'PartialResponse' } }));
     }
 
-    const redirect = redirectStep(request, status, response.headers);
+    const redirect: RedirectStep = redirects === 'Follow' ? redirectStep(request, status, response.headers) : { kind: 'NotRedirect' };
     if (redirect.kind !== 'NotRedirect') {
       try {
         await response.body.cancel();
@@ -686,7 +708,7 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
           refusal: { kind: 'Denied', denial: redirect.denial },
         });
       }
-      return hop(loaded, redirect.request, redirectsFollowed + 1, signal, emit, sending);
+      return hop(loaded, redirect.request, redirectsFollowed + 1, signal, emit, sending, redirects);
     }
 
     // A header whose name holds a secret is removed whole; a value is redacted in place.
@@ -775,7 +797,7 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
     return { kind: 'Open', status, headers: responseHeaders, read, cancel, received: () => responseBytes };
   };
 
-  const open: OpenEgress = async (first, signal, onRecord, onSending) => hop(await loadSecrets(), first, 0, signal, onRecord, onSending);
+  const open: OpenEgress = async (first, signal, onRecord, onSending, redirects) => hop(await loadSecrets(), first, 0, signal, onRecord, onSending, redirects);
   const { request, fetchFor } = egressOver(open, async (unroutableHop) => recordHop(compileSecretPatterns(known(await loadSecrets())), unroutableHop));
 
   const openHandOut: OpenHandOut = async (asked, signal, onRecord, onSending) => {

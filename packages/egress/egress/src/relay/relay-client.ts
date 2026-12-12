@@ -143,7 +143,7 @@ export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
     return { ok: true, body: response.body };
   };
 
-  const open: OpenEgress = async (request: EgressRequest, signal, onRecord, onSending): Promise<EgressStream> => {
+  const open: OpenEgress = async (request: EgressRequest, signal, onRecord, onSending, redirects): Promise<EgressStream> => {
     // Counted as the relay's proxy charged it, and as the session's log will count it when the session is reopened (E9).
     let recordedAny = false;
     const note = (record: EgressRecord): void => {
@@ -163,7 +163,7 @@ export function relayEgressProxy(options: RelayClientOptions): EgressProxy {
       return { kind: 'TransportFailed', detail };
     };
 
-    const called = await call({ kind: 'Egress', request }, options.traceparent(request), signal);
+    const called = await call({ kind: 'Egress', request, redirects }, options.traceparent(request), signal);
     if (!called.ok) return unanswered(called.detail);
 
     const frames = frameReader(called.body);

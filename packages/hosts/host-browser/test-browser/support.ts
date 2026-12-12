@@ -137,7 +137,7 @@ export async function startHost(options: HostOptions): Promise<Host> {
       const relaySignals = mkdtempSync(join(tmpdir(), 'fwa-relay-signals-'));
       closing.push(() => Promise.resolve(rmSync(relaySignals, { recursive: true, force: true })));
       const relaying: RunningServer = await startRelay({
-        // The relay's own file: the egress and browser settings of the configuration the host is served with (29.2).
+        // The relay's own file: the egress, browser and server settings of the configuration the host is served with (29.2).
         configText: sectionsOf(configText, RELAY_SECTIONS),
         environment: { ANTHROPIC_API_KEY: KEY, OPENAI_API_KEY: KEY, FWA_DECISIONS_KEY: DECISIONS_KEY },
         fetch: options.upstream,

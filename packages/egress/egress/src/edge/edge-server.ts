@@ -363,6 +363,7 @@ export async function edgeHandler(options: EdgeOptions): Promise<(request: Reque
           request.signal,
           recorded,
           (record) => ledger.sending(id, record),
+          'Follow',
         );
       } catch (cause) {
         spend(bound, { kind: 'Bounded', why: 'the call failed before its end was known' });

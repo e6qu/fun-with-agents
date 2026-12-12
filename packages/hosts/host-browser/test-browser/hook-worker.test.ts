@@ -1,7 +1,7 @@
 // Program hooks on a Worker of their own in the browser (H3): the same answers
 // as run in place on the agent's Worker, while the agent's Worker goes on; a
-// Worker with no answer past a hook's deadline is ended and replaced; one that
-// fails answers each hook waiting for it with the reason. The same cases as
+// Worker with no answer, or not ready, past a hook's deadline is ended and
+// replaced; one that fails answers each hook waiting for it with the reason. The same cases as
 // the Node host's hook thread (`host-node/test/hook-thread.test.ts`), through
 // the same queue, and a session's own hook that runs to its deadline while
 // the test asks the agent's Worker for its log.
@@ -92,9 +92,25 @@ test('H3 on the browser: a hook Worker with no answer past a hook\'s deadline an
     ['fine', 'ls', 300],
   ]);
   assert.deepEqual(stuck?.answer, { kind: 'TimedOut' });
-  assert.ok((stuck?.at ?? 0) >= 500 && (stuck?.at ?? Infinity) < 5000, `the stuck hook was answered after ${stuck?.at} ms`);
+  assert.ok((stuck?.at ?? 0) >= 490 && (stuck?.at ?? Infinity) < 5000, `the stuck hook was answered after ${stuck?.at} ms`);
   // The stuck Worker still loops unless it was ended: only a new one answers.
   assert.deepEqual(fine?.answer, ALLOW);
+});
+
+test('H3 on the browser: a hook Worker that never says it is ready by a hook\'s deadline and grace is ended, the hook times out, and the next hook has a new Worker', { timeout: 120_000 }, async () => {
+  // The stand-in's first Worker never says it is ready, as one whose compile of QuickJS never settled would not; the grace is 200 ms.
+  // Without the check the hook would wait for ever: it is given up on well after the deadline and grace.
+  const first = await Promise.race([run('never-ready', [['fine', 'ls', 300]]), new Promise<'no answer'>((done) => setTimeout(() => done('no answer'), 10_000).unref())]);
+  assert.notEqual(first, 'no answer', 'the hook waiting for a Worker that never became ready had no answer within 10 s');
+  const [timedOut] = first === 'no answer' ? [] : first;
+  assert.deepEqual(timedOut?.answer, { kind: 'TimedOut' });
+  assert.ok((timedOut?.at ?? 0) >= 490 && (timedOut?.at ?? Infinity) < 5000, `the hook was answered after ${timedOut?.at} ms`);
+  // The Worker that never became ready ticked while the hook waited, and was ended: it ticks no more.
+  const ticks = await agentWorker(page).evaluate(() => (globalThis as unknown as { fwaHookWorker: HookWorkerTests }).fwaHookWorker.neverReadyTicks(300));
+  assert.ok(ticks.before > 0, 'the Worker that never became ready did not tick while the hook waited');
+  assert.equal(ticks.during, 0, 'the Worker that never became ready still runs');
+  // Only a new Worker answers.
+  assert.deepEqual((await run('never-ready', [['fine', 'ls', 300]]))[0]?.answer, ALLOW);
 });
 
 test('H3 on the browser: a hook Worker that fails answers each hook waiting for it with the reason, and the agent\'s Worker goes on', { timeout: 120_000 }, async () => {

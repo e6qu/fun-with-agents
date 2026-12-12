@@ -4,7 +4,7 @@
 // model are parsed here, once, into that tool's input type.
 
 import { absurd, ActorId, err, EventSeq, Millis, ok, Sha256, WorkspacePath } from '@fwa/core';
-import type { NonEmptyArray } from '@fwa/core';
+import type { NonEmptyArray, TypeShape } from '@fwa/core';
 import {
   boolean,
   brandedInt,
@@ -167,7 +167,9 @@ const predicateFields: Codec<Predicate> = fields<Predicate>(
 
 /** A predicate. Kinds are read in any order and held each once, in canonical order. */
 export const predicateCodec: Codec<Predicate> = {
-  shape: predicateFields.shape,
+  get shape(): TypeShape {
+    return predicateFields.shape;
+  },
   read: (input, path) => {
     const parsed = predicateFields.read(input, path);
     if (!parsed.ok) return parsed;
@@ -373,7 +375,9 @@ export const verifyOutputCodec: Codec<VerifyOutput> = fields<VerifyOutput>({ fac
 
 /** A term of a pattern: a variable as the text `?name`, or a node. */
 export const termCodec: Codec<Term> = {
-  shape: { kind: 'Union', options: [{ kind: 'String' }, nodeCodec.shape] },
+  get shape(): TypeShape {
+    return { kind: 'Union', options: [{ kind: 'String' }, nodeCodec.shape] };
+  },
   read: (input, path) => {
     if (typeof input !== 'string') {
       const node = nodeCodec.read(input, path);

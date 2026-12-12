@@ -146,7 +146,7 @@ export async function startEgressServe(options: EgressServeStart): Promise<Runni
     maxConcurrent: options.maxConcurrent,
     observe,
   });
-  const server = await startHttpServer({ host: options.host, port: options.port, handler, log: signals.observer('server') });
+  const server = await startHttpServer({ host: options.host, port: options.port, handler, log: signals.observer('server'), maxConnections: config.server.maxConnections });
   // The proxy runs for long: its memory is sampled while it does (OB3).
   const stopSampling = sampleMemoryEvery(signals.observer('host'));
   return {

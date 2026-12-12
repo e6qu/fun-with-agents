@@ -405,3 +405,63 @@ test('24.1, L1 push: only a branch that is absent, or that this directory create
   assert.ok(again.ok && again.value.kind === 'Commit');
   assert.equal(again.value.reuse.kind, 'Some');
 });
+
+/** A pack of `count` entries made by `entry`, each a header and a zlib stream written without compression. */
+function manyEntries(count: number, entry: (index: number, offset: number) => Uint8Array): Uint8Array {
+  const parts: Uint8Array[] = [Uint8Array.of(0x50, 0x41, 0x43, 0x4b, 0, 0, 0, 2, (count >>> 24) & 255, (count >>> 16) & 255, (count >>> 8) & 255, count & 255)];
+  let offset = 12;
+  for (let index = 0; index < count; index++) {
+    const part = entry(index, offset);
+    parts.push(part);
+    offset += part.length;
+  }
+  const body = concatBytes(parts);
+  return concatBytes([body, createHash('sha1').update(body).digest()]);
+}
+
+function whole(content: Uint8Array): Uint8Array {
+  return concatBytes([Uint8Array.of(0x30 | content.length), ...zlibStored(content)]);
+}
+
+test('24.1 pack: a pack of many small objects is indexed in time linear in its size', () => {
+  // Found by fuzzing: each object was inflated into buffers of 96 KiB, so 200,000 objects of a few bytes took seventeen seconds.
+  const count = 200_000;
+  const pack = manyEntries(count, (index) => whole(utf8Encode(`${index}`)));
+  const started = performance.now();
+  const index = indexed(pack);
+  assert.ok(performance.now() - started < 10_000, `${Math.round(performance.now() - started)} ms`);
+  assert.equal(index.objects.size, count);
+  assert.equal(index.objects.has(objectId('blob', utf8Encode('199999'))), true);
+});
+
+test('24.1 pack: a pack of many deltas against one base is indexed in time linear in its size', () => {
+  // Found by fuzzing: the deltas waiting for a base were held in a list copied for each, so 200,000 took a minute.
+  const base = utf8Encode('base\n');
+  const delta = rawDelta(base.length, 1, [0x01, 0x41]);
+  const stream = concatBytes(zlibStored(delta));
+  const baseId = Buffer.from(objectId('blob', base), 'hex');
+  const count = 150_000;
+  for (const byId of [true, false]) {
+    const pack = manyEntries(count, (index, offset) => {
+      if (index === 0) return whole(base);
+      const head = Uint8Array.of(byId ? 0x70 | delta.length : 0x60 | delta.length);
+      return concatBytes([head, byId ? baseId : Uint8Array.from(offsetBack(offset - 12)), stream]);
+    });
+    const started = performance.now();
+    const index = indexed(pack);
+    assert.ok(performance.now() - started < 10_000, `${Math.round(performance.now() - started)} ms`);
+    assert.deepEqual([...index.objects.keys()].sort(), [objectId('blob', base), objectId('blob', utf8Encode('A'))].sort());
+  }
+});
+
+/** The distance back to an offset delta's base, as a pack writes it. */
+function offsetBack(back: number): number[] {
+  const out = [back & 0x7f];
+  let rest = Math.floor(back / 128);
+  while (rest > 0) {
+    rest -= 1;
+    out.unshift(0x80 | (rest & 0x7f));
+    rest = Math.floor(rest / 128);
+  }
+  return out;
+}

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SpanId, TraceId, formatTraceparent, none, parseTraceparent, some, totalMetrics } from '@fwa/core';
 import type { Signal, TraceContext } from '@fwa/core';
-import { otlp } from '../src/index.ts';
+import { otlp, parseJson } from '../src/index.ts';
 
 function traceId(text: string): TraceId {
   if (!TraceId.is(text)) throw new Error(`not a trace id: ${text}`);
@@ -153,4 +153,17 @@ test('the flat form the client protocol carries round-trips every kind, and metr
   const read = otlp.metricTotal.read(JSON.parse(otlp.metricTotal.encode(totals[0] ?? assert.fail())), '$');
   assert.ok(read.ok);
   assert.deepEqual(read.value, totals[0]);
+});
+
+test('OB4: a signal is read only with times OTLP can write, so every signal read is written to a line that reads back', () => {
+  // Found by fuzzing: a log at 1e21 ms was read, and written as "1e+21000000" nanoseconds, which no reader takes.
+  const log = (timeMs: number): string => JSON.stringify({ kind: 'Log', component: 'session', timeMs, level: 'info', message: 'm', attributes: [] });
+  for (const timeMs of [1e21, 100_000_000_000_000, -1, 1.5]) assert.equal(parseJson(otlp.signal, log(timeMs)).ok, false, String(timeMs));
+  for (const timeMs of [0, 99_999_999_999_999]) {
+    const signal = parseJson(otlp.signal, log(timeMs));
+    assert.ok(signal.ok);
+    const read = otlp.readOtlpLine(otlp.otlpLine('Log', SOURCE, [signal.value]));
+    assert.deepEqual(read.ok ? read.value.signals : read.error, [signal.value]);
+  }
+  assert.throws(() => otlp.otlpLine('Log', SOURCE, [{ ...LOGS[1], timeMs: 1e21 } as Signal]), /cannot write 1e\+21 ms as OTLP nanoseconds/);
 });

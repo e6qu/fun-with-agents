@@ -85,9 +85,15 @@ export function inflateZlib(input: Uint8Array, start: number, limit: number, sin
   let position = start;
   let bitBuffer = 0;
   let bitCount = 0;
-  const window = new Uint8Array(WINDOW);
+  // Sized for the output allowed: a pack of many small objects inflates each, and buffers of the full size
+  // for each made a pack of 200,000 objects of a few bytes take seventeen seconds. A distance never reaches
+  // before the start of the output, so a window as long as the output holds all it can refer to.
+  let windowSize = 1;
+  while (windowSize < WINDOW && windowSize < limit) windowSize *= 2;
+  const mask = windowSize - 1;
+  const window = new Uint8Array(windowSize);
   let windowAt = 0;
-  const piece = new Uint8Array(PIECE);
+  const piece = new Uint8Array(Math.max(1, Math.min(PIECE, limit)));
   let pieceAt = 0;
   let total = 0;
   let a = 1;
@@ -113,10 +119,10 @@ export function inflateZlib(input: Uint8Array, start: number, limit: number, sin
   const put = (byte: number): boolean => {
     if (total >= limit) return false;
     window[windowAt] = byte;
-    windowAt = (windowAt + 1) & (WINDOW - 1);
+    windowAt = (windowAt + 1) & mask;
     piece[pieceAt++] = byte;
     total += 1;
-    if (pieceAt === PIECE) flush();
+    if (pieceAt === piece.length) flush();
     return true;
   };
   /** The next `need` bits, or -1 at the end of the input. */
@@ -181,7 +187,7 @@ export function inflateZlib(input: Uint8Array, start: number, limit: number, sin
       const distance = distanceBase + distanceMore;
       if (distance > total) return corrupt('a distance that reaches before the start of the output');
       for (let n = lengthBase + lengthMore; n > 0; n--) {
-        if (!put(window[(windowAt - distance) & (WINDOW - 1)] ?? 0)) return { kind: 'TooLong', limit };
+        if (!put(window[(windowAt - distance) & mask] ?? 0)) return { kind: 'TooLong', limit };
       }
     }
   };

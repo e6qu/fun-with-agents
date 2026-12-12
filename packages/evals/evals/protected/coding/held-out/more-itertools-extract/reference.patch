@@ -1,0 +1,69 @@
+diff --git a/more_itertools/more.py b/more_itertools/more.py
+index c2b7d83..032c4a1 100755
+--- a/more_itertools/more.py
++++ b/more_itertools/more.py
+@@ -5420,6 +5420,45 @@ def argmax(iterable, *, key=None):
+     return max(enumerate(iterable), key=itemgetter(1))[0]
+ 
+ 
++def _extract_monotonic(iterator, indices):
++    'Non-decreasing indices, lazily consumed'
++    num_read = 0
++    for index in indices:
++        advance = index - num_read
++        try:
++            value = next(islice(iterator, advance, None))
++        except ValueError:
++            if advance != -1 or index < 0:
++                raise ValueError(f'Invalid index: {index}') from None
++        except StopIteration:
++            raise IndexError(index) from None
++        else:
++            num_read += advance + 1
++        yield value
++
++
++def _extract_buffered(iterator, index_and_position):
++    'Arbitrary index order, greedily consumed'
++    buffer = {}
++    iterator_position = -1
++    next_to_emit = 0
++
++    for index, order in index_and_position:
++        advance = index - iterator_position
++        if advance:
++            try:
++                value = next(islice(iterator, advance - 1, None))
++            except StopIteration:
++                raise IndexError(index) from None
++            iterator_position = index
++
++        buffer[order] = value
++
++        while next_to_emit in buffer:
++            yield buffer.pop(next_to_emit)
++            next_to_emit += 1
++
++
+ def extract(iterable, indices, *, monotonic=False):
+     """Yield values at the specified indices.
+ 
+@@ -5439,7 +5478,17 @@ def extract(iterable, indices, *, monotonic=False):
+     Raises ``ValueError`` for a negative index or for a decreasing
+     index when *monotonic* is true.
+     """
+-    raise NotImplementedError
++
++    iterator = iter(iterable)
++    indices = iter(indices)
++
++    if monotonic:
++        return _extract_monotonic(iterator, indices)
++
++    index_and_position = sorted(zip(indices, count()))
++    if index_and_position and index_and_position[0][0] < 0:
++        raise ValueError('Indices must be non-negative')
++    return _extract_buffered(iterator, index_and_position)
+ 
+ 
+ class serialize:

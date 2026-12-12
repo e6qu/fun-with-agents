@@ -10,12 +10,14 @@
     "./realm": "./src/realm/realm-serve.ts",
     "./wheels": "./src/realm/wheels.ts",
     "./git": "./src/realm/git.ts",
+    "./npm": "./src/realm/npm.ts",
     "./typecheck": "./src/realm/typecheck.ts"
   },
   "dependencies": {
     "@fwa/core": "workspace:*",
     "@fwa/codec": "workspace:*",
     "@fwa/git": "workspace:*",
+    "@fwa/npm": "workspace:*",
     "@fwa/ports": "workspace:*",
     "@fwa/codemode": "workspace:*",
     "@fwa/workspace-core": "workspace:*",

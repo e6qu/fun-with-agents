@@ -22,7 +22,7 @@ import type { RunningServer } from '../server/server.ts';
 /** Every option is required; nothing has a default (principle 3). */
 export interface RelayStart {
   /**
-   * The relay's configuration, as JSON text: the egress and browser settings
+   * The relay's configuration, as JSON text: the egress, browser and server settings
    * of the configuration the browser host is served with, and nothing else (29.2).
    */
   readonly configText: string;
@@ -79,7 +79,7 @@ export async function startRelay(options: RelayStart): Promise<RunningServer> {
     maxConcurrent: options.maxConcurrent,
     observe: relayObserver(signals.observer('relay')),
   });
-  const server = await startHttpServer({ host: options.host, port: options.port, handler, log: signals.observer('server') });
+  const server = await startHttpServer({ host: options.host, port: options.port, handler, log: signals.observer('server'), maxConnections: config.server.maxConnections });
   // A relay runs for long: its memory is sampled while it does (OB3).
   const stopSampling = sampleMemoryEvery(signals.observer('host'));
   return {

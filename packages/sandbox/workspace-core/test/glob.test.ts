@@ -76,6 +76,25 @@ test('malformed patterns are rejected with a reason', () => {
   assert.equal(many.ok, false, '512 alternatives are too many');
 });
 
+test('T8: a pattern of many brace groups is read in linear time, and braces nested too deeply are refused', () => {
+  const started = performance.now();
+  const many = parseGlob('{a}'.repeat(20_000));
+  assert.ok(many.ok, 'twenty thousand one-alternative groups are one pattern');
+  assert.ok(matchGlob(many.value, 'a'.repeat(20_000)));
+  const nested = parseGlob(`${'{'.repeat(32)}a${'}'.repeat(32)}`);
+  assert.ok(nested.ok, 'braces nested 32 deep are read');
+  assert.ok(performance.now() - started < 5000, `took ${Math.round(performance.now() - started)} ms`);
+  const deeper = parseGlob(`${'{'.repeat(10_000)}a${'}'.repeat(10_000)}`);
+  assert.equal(deeper.ok, false, 'braces nested ten thousand deep are refused');
+  if (!deeper.ok) assert.equal(deeper.error.detail, 'braces nested more than 32 deep');
+  const long = parseGlob('a'.repeat(70_000));
+  assert.equal(long.ok, false, 'a pattern longer than any path is refused');
+  assert.deepEqual(
+    accepted('{a,b}{c,{d,e}}', ['ac', 'ad', 'ae', 'bc', 'bd', 'be', 'a', 'cd']),
+    ['ac', 'ad', 'ae', 'bc', 'bd', 'be'],
+  );
+});
+
 test('progress through a pattern says when a subtree can be skipped', () => {
   const pattern = glob('src/*/test/**/*.ts');
   const at = (path: string) => path.split('/').reduce((progress, name) => globStep(pattern, progress, name), globStart(pattern));

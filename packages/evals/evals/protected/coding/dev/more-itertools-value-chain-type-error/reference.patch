@@ -1,0 +1,17 @@
+diff --git a/more_itertools/more.py b/more_itertools/more.py
+index ae82eb4..032c4a1 100755
+--- a/more_itertools/more.py
++++ b/more_itertools/more.py
+@@ -4468,9 +4468,11 @@ def value_chain(*args):
+             yield value
+             continue
+         try:
+-            yield from value
++            it = iter(value)
+         except TypeError:
+             yield value
++        else:
++            yield from it
+ 
+ 
+ def product_index(element, *iterables, repeat=1):

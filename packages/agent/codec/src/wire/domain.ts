@@ -210,7 +210,7 @@ import {
   withDefault,
 } from '../combinators/codec.ts';
 import type { Codec } from '../combinators/codec.ts';
-import { parseError } from '../combinators/codec.ts';
+import { parseError, readJson } from '../combinators/codec.ts';
 
 // --- branded values -----------------------------------------------------------
 
@@ -594,7 +594,9 @@ const workflowSpec: Codec<WorkflowSpec> = fields<WorkflowSpec>({
 
 /** MA7: a workflow that is not a valid graph does not parse. */
 export const workflow: Codec<Workflow> = {
-  shape: workflowSpec.shape,
+  get shape(): TypeShape {
+    return workflowSpec.shape;
+  },
   read: (input, path) => {
     const spec = workflowSpec.read(input, path);
     if (!spec.ok) return spec;
@@ -1577,6 +1579,8 @@ function unchanged(text: string): string {
 
 function upgradeText(upgrades: readonly ((text: string) => string)[], text: string, version: number): string {
   if (version > EVENT_SCHEMA_VERSION) throw new Error(`text at wire version ${version} is newer than this build, which reads up to ${EVENT_SCHEMA_VERSION}`);
+  // The upgrades change JSON text. Text that is not JSON, or is nested too deeply to read, is left as it is: the codec that reads it reports why.
+  if (!readJson(text).ok) return text;
   let out = text;
   for (let at = version; at < EVENT_SCHEMA_VERSION; at++) {
     const upgrade = upgrades[at - 1];

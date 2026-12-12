@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ActorId, textPayload } from '@fwa/core';
-import type { Option, Payload } from '@fwa/core';
+import type { Option, Payload, TypeShape } from '@fwa/core';
 import {
+  MAX_JSON_DEPTH,
   boolean,
   brandedText,
   conformsTo,
@@ -10,7 +11,10 @@ import {
   fields,
   integer,
   list,
+  literal,
+  nonEmptyList,
   number,
+  oneOf,
   optional,
   parseJson,
   parseJsonSchema,
@@ -18,6 +22,8 @@ import {
   string,
   tagged,
   toJsonSchema,
+  withDefault,
+  wire,
 } from '../src/index.ts';
 import type { Codec } from '../src/index.ts';
 
@@ -71,6 +77,51 @@ test('3.8: a deferred codec is built once, at its first use, and its shape is th
     throw new Error('this codec cannot be built');
   });
   assert.throws(() => broken.read(1, '$'), /cannot be built/);
+});
+
+test('3.8: a shape is described when asked for, the same each time, and as the codec was written', () => {
+  type Item = { readonly kind: 'Note'; readonly text: string } | { readonly kind: 'Tick' };
+  type Outer = { readonly mode: 'on' | 'off'; readonly tags: readonly string[]; readonly count: Option<number>; readonly ratio: number; readonly items: readonly [Item, ...Item[]]; readonly fixed: 'x' };
+  const codec = fields<Outer>(
+    {
+      mode: oneOf(['on', 'off']),
+      tags: list(string),
+      count: optional(integer),
+      ratio: withDefault(number, 1),
+      items: nonEmptyList(tagged<Item, 'kind'>('kind', { Note: { text: string }, Tick: {} })),
+      fixed: literal('x'),
+    },
+    { mode: 'Whether it runs.' },
+  );
+  const tag = (value: string) => ({ name: 'kind', shape: { kind: 'Literal', value }, presence: 'Required', description: '' });
+  const expected = {
+    kind: 'Fields',
+    fields: [
+      { name: 'mode', shape: { kind: 'Union', options: [{ kind: 'Literal', value: 'on' }, { kind: 'Literal', value: 'off' }] }, presence: 'Required', description: 'Whether it runs.' },
+      { name: 'tags', shape: { kind: 'List', item: { kind: 'String' } }, presence: 'Required', description: '' },
+      { name: 'count', shape: { kind: 'Integer' }, presence: 'Optional', description: '' },
+      { name: 'ratio', shape: { kind: 'Number' }, presence: 'Optional', description: '' },
+      {
+        name: 'items',
+        shape: {
+          kind: 'List',
+          item: {
+            kind: 'Union',
+            options: [
+              { kind: 'Fields', fields: [tag('Note'), { name: 'text', shape: { kind: 'String' }, presence: 'Required', description: '' }] },
+              { kind: 'Fields', fields: [tag('Tick')] },
+            ],
+          },
+        },
+        presence: 'Required',
+        description: '',
+      },
+      { name: 'fixed', shape: { kind: 'Literal', value: 'x' }, presence: 'Required', description: '' },
+    ],
+  };
+  assert.deepEqual(codec.shape, expected);
+  assert.deepEqual(codec.shape, codec.shape);
+  assert.notEqual(codec.shape, codec.shape, 'a shape is not kept between asks');
 });
 
 test('malformed input yields a typed error naming the path', () => {
@@ -181,4 +232,37 @@ test('19.3: a described field of any shape is written as well-formed JSON Schema
     required: ['input'],
     additionalProperties: false,
   });
+});
+
+test('D23: JSON nested deeper than the limit is a typed error at the root, not a stack overflow in a recursive codec', () => {
+  // Found by fuzzing: a type shape of a few thousand nested lists ran the recursive codec out of stack.
+  const lists = (levels: number): string => `${'{"kind":"List","item":'.repeat(levels)}{"kind":"String"}${'}'.repeat(levels)}`;
+  const deep = parseJson(wire.typeShape, lists(5000));
+  assert.deepEqual(deep.ok ? deep.value : deep.error, { path: '$', expected: `JSON nested at most ${MAX_JSON_DEPTH} deep`, found: 'deeper nesting' });
+  assert.equal(parseJson(wire.typeShape, lists(MAX_JSON_DEPTH - 1)).ok, true, 'the limit itself is allowed');
+  assert.equal(parseJson(wire.typeShape, lists(MAX_JSON_DEPTH)).ok, false);
+  // Brackets inside text are not nesting.
+  const text = parseJson(string, JSON.stringify(`${'['.repeat(10_000)}"\\`));
+  assert.equal(text.ok, true);
+});
+
+test('19.3: a schema naming a type twice at every level is read in time linear in its size, as one option per type', () => {
+  // Found by fuzzing: each type in a list read the whole schema again, so 681 bytes of nested lists took eight seconds.
+  let text = '{"type":"string"}';
+  for (let level = 0; level < 12; level++) text = `{"type":["array","array","array","array","array","array","array","array"],"items":${text}}`;
+  const started = performance.now();
+  const parsed = parseJsonSchema(text);
+  assert.ok(performance.now() - started < 1000);
+  let expected: TypeShape = { kind: 'String' };
+  for (let level = 0; level < 12; level++) expected = { kind: 'List', item: expected };
+  assert.deepEqual(parsed.ok ? parsed.value : parsed.error, expected);
+});
+
+test('19.3: a field named __proto__ is written to schema text and read back', () => {
+  // Found by fuzzing: assigned by name, the field set the prototype of the properties and was left out of the text.
+  const shape: TypeShape = { kind: 'Fields', fields: [{ name: '__proto__', shape: { kind: 'String' }, presence: 'Required', description: '' }] };
+  const text = toJsonSchema(shape);
+  assert.deepEqual(JSON.parse(text), { type: 'object', properties: JSON.parse('{"__proto__":{"type":"string"}}'), required: ['__proto__'], additionalProperties: false });
+  const parsed = parseJsonSchema(text);
+  assert.deepEqual(parsed.ok ? parsed.value : parsed.error, shape);
 });

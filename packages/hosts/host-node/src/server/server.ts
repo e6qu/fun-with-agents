@@ -31,8 +31,10 @@ export interface ServerOptions {
   readonly channel: (carrier: ChannelCarrier) => ChannelEnd;
   /** The web client's files, by URL path. */
   readonly assets: ReadonlyMap<string, Asset>;
-  /** Where a request that failed is logged. */
+  /** Where a request that failed, and a connection refused, is logged. */
   readonly log: Observer;
+  /** How many connections the server holds open at once (`server.maxConnections`, C1.2). */
+  readonly maxConnections: number;
   /** A home of many sessions (design 32.6): each session's page, protocol and WebSocket under `/sessions/<name>/`. */
   readonly sessions?: SessionRoutes;
 }
@@ -149,6 +151,11 @@ export interface HttpServerOptions {
   /** Answers every request. A rejection is a 500 and an error in the log. */
   readonly handler: (request: Request) => Promise<Response>;
   readonly log: Observer;
+  /**
+   * How many connections the server holds open at once (`server.maxConnections`, C1.2): idle ones kept
+   * for reuse, WebSockets and followed streams included. One more is answered 503 and closed.
+   */
+  readonly maxConnections: number;
 }
 
 /** The idle time the server advertises on each response (`Keep-Alive: timeout=5`), in seconds. */
@@ -164,9 +171,60 @@ export const KEEP_ALIVE_ADVERTISED_S = 5;
  */
 export const KEEP_ALIVE_GRACE_MS = 30_000;
 
+/**
+ * How long a refused connection is kept for its client to read the refusal, at most. A fixed part of the
+ * refusal, not a setting: a client that keeps its side open does not keep the socket.
+ */
+const REFUSED_LINGER_MS = 1000;
+
+/** The counter of connections refused past `maxConnections`. */
+export const CONNECTIONS_REFUSED = 'fwa.server.connections.refused';
+
+/** An HTTP server and whether a socket of it is one it refused, whose requests are not served. */
+interface LimitedServer {
+  readonly server: Server;
+  readonly refused: (socket: Socket) => boolean;
+}
+
+/**
+ * Holds at most `maxConnections` open (C1.2). Without a limit, anyone who
+ * reaches the port can open connections until the process runs out of file
+ * descriptors or memory, and nothing else is served. One more is answered 503
+ * and closed before anything it sends is read; the first refusal after the
+ * server was under its limit is a warning, and every refusal is counted.
+ */
+function limitConnections(server: Server, options: HttpServerOptions): (socket: Socket) => boolean {
+  if (!Number.isSafeInteger(options.maxConnections) || options.maxConnections < 1) throw new Error(`maxConnections must be a positive whole number, not ${options.maxConnections}`);
+  const body = `this server holds ${options.maxConnections} connections at once, and all are open; try again later\n`;
+  const refusal = `HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`;
+  const refused = new WeakSet<Socket>();
+  let open = 0;
+  let refusing = false;
+  server.on('connection', (socket: Socket) => {
+    if (open < options.maxConnections) {
+      open += 1;
+      socket.once('close', () => {
+        open -= 1;
+        refusing = false;
+      });
+      return;
+    }
+    // node:http has taken the socket already and will parse what it sends: its requests are not served (`refused`).
+    refused.add(socket);
+    socket.on('error', () => socket.destroy());
+    socket.end(refusal);
+    setTimeout(() => socket.destroy(), REFUSED_LINGER_MS).unref();
+    options.log.count(CONNECTIONS_REFUSED, '{connection}', 1);
+    if (!refusing) options.log.warn(`a connection was refused: ${open} are open, as many as server.maxConnections allows; more are refused until one closes`, [['fwa.server.connections.max', options.maxConnections]]);
+    refusing = true;
+  });
+  return (socket) => refused.has(socket);
+}
+
 /** An HTTP server whose every request goes to `handler`. */
-function handlerServer(options: HttpServerOptions): Server {
+function handlerServer(options: HttpServerOptions): LimitedServer {
   const server = createServer((incoming, outgoing) => {
+    if (refused(incoming.socket)) return;
     const abort = new AbortController();
     outgoing.once('close', () => abort.abort());
     const request = toRequest(incoming, incoming.headers.host ?? `${options.host}:${options.port}`, abort.signal);
@@ -190,7 +248,8 @@ function handlerServer(options: HttpServerOptions): Server {
       });
   });
   server.keepAliveTimeout = KEEP_ALIVE_ADVERTISED_S * 1000 + KEEP_ALIVE_GRACE_MS;
-  return server;
+  const refused = limitConnections(server, options);
+  return { server, refused };
 }
 
 /** Listens, and gives the running server. `beforeClose` ends what `closeAllConnections` does not reach. */
@@ -220,7 +279,7 @@ function listen(server: Server, options: HttpServerOptions, beforeClose: () => v
 
 /** One HTTP server that hands every request to `handler`: the session's server, the relay and the browser host's two origins are each one. */
 export function startHttpServer(options: HttpServerOptions): Promise<RunningServer> {
-  return listen(handlerServer(options), options, () => undefined);
+  return listen(handlerServer(options).server, options, () => undefined);
 }
 
 function closeCode(close: ChannelClose): number {
@@ -240,6 +299,7 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
     host: options.host,
     port: options.port,
     log: options.log,
+    maxConnections: options.maxConnections,
     handler: async (request) => {
       const path = new URL(request.url).pathname;
       if (path.startsWith(CLIENT_API_PREFIX)) return options.api(request);
@@ -261,10 +321,12 @@ export function startServer(options: ServerOptions): Promise<RunningServer> {
       return assetResponse(asset, request.method);
     },
   };
-  const server = handlerServer(http);
+  const { server, refused } = handlerServer(http);
   // An upgraded socket has left the HTTP server's hands: closing the server does not end it.
   const upgraded = new Map<Socket, (code: number, reason: string) => void>();
   server.on('upgrade', (incoming: IncomingMessage, socket: Socket, head: Buffer) => {
+    // Answered 503 already.
+    if (refused(socket)) return;
     // node:http takes its own error listener off an upgraded socket. Without one, a client that resets the
     // connection while it is answered (a refusal included) raises an error nobody handles, which ends the process.
     socket.on('error', () => socket.destroy());

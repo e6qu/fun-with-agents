@@ -30,8 +30,8 @@ function schemaOf(shape: TypeShape): Schema {
     case 'List':
       return { type: 'array', items: schemaOf(shape.item) };
     case 'Fields': {
-      const properties: { [name: string]: Schema } = {};
-      for (const field of shape.fields) properties[field.name] = describeField(field);
+      // Built from entries, so that a field named `__proto__` is a property and not the object's prototype.
+      const properties = Object.fromEntries(shape.fields.map((field) => [field.name, describeField(field)]));
       const required = shape.fields.filter((f) => f.presence === 'Required').map((f) => f.name);
       return { type: 'object', properties, required, additionalProperties: false };
     }
@@ -97,7 +97,9 @@ function readSchema(input: unknown, path: string, depth: number): Result<TypeSha
   const type = input['type'];
   if (Array.isArray(type)) {
     const options: TypeShape[] = [];
-    for (const one of type) {
+    // Each type once: the schema is read again for each, and a type named twice at every level of a nested
+    // schema made that work grow exponentially with its depth.
+    for (const one of new Set(type)) {
       if (one === 'null') continue;
       const parsed = readSchema({ ...input, type: one }, path, depth + 1);
       if (!parsed.ok) return parsed;

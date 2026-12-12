@@ -1,0 +1,171 @@
+diff --git a/more_itertools/more.py b/more_itertools/more.py
+index 032c4a1..974350f 100755
+--- a/more_itertools/more.py
++++ b/more_itertools/more.py
+@@ -5003,33 +5003,7 @@ def constrained_batches(
+     If *strict* is ``True``, raise ``ValueError`` if any single item is bigger
+     than *max_size*. Otherwise, allow single items to exceed *max_size*.
+     """
+-    if max_size <= 0:
+-        raise ValueError('maximum size must be greater than zero')
+-    if max_count is not None and max_count <= 0:
+-        raise ValueError('maximum count must be greater than zero')
+-
+-    batch = []
+-    batch_size = 0
+-    batch_count = 0
+-    for item in iterable:
+-        item_len = get_len(item)
+-        if strict and item_len > max_size:
+-            raise ValueError('item size exceeds maximum size')
+-
+-        reached_count = batch_count == max_count
+-        reached_size = item_len + batch_size > max_size
+-        if batch_count and (reached_size or reached_count):
+-            yield tuple(batch)
+-            batch.clear()
+-            batch_size = 0
+-            batch_count = 0
+-
+-        batch.append(item)
+-        batch_size += item_len
+-        batch_count += 1
+-
+-    if batch:
+-        yield tuple(batch)
++    raise NotImplementedError
+ 
+ 
+ def gray_product(*iterables, repeat=1):
+diff --git a/tests/test_more.py b/tests/test_more.py
+index 8fa660b..2f186cd 100644
+--- a/tests/test_more.py
++++ b/tests/test_more.py
+@@ -6372,127 +6372,6 @@ class IequalsTests(TestCase):
+         self.assertFalse(mi.iequals([], [mock.ANY]))
+ 
+ 
+-class ConstrainedBatchesTests(TestCase):
+-    def test_basic(self):
+-        zen = [
+-            'Beautiful is better than ugly',
+-            'Explicit is better than implicit',
+-            'Simple is better than complex',
+-            'Complex is better than complicated',
+-            'Flat is better than nested',
+-            'Sparse is better than dense',
+-            'Readability counts',
+-        ]
+-        for size, expected in (
+-            (
+-                34,
+-                [
+-                    (zen[0],),
+-                    (zen[1],),
+-                    (zen[2],),
+-                    (zen[3],),
+-                    (zen[4],),
+-                    (zen[5],),
+-                    (zen[6],),
+-                ],
+-            ),
+-            (
+-                61,
+-                [
+-                    (zen[0], zen[1]),
+-                    (zen[2],),
+-                    (zen[3], zen[4]),
+-                    (zen[5], zen[6]),
+-                ],
+-            ),
+-            (
+-                90,
+-                [
+-                    (zen[0], zen[1], zen[2]),
+-                    (zen[3], zen[4], zen[5]),
+-                    (zen[6],),
+-                ],
+-            ),
+-            (
+-                124,
+-                [(zen[0], zen[1], zen[2], zen[3]), (zen[4], zen[5], zen[6])],
+-            ),
+-            (
+-                150,
+-                [(zen[0], zen[1], zen[2], zen[3], zen[4]), (zen[5], zen[6])],
+-            ),
+-            (
+-                177,
+-                [(zen[0], zen[1], zen[2], zen[3], zen[4], zen[5]), (zen[6],)],
+-            ),
+-        ):
+-            with self.subTest(size=size):
+-                actual = list(mi.constrained_batches(iter(zen), size))
+-                self.assertEqual(actual, expected)
+-
+-    def test_max_count(self):
+-        iterable = ['1', '1', '12345678', '12345', '12345']
+-        max_size = 10
+-        max_count = 2
+-        actual = list(mi.constrained_batches(iterable, max_size, max_count))
+-        expected = [('1', '1'), ('12345678',), ('12345', '12345')]
+-        self.assertEqual(actual, expected)
+-
+-    def test_max_count_one(self):
+-        self.assertEqual(
+-            list(mi.constrained_batches(['', 'a', ''], 10, max_count=1)),
+-            [('',), ('a',), ('',)],
+-        )
+-
+-    def test_nonpositive_max_count(self):
+-        for max_count in (0, -1):
+-            for items in ([], ['a', 'b']):
+-                with self.subTest(max_count=max_count, items=items):
+-                    source = iter(items)
+-                    with self.assertRaisesRegex(
+-                        ValueError, 'maximum count must be greater than zero'
+-                    ):
+-                        list(mi.constrained_batches(source, 10, max_count))
+-                    self.assertEqual(list(source), items)
+-
+-    def test_strict(self):
+-        iterable = ['1', '123456789', '1']
+-        size = 8
+-        with self.assertRaises(ValueError):
+-            list(mi.constrained_batches(iterable, size))
+-
+-        actual = list(mi.constrained_batches(iterable, size, strict=False))
+-        expected = [('1',), ('123456789',), ('1',)]
+-        self.assertEqual(actual, expected)
+-
+-    def test_get_len(self):
+-        class Record(tuple):
+-            def total_size(self):
+-                return sum(len(x) for x in self)
+-
+-        record_3 = Record(('1', '23'))
+-        record_5 = Record(('1234', '1'))
+-        record_10 = Record(('1', '12345678', '1'))
+-        record_2 = Record(('1', '1'))
+-        iterable = [record_3, record_5, record_10, record_2]
+-
+-        self.assertEqual(
+-            list(
+-                mi.constrained_batches(
+-                    iterable, 10, get_len=lambda x: x.total_size()
+-                )
+-            ),
+-            [(record_3, record_5), (record_10,), (record_2,)],
+-        )
+-
+-    def test_empty(self):
+-        self.assertEqual(list(mi.constrained_batches([], 10)), [])
+-
+-    def test_bad_max(self):
+-        with self.assertRaises(ValueError):
+-            list(mi.constrained_batches([], 0))
+-
+-
+ class GrayProductTests(TestCase):
+     def test_basic(self):
+         self.assertEqual(

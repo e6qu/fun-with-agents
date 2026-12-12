@@ -10,6 +10,7 @@
     "@fwa/core": "workspace:*",
     "@fwa/codec": "workspace:*",
     "@fwa/git": "workspace:*",
+    "@fwa/npm": "workspace:*",
     "@fwa/egress": "workspace:*",
     "@fwa/facts": "workspace:*"
   }

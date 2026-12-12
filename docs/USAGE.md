@@ -91,6 +91,36 @@ fwa export --patch changes.patch --config examples/config.claude.json --dir ./se
 fwa export --to ~/code/app --config examples/config.claude.json --dir ./session
 ```
 
+### npm packages
+
+`npm_install` puts a directory's npm dependencies into its `node_modules`, from its lock file if it
+has one, else resolved against the registry as `npm install` would (section 7.6). No install script
+runs and nothing is linked into `node_modules/.bin`; the result names the packages that need a
+native build, which cannot be used here. The registry is configuration, and nothing has a default:
+
+```json
+"npm": { "kind": "Registry", "url": "https://registry.npmjs.org/",
+         "maxPackages": 2500, "maxDownloadBytes": 300000000, "maxUnpackedBytes": 1500000000 }
+```
+
+- `url` is an `https://` address ending in `/`. Every packument and tarball is fetched from it, even
+  when a lock names another registry; the lock's integrity still decides what is accepted.
+- `maxPackages` is the most packages one install may place, `maxDownloadBytes` what all its
+  downloads together may come to, and `maxUnpackedBytes` the size of the files of `node_modules`.
+  Each ends an install with a failure that says how far it got; calling it again continues.
+- An egress rule must let the role reach the registry. The examples have one, for `lead` and
+  `implementer`:
+
+  ```json
+  { "id": "npm-registry", "roles": ["lead", "implementer"], "host": "registry.npmjs.org",
+    "methods": ["GET"], "pathPrefix": "/" }
+  ```
+
+- Each package is one request and each packument another, and both count against the egress
+  budgets: the examples allow 6,000 requests a session, and a project as large as prettier's makes
+  about 2,000. A private registry's token is a secret bound to its host, like any other.
+- `"npm": { "kind": "Off" }` refuses the tool with a denial that says no registry is configured.
+
 ### Protected paths
 
 `project.protectedPaths` lists the files the agent may not change or see; nothing else is protected.
@@ -141,6 +171,48 @@ fwa turns --config examples/config.claude.json --dir ./session
 fwa turns 3 --config examples/config.claude.json --dir ./session
 fwa rewind 3 --config examples/config.claude.json --dir ./session
 ```
+
+### Python packages
+
+The agent installs Python packages with the `install` tool; code in the sandbox cannot install
+anything itself. A package built for the interpreter comes from the Pyodide release's lock file, at
+`pythonWheels.baseUrl`. Any other comes from a package index, as a pure-Python wheel, if
+`pythonWheels.index` names one. The examples use PyPI:
+
+```json
+"pythonWheels": {
+  "baseUrl": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/",
+  "index": { "kind": "Simple", "url": "https://pypi.org/simple/", "filesUrl": "https://files.pythonhosted.org/packages/" }
+},
+```
+
+`url` is the index's simple API, which must answer in JSON (PEP 691), as PyPI and most mirrors do.
+`filesUrl` is where its wheels are; a wheel the index keeps anywhere else is refused. Both must be
+`https://` addresses that end with `/`. `"index": { "kind": "None" }` turns the index off: then only
+the lock file's packages can be installed.
+
+The downloads go through the egress proxy, so each address also needs an egress rule for the roles
+that may install. A role without one is told its request was denied:
+
+```json
+{ "id": "python-index", "roles": ["lead", "implementer"], "host": "pypi.org", "methods": ["GET"], "pathPrefix": "/simple/" },
+{ "id": "python-index-files", "roles": ["lead", "implementer"], "host": "files.pythonhosted.org", "methods": ["GET"], "pathPrefix": "/packages/" }
+```
+
+For a private index, give its addresses and bind its token to its hosts in `egress.bindings`
+(Secrets and tokens, below); the agent never sees the token.
+
+What the agent can ask for:
+
+| Call | What it does |
+|---|---|
+| `install {"packages": ["pytest-mock>=3", "requests[socks]"]}` | Installs each, with what it requires. A version from the lock file is taken when it satisfies the requirement |
+| `install {"editable": ["repo[test]"]}` | Installs the checkout in `repo` as `pip install -e` does, from its `pyproject.toml`, with its dependencies and those of the extra `test` |
+| `install {"packages": ["x"], "no_deps": true}` | Installs only what is named |
+
+A package with compiled code that the lock file does not have cannot be installed: nothing is built
+from source. Each install is recorded under `/.agent/site-packages/.installed-wheels`, with the
+name, version, sha256 and source; a later install does not replace a package already there.
 
 ## Named sandboxes
 
@@ -233,7 +305,10 @@ FWA_TOKEN=$(openssl rand -hex 24) ANTHROPIC_API_KEY=... fwa serve --config examp
 ```
 
 Open `http://127.0.0.1:8080/#token=<the token>`, or the page without it and give it the token. It is
-plain HTTP: put it behind TLS before listening anywhere but loopback. The page is one workbench: the
+plain HTTP: put it behind TLS before listening anywhere but loopback. The server holds at most
+`server.maxConnections` connections at once (64 in the examples), each tab's WebSocket and idle
+connections included; one more is answered 503 and logged, so raise it if many pages share one
+server. The same setting limits `fwa relay`, `fwa egress serve` and `fwa-browser serve`. The page is one workbench: the
 side bar shows the agents as a tree (Alt+1) or the files (Alt+2); the centre has the open agent's
 chat and tabs for diffs, files, the Graph, Logs, Traces, Metrics and Decisions; the Review side bar
 (Ctrl+Alt+B) has Changes, Turns and the Plan; the bottom panel (Ctrl+\`) has the agent's runs and
@@ -372,6 +447,105 @@ fwa sessions fork work try-other --dir ./sessions
 | `sessions` | Lists and forks the sessions in a directory of sessions |
 
 `mcp serve`, `egress serve`, `rpc`, `acp`, `sessions` and `relay` run on Node only.
+
+## The coding benchmark
+
+Thirteen coding tasks on pinned commits of three real Python repositories (more-itertools,
+simplejson, tomli), nine development and four held-out. Each task is a bug to fix (an upstream fix
+commit reverted), a small feature or function to write from its docstring with its tests hidden, or
+a refactor. Each is graded in the sandbox by its hidden tests, the repository's whole suite, and a
+check that the repository's own tests were left alone. The tasks, and how they were made and
+proved, are in [`packages/evals/evals/protected/README.md`](../packages/evals/evals/protected/README.md#the-coding-benchmark).
+
+The live run, with Claude Haiku 5.5, three runs of each task:
+
+```bash
+ANTHROPIC_API_KEY=... pnpm run bench:live --config examples/config.haiku.json \
+  --set all --tasks all --arm baseline --runs 3 \
+  --results bench-haiku.jsonl --work /tmp/bench-haiku --isolation none
+```
+
+It prints the estimate first and runs only when the estimate is within the configuration's budget:
+
+```
+Estimate for 39 run(s) on anthropic/claude-haiku-5-5, at the prices in the configuration:
+  ...
+Expected: $0.94 (943500 micro-dollars, 30600000 tokens).
+Ceiling, every run at its cap: $117.00. The evaluation's budget, evaluation.spendBudget: $20.00; the run stops there.
+OK: the estimate is within the budget ($0.94 of $20.00).
+```
+
+- **What it costs.** About $0.94 at the estimate. The estimate is the number of tasks × runs × arms
+  × the tokens each task expects (`expected` in its `task.json`) × the model's prices in the
+  configuration. The expected tokens are a guess, not a measurement: 20,000 to 25,000 input, 8,000
+  to 15,000 output, and 600,000 to 900,000 read from the cache, for a run of about twenty turns.
+  What is enforced is the caps. Each run may spend at most $3.00 (the task's `limits.spend`, or the
+  configuration's `bounds.spendPerSession` when that is lower) and may use at most 3,000,000 tokens
+  and 20 minutes. The whole run stops at `evaluation.spendBudget`, $20.00 in the example. So
+  **the most it can cost is $20.00**.
+- **A larger model.** With `examples/config.claude.json` (Claude Opus 5.5), three runs are estimated
+  at $32.52, over the $20.00 budget, so the command refuses to start and exits with 2. One run
+  (`--runs 1`) is $10.84 and starts. To run three, copy the configuration and raise
+  `evaluation.spendBudget`, for example to `40000000` ($40).
+- **What it produces.** Each run adds one record to `--results`: the task, arm, outcome, the checks
+  that failed, tokens, money, time and tool calls. The work directory holds each run's session.
+  Last, it prints a report by task (solved n of 3 for each arm, and the checks that failed) and by
+  arm (solved, money, tokens and tool calls per solved task). Why a held-out task failed stays in
+  the result log. The command exits with 0 when every run was made, and with 1 when the budget
+  stopped it.
+- `--arm` takes the names of arms in `protected/arms.json`, comma separated. Each arm multiplies
+  the estimate, and an arm that does not apply to Python tasks is refused. `baseline` is the one
+  tried with the benchmark. The decision arms (`decisions-off`, `decisions-shadow`,
+  `decisions-act`) apply too, and need a configuration with a decision service, such as
+  `examples/config.decisions.json`.
+
+Without a key, the same command with `--dry-run` proves the pipeline. The scripted model applies
+the reference fix to every other task and changes nothing in the rest, and the run fails unless
+each is graded as its script says:
+
+```bash
+pnpm run bench:live --config examples/config.haiku.json --set all --tasks all --arm baseline \
+  --runs 1 --results /tmp/dry.jsonl --work /tmp/dry-work --isolation none --dry-run
+```
+
+The other commands:
+
+```bash
+pnpm run bench estimate --config <file> --set all --tasks all --arm baseline --runs 3
+pnpm run bench verify --config examples/config.haiku.json --set all --tasks all --out <empty directory>
+pnpm run bench report --results bench-haiku.jsonl,bench-claude-code.jsonl
+pnpm run bench snapshot --repository all
+```
+
+- `estimate` prints the estimate and exits with 2 when it is over the budget.
+- `verify` proves each task in the sandbox: the reference must pass every check, and the starting
+  state must fail the task's own check. On four cores it takes about 10 minutes for all thirteen.
+- `snapshot` downloads each repository at its pinned commit from codeload.github.com again, and
+  rewrites its snapshot.
+
+### Another agent on the same tasks
+
+`bench baseline` runs another agent, such as Claude Code, on the same tasks, with the same caps and
+the same graders. Its records go in a result log of the same format, under the arm
+`agent-<name>`, so that `bench report` compares the two:
+
+```bash
+ANTHROPIC_API_KEY=... pnpm run bench baseline --config examples/config.haiku.json \
+  --agent packages/evals/evals/protected/coding/agents/claude-code.json \
+  --set all --tasks all --runs 3 --results bench-claude-code.jsonl --work /tmp/bench-claude-code
+```
+
+- The agent's model calls go through `fwa egress serve`, which holds the key, refuses a call over
+  the run's spending cap and counts every call. The record's tokens and money come from that count.
+- The agent's tools are the served role's, through `fwa mcp serve`, in a session whose `/workspace`
+  is the task's starting state. The graders run on that session.
+- The agent is given `PATH` and the variables its definition lists, and nothing else. It is killed
+  when it outlives the task's time, or when its calls use more than the task's tokens.
+- A definition (`agents/claude-code.json`) names the command, its arguments and its environment,
+  with placeholders the runner fills: `{prompt}`, `{mcpConfig}`, `{egressUrl}`, `{egressToken}`,
+  `{model}`, `{home}` and `{task}`. It must turn off the agent's own tools, as the Claude Code one
+  does, so that it works only through the served ones. Its role's model is the one it is priced at
+  and told to use.
 
 ## Reading what it did
 

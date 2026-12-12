@@ -17,11 +17,18 @@
     "test:cloudflare": "node scripts/with-temp.ts node --test --test-concurrency=1 \"packages/hosts/host-cloudflare/test-workerd/*.test.ts\"",
     "test:wasmtime": "node scripts/with-temp.ts node --test --test-concurrency=1 \"packages/hosts/host-wasmtime/test-wasmtime/*.test.ts\"",
     "test:otel": "node scripts/with-temp.ts node --test --test-concurrency=1 \"packages/*/*/test-otel/*.test.ts\"",
+    "test:git-live": "node scripts/with-temp.ts node --use-env-proxy --test --test-concurrency=1 \"packages/*/*/test-git-live/*.test.ts\"",
+    "test:npm-live": "node scripts/with-temp.ts node --use-env-proxy --test --test-concurrency=1 \"packages/*/*/test-npm-live/*.test.ts\"",
+    "test:git-server": "node scripts/with-temp.ts node --test --test-concurrency=1 \"packages/*/*/test-git-server/*.test.ts\"",
     "test:a11y": "node scripts/with-temp.ts node --test --test-concurrency=1 \"packages/*/*/test-a11y/*.test.ts\"",
     "storybook:build": "pnpm --filter @fwa/design run storybook:build",
     "demo:build": "node packages/hosts/host-browser/src/node/demo-cli.ts --out build/demo --app-origin https://e6qu.github.io --stored-workspace-bytes 67108864",
     "site:build": "node packages/ui/site/src/node/cli.ts --out build/site --storybook build/storybook --demo build/demo",
     "budgets":"node scripts/with-temp.ts node --no-warnings scripts/budgets.ts",
+    "reach": "node --no-warnings packages/evals/evals/src/reach/cli.ts",
+    "fuzz": "node scripts/with-temp.ts node scripts/fuzz.ts",
+    "bench": "node --no-warnings packages/evals/evals/protected/harness/bench-node.ts",
+    "bench:live": "node --no-warnings packages/evals/evals/protected/harness/bench-node.ts live",
     "check": "pnpm run typecheck && pnpm run lint && pnpm run test"
   },
   "devDependencies": {

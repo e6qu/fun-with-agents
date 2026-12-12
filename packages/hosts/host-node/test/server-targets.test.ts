@@ -37,6 +37,7 @@ test('21.4: a request whose target, Host or method makes no URL or Request is an
     },
     assets: new Map([['/', { contentType: 'text/plain; charset=utf-8', body: new TextEncoder().encode('page\n'), headers: [] }]]),
     log: observer(logged, 'server', Date.now),
+    maxConnections: 16,
   });
   try {
     const bad = [
@@ -80,6 +81,7 @@ test('21.4: a client that resets the connection right after an upgrade request, 
     channel: () => ({ receive: () => undefined, closed: () => undefined }),
     assets: new Map([['/', { contentType: 'text/plain; charset=utf-8', body: new TextEncoder().encode('page\n'), headers: [] }]]),
     log: observer(memoryTelemetry(100), 'server', Date.now),
+    maxConnections: 16,
   });
   try {
     const heads = [
@@ -111,6 +113,7 @@ test('21.4: a kept-alive connection left idle past the time the server advertise
     },
     assets: new Map([['/', { contentType: 'text/plain; charset=utf-8', body: new TextEncoder().encode('page\n'), headers: [] }]]),
     log: observer(memoryTelemetry(100), 'server', Date.now),
+    maxConnections: 16,
   });
   const socket = connect(server.port, '127.0.0.1');
   try {

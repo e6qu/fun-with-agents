@@ -6,6 +6,7 @@
 
 import { DECISION_HOOK_POINTS, HOOK_POINTS, PROBE_RULES, decisionEffectAt, hookFilterProblems, sameSecretSource, yesNoThresholdsProblem } from '@fwa/core';
 import type {
+  TypeShape,
   Count,
   DecideFirst,
   DecisionHookEffect,
@@ -143,7 +144,13 @@ function orNull<T>(inner: Codec<T>): Codec<Option<T>> {
   // `optional` reads `null` as none and writes none as `null`; this codec is
   // not an optional field, so a missing one is an error that names it.
   const absent = optional(inner);
-  return { shape: absent.shape, read: absent.read, encode: absent.encode };
+  return {
+    get shape(): TypeShape {
+      return absent.shape;
+    },
+    read: absent.read,
+    encode: absent.encode,
+  };
 }
 
 const pricing: Codec<DecisionPricing> = fields<DecisionPricing>({

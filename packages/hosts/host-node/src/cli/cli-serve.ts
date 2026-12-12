@@ -58,6 +58,7 @@ export async function serve(runtime: RuntimeHost, harness: HarnessLauncher, line
       channel: await clientChannelHandler(service, token, { helloDeadlineMs: HELLO_DEADLINE_MS, maxWaiting: MAX_WAITING_CHANNELS, log: opened.signals.observer('server') }),
       assets: webClientAssets(),
       log: opened.signals.observer('server'),
+      maxConnections: opened.config.server.maxConnections,
     });
   } catch (cause) {
     // The port is taken, say: the session opened for the server ends with its realm before the error is reported.
@@ -131,6 +132,7 @@ async function serveHome(runtime: RuntimeHost, harness: HarnessLauncher, line: S
       sessions: { api: (name, request) => home.api(name, request), channel: (name, carrier) => home.channel(name, carrier) },
       assets: webClientAssets({ home: true }),
       log,
+      maxConnections: config.server.maxConnections,
     });
   } catch (cause) {
     // As for one session: whatever the home has opened is ended before the error is reported.

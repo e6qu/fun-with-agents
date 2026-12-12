@@ -469,6 +469,7 @@ flowchart TB
 | `codemode` | Pure: stub generation, discovery index |
 | `ports` | The port interfaces (5.2) as types, and the protocol of the workspace channel with its codecs |
 | `git` | Pure: git object formats, pack reading and writing, wire framing and the push decision (7.5) |
+| `npm` | Pure: semver ranges, `package.json`, lock files and packuments, the `node_modules` layout, tarball reading, and the messages to the realm (7.6) |
 | `self` | Pure: self-manifest, bug records, redaction rules, claims audit, review findings |
 | `egress` | Pure: rule matching, redaction, secret scanning. Its network client and secret access are imperative shell |
 | `facts` | Pure: node kinds, triples, vocabulary, pattern matching, path search, map view. Its storage and the indexers are imperative shell |
@@ -720,12 +721,50 @@ file operation (L1), as the core does for a tool call.
   installed. Nothing the user or agent writes goes to Pyodide's in-memory filesystem.
 - **JavaScript bridge:** the interpreter starts with an empty object as its `js`
   globals. This is hygiene, not containment (section 11).
-- **Packages (S10):** the `install` tool takes package names.
-  - *Agent side:* resolves them and their requirements against the pinned Pyodide lock
-    file (only packages built for the pinned interpreter, each with one version and one
-    hash), downloads each wheel from `pythonWheels.baseUrl` (section 12) with the egress
-    proxy's fetch for the calling role, so egress rules decide whether the role may
-    install and every download is recorded, and checks the hash.
+- **Packages (S10):** the `install` tool takes requirements as pip takes them
+  (PEP 508: a name, extras and a version specifier), and checkouts to install as
+  editable. Taking requirements rather than names, the package index and editable
+  installs extend the original design, which took names from the lock file only.
+  - *Agent side:* resolves what is asked for, and what that requires, before anything
+    is unpacked:
+    - a requirement that a package of the pinned Pyodide lock file satisfies (a package
+      built for the pinned interpreter, with one version and one hash) comes from
+      `pythonWheels.baseUrl` (section 12);
+    - any other comes from the package index of `pythonWheels.index`, if one is
+      configured: the index's JSON simple API (PEP 691) is asked for the project, and
+      the newest version that satisfies the requirement, has a pure-Python wheel
+      (`py3-none-any` or `py2.py3-none-any`) and whose Requires-Python this
+      interpreter meets is taken, with the index's sha256. A file outside the index's
+      file address is refused. Nothing is built from a source distribution, and a
+      package with no pure wheel is refused by name. With no index configured, a
+      package the lock file does not have is refused with `index_not_configured`;
+    - each wheel's METADATA is read, and its Requires-Dist followed, with markers
+      evaluated for the interpreter (sys_platform `emscripten`, platform_machine
+      `wasm32`, Python 3.14). For a lock file package this adds what its METADATA
+      requires and the lock file leaves out (pytest's `packaging`);
+    - resolution is greedy: a package gets the first version that satisfies the first
+      requirement that names it, and a later requirement that version does not meet is
+      an error, not a reason to look again. An installed package is not replaced.
+
+    Every download goes through the egress proxy's fetch for the calling role, so egress
+    rules decide whether the role may reach the lock file's host, the index and its file
+    host, and every download is recorded. Each wheel's hash is checked. All the wheels of
+    one install are held in memory until the last has been downloaded, then unpacked in
+    dependency order.
+  - *Editable installs:* `install` with `editable` reads a checkout's `pyproject.toml`
+    (its `[project]` table: name, dependencies, optional dependencies, Requires-Python,
+    entry points) and installs a wheel made for it: METADATA, a `.pth` file that puts the
+    checkout's source directory on `sys.path` (the build backend's package directory, or
+    `src` when there is one, else the checkout), `direct_url.json` and entry points. Its
+    dependencies are installed as above. A version that setuptools-scm, hatch-vcs,
+    pdm's scm source or setuptools-git-versioning would take from git is the commit
+    `git_fetch` recorded for the checkout (`0.1.dev1+g<commit>`), or `0+unknown` when
+    there is none; the version file such a backend writes is written into the checkout,
+    under the calling role's write rules. A version read from a file of the checkout
+    (hatch's `path`, setuptools' `attr` or `file`, flit's `__version__`) is read from
+    it. Only a checkout inside the working directory can be installed, since that is
+    what Python sees as `/workspace`. A checkout with no `[project]` table (a `setup.py`
+    only) is refused.
   - *Workspace side:* the realm checks the hash again and unpacks the wheel into
     `/.agent/site-packages` of the calling agent's layer. An entry name that would leave
     `site-packages` fails the install; a failed install removes what it wrote.
@@ -734,6 +773,9 @@ file operation (L1), as the core does for a tool call.
     wheel with the second is not unpacked again. With the first, the next install writes
     over what it finds; without it, a file already there belongs to something else and
     the install fails.
+  - The second record says what was installed: the name, the version, the sha256 and
+    where it came from (`lock <url>`, `index <url>` or `editable <directory>`). Nothing is
+    pinned beyond that: a later install resolves again.
   - A package lives in the layer it was installed in: a subagent sees what its parent
     had at spawn, and what it installs reaches the parent only by merge.
   - The whole wheel is in memory while it is downloaded, sent and unpacked; its files are
@@ -999,6 +1041,90 @@ configuration and credential helpers, around the egress proxy (section 24). Like
   `/owner/repo.git/git-upload-pack`, a push to `/owner/repo.git/git-receive-pack`. Rules
   can allow fetching and deny pushing, but cannot protect one branch, which is in the
   request body; that needs the hosting service or the token's scope.
+
+### 7.6 npm packages
+
+`npm_install` puts a project's npm dependencies into its `node_modules`. It extends the
+`install` of 7.2 to npm and has the same two sides, and like the git tools (7.5) it uses
+no npm binary and no npm library: those would open their own connections, read the
+machine's `.npmrc` and run install scripts. The parts that are plain computation
+(versions and ranges, `package.json`, lock files and packuments, the layout, tarballs)
+are the pure package `npm`.
+
+- **What is installed.** The `dependencies`, `devDependencies` and
+  `optionalDependencies` of the directory's `package.json`, as `npm install` installs
+  them, with the peers npm 7 and later installs.
+  - *With a lock* (`npm-shrinkwrap.json`, else `package-lock.json`, versions 2 and 3):
+    the lock decides each package's place, version and integrity. A lock written for
+    other dependencies than `package.json` lists is refused as stale, as are entries
+    that link to the project's own folders (npm workspaces, `file:`), and a version 1
+    lock.
+  - *Without one:* ranges are resolved against the registry's packuments with the
+    package's own semver matcher, and the tree is laid out as npm lays it out: each
+    package as high in `node_modules` as it can go, nested under the package that needs
+    it only where another version holds the higher place. The order npm places packages
+    in decides which version takes the higher place, and is followed: shallowest first,
+    then by place. A peer goes beside the package that needs it; a bundled dependency
+    comes in its package's tarball and is not looked for.
+  - *Bundles.* A package with `bundleDependencies` brings them in its tarball, with what
+    they need, under its own `node_modules`, and what its tarball holds there is known
+    only once it is unpacked. As npm does (arborist unpacks such a package first and
+    keeps its bundle in place of what it resolved), a package the plan puts at or inside
+    a place the bundle filled is left as the bundle has it, neither fetched nor placed,
+    and said; one the bundle lacks is placed as resolved. What is nested in a package
+    is fetched only once that package is in place.
+  - The tree resolved without a lock is kept beside the records (below), with a hash of
+    the registry and the dependency lists it came from. An install from the same lists
+    places that tree without asking the registry again, as npm would from the lock it
+    writes.
+- **Left out, and said.** Optional packages built for other systems (`os`, `cpu`) are
+  laid out, so the tree is npm's, then left out with what only they need: they are
+  native binaries the sandbox cannot run. Dependencies from git, a file or a URL are
+  left out by name. Executables are not linked into `node_modules/.bin`, since the shell
+  runs no program by name (7.4); the result names the packages that declare some.
+- **No install script ever runs.** A package with a `binding.gyp`, `gypfile`, or an
+  install script that runs `node-gyp`, `prebuild-install` or the like builds or fetches a
+  native addon; the result names it as not usable. One with other install scripts is
+  named as perhaps working without them.
+- **Agent side.** The registry is `npm.url` in the configuration; there is no default,
+  and with `npm` set to `Off` the tool is refused with a typed denial. Every packument
+  and tarball is fetched from that registry, whatever registry a lock names, with the
+  egress proxy's fetch for the calling role, so the egress rules decide whether the role
+  may install and every request is recorded (24.5). Tarballs are fetched eight at a
+  time and checked against the lock's or packument's integrity, the strongest digest it
+  gives (SHA-512 normally, a SHA-1 `shasum` for old packages).
+- **Workspace side.** The realm checks each tarball again, decompresses it and reads it
+  as npm does: the first part of every path dropped, links and special files left out
+  and named, and a name that would leave the package's folder a failure. Each package
+  is one filesystem transaction: after a kill it is absent or whole. A package placed
+  again replaces what an earlier install put there, with everything nested in it;
+  something at that place that no install put there is not touched, and the install
+  fails.
+- **Read-only zones (18.4, 30.1).** The install is refused before anything is fetched
+  when a read-only zone could lie under the directory's `node_modules`, or the role may
+  not read its `package.json` or lock.
+- **Records.** What was placed (name, version, integrity, where it was fetched from,
+  files, bytes, scripts, executables, the packages its bundle brought) is recorded under `/.agent/npm/<hash of the
+  directory>/`, one file per package, not in `node_modules`, where programs that list it
+  would find it. The next install keeps what is in place as the plan wants it, takes out
+  what the plan no longer has, and places the rest; an install that stopped part of the
+  way through continues from there.
+- **Limits.** `npm.maxPackages` (packages one install may place), `npm.maxDownloadBytes`
+  (all packuments and tarballs together) and `npm.maxUnpackedBytes` (the files of
+  `node_modules`, counted from what is already there) each end an install with a typed
+  failure saying how far it got; every file is also within the filesystem's
+  `maxFileBytes`, and the whole install within the tool deadline. A large install makes
+  one request a package and one a packument, so the role's egress request budget must
+  have room for it (about 2,000 for prettier's 1,034 packages).
+- **What the egress rules can express.** A rule sees method and path: `GET /<name>` for
+  a packument (a scope's slash is not encoded, since the proxy refuses an encoded
+  slash) and `GET /<name>/-/<file>.tgz` for a tarball. Rules can allow the registry or
+  some scopes of it, not some versions.
+- **Secrets in responses.** The proxy redacts a secret's value wherever a response holds
+  it (24.3); a packument is a large text, so a secret whose value is a common word would
+  corrupt it. Secrets are long random values in practice.
+- **Not built.** npm workspaces, `file:` and git dependencies, the `.bin` links and
+  `overrides`. The test runner finds what is installed by Node's resolution (18.3 step 5).
 
 ## 8. Agent core and its imperative shell
 
@@ -1388,8 +1514,11 @@ of the agent's reach.
   shown; browser model access (`relay` or `local-key`).
 - **Tools:** calling style per tool source; shell on or off*; tool-output offload size;
   code-mode limits on host calls, wall time and output*; the `https://` directory Python
-  wheels are downloaded from*, which an egress rule must also allow; image types and sizes;
-  the limits of `typecheck` and `diff`; the git tools' limits and commit identity (7.5).
+  wheels are downloaded from*, and the Python package index, `None` or the addresses of
+  its simple API and of its files*, which egress rules must also allow; image types and sizes;
+  the limits of `typecheck` and `diff`; the git tools' limits and commit identity (7.5);
+  the npm registry (an `https://` URL an egress rule must also allow) and the limits of
+  `npm_install`*, or `Off` (7.6).
 - **Policy*:** the role catalogue with tiers; allow rules per role for tools and paths;
   hooks, each a program or a question to the decision model.
 - **Decision models*:** `decisions`, `Off` or `On` with one or more named services
@@ -1869,14 +1998,54 @@ As built:
     sandbox already refuses such a write, so this is a backstop.
   - Once the commit is planned the change is fixed: a file that differs from what was
     recorded is not sent.
-- **Tests in the sandbox (step 5).** `run_tests` runs `node:test` files in the
-  JavaScript engine.
+- **Tests in the sandbox (step 5).** `run_tests` runs JavaScript and TypeScript test
+  files in the JavaScript engine.
   - The TypeScript compiler is loaded there; each imported module is read from the
-    workspace under the caller's path rules and compiled to CommonJS. `node:test`,
-    `node:assert` and UTF-8 text coding are provided.
-  - A test may import relative paths, `@fwa/<name>` (from
-    `packages/<component>/<name>/src/index.ts` of the named checkout) and those two
-    modules. It has no timers, files, network or processes.
+    workspace under the caller's path rules and compiled to CommonJS. A module that uses
+    `import.meta` gets the file's URL, path and directory; one with top-level await, or
+    importing one, is run as an async module, and `require` of it fails as in Node.
+  - Modules are found as Node finds them: relative and absolute paths with `.js`, `.mjs`,
+    `.cjs`, `.json` and the TypeScript extensions added, a `.js` import served by its
+    `.ts` source, a directory by its `package.json` `main` or `index`; the package's own
+    name and its `imports` (`#name`); packages in `node_modules` up the directory tree,
+    with `exports` (conditions `node`, `import` or `require`, `default`, those the
+    nearest `tsconfig.json` names in `customConditions`, subpath patterns) and `main`; and `@fwa/<name>` from `packages/<component>/<name>/src` of the
+    named checkout. JSON modules load as values.
+  - Node's built-ins are there as far as the sandbox can serve them: `fs` and
+    `fs/promises` on the workspace (read, write, stat, list, make, remove, rename, under
+    the same path rules as the agent's own file tools, so a write is a change of the run);
+    `path`, `url`, `querystring`, `util`, `events`, `buffer`, `string_decoder`, `assert`
+    and `assert/strict`, `timers` and `timers/promises`, `os` (which says it is the
+    sandbox), `process`, `module` (`createRequire`), `perf_hooks`, `tty`, `console` and
+    `crypto` (md5, sha1 and sha256 hashes and HMACs, random bytes and UUIDs). A function
+    the sandbox does not have throws "X is not available in the sandbox: why" when
+    called, never doing nothing.
+  - `child_process`, `cluster`, `net`, `http`, `https`, `http2`, `dgram`, `dns`, `tls`,
+    `worker_threads`, `vm`, `v8`, `inspector` and `sqlite` fail at import, with the code
+    `ERR_NOT_IN_SANDBOX` and the reason (no processes, no network, ...); so do `stream`,
+    `zlib` and `readline`, which are not there yet.
+  - The globals are Node's: `Buffer`, `process` (`env`, `argv`, `cwd`, `nextTick`,
+    `platform`; `exit` fails the test that calls it), the timers, `queueMicrotask`,
+    `structuredClone`, `TextEncoder`/`TextDecoder`, `URL`, `AbortController`, `EventTarget`
+    and `performance`. A global a file sets is removed before the next file.
+  - Time is virtual: the runner owns the timers, and when nothing else can run it moves
+    the clock to the next timer. A test waiting on a timer takes no real time; one
+    waiting on nothing that can happen fails at its timeout.
+  - The interfaces: `node:test` (suites, subtests, `before`/`after`/`beforeEach`/
+    `afterEach`, `skip`, `todo`, `only`, timeouts, done callbacks, `mock.fn` and
+    `mock.method`); mocha's, jest's and vitest's (globals, and the `vitest`,
+    `@jest/globals` and `mocha` modules: `describe`/`it`/`test` with `skip`, `only`,
+    `todo`, `each`, the hooks, `expect` with its matchers, `resolves`/`rejects` and
+    asymmetric matchers, `jest.fn` (and its old name `genMockFunction`), `vi.fn` and
+    `spyOn`); and `tape` and `tap`, each test's assertions counted into one result.
+    jest's interface is chosen unless the nearest `package.json` lists vitest and neither
+    jest nor mocha. Inline snapshots are compared
+    in vitest's format and jest's older one. Snapshot files, fake timers, module mocks and
+    `test.extend` fixtures say they are not available.
+  - A suite whose body is async is built before the file's tests run, so its tests stay
+    in its file.
+  - What is reported is unchanged: each file, whether it loaded and why not, and each
+    test's name, outcome and message.
   - The pure packages' tests run this way; the shell's do not. `/self` holds only the
     packages' `src` directories (17.2), so the checkout's only tests are the regression
     case and what the agent writes, run against the checked-out code.
@@ -2493,6 +2662,14 @@ files as a tree. Bug records and pull requests link back to the conversations th
   Every request carries a bearer token, compared by digest in constant time. No cookies,
   no cross-origin headers. The server does not terminate TLS: off loopback it belongs
   behind something that does.
+- **Connections.** The server holds at most `server.maxConnections` connections at once,
+  a required setting of the configuration (and of the relay's file): idle ones kept for
+  reuse, WebSockets and followed streams all count. One more is answered `503 Service
+  Unavailable`, with a body saying why, and closed before its request is read; it is
+  counted in `fwa.server.connections.refused`, and the first refusal after the server
+  was under its limit is a warning. The same limit holds for `serve --sessions`, `fwa
+  relay`, `fwa egress serve` and the browser host's servers. A WebSocket whose client
+  closes its side is closed, so a half-closed channel does not keep a place (C1.2).
 - **Over a WebSocket** at `/v3/channel`, beside the HTTP routes on Node and Deno, each
   message is one call or one reply (`ChannelCall`, `ChannelReply`).
   - The first message is `Hello` with the token, compared as over HTTP; nothing else is
@@ -2936,7 +3113,7 @@ clock here that is behind the issuer's); a stored secret never is.
 | Browser, `local-key` | The app origin's private files (`secrets.store: "AppOriginStorage"`) | The app origin; the sandbox origin cannot see it |
 
 **The relay, as built.** `fwa relay` is a command of the Node host, started with a
-file of the egress, secrets, browser and observability settings only (`examples/relay.json`). It
+file of the egress, secrets, browser, server and observability settings only (`examples/relay.json`). It
 reads the secrets from its own
 environment and runs no session.
 
@@ -3152,7 +3329,7 @@ result hash) and tests:
 **Egress hooks (H5) for every request an agent's work sends.** `web_fetch` and a
 program's `fetch` are effects of their own, and the core runs `BeforeEgress` and
 `AfterEgress` around them through its gate. Every other request leaves inside an effect
-the shell performs (`git_fetch`, `git_push`, `install`, an MCP tool, a model call, a
+the shell performs (`git_fetch`, `git_push`, `install`, `npm_install`, an MCP tool, a model call, a
 judge), so the egress the session gives such an effect runs the hooks for each request;
 a hook is a pure function of its event (H2), so the decision is the one the core would
 make.
@@ -3174,8 +3351,8 @@ make.
   calls.
 - **A denial** is an egress denial, `HookDenied`, naming the hook and its reason,
   recorded as an `egress_request` that was not sent (24.5).
-  - The tool reports it as it reports a rule's denial: `git_fetch`, `git_push` and
-    `install` as an error naming the hook, an MCP tool as a denial. A refused model
+  - The tool reports it as it reports a rule's denial: `git_fetch`, `git_push`,
+    `install` and `npm_install` as an error naming the hook, an MCP tool as a denial. A refused model
     call fails, and its turn with it (A8).
   - A hook that fails before a request counts as `Deny`; one that fails after a
     request stops the agent with `Stopped(HookFailed)` (H4).
@@ -4253,7 +4430,7 @@ its own. `run --events jsonl` has `run`'s signals.
   - **`ReadOnly`.** For its roles, every write, rename, removal or mode change of a
     matching path by any tool or program is refused, as in 18.4, naming the path and the
     setting and saying to put the change in the final answer as a suggested diff.
-    `git_fetch` and `git_push` are refused as in 7.5.
+    `git_fetch` and `git_push` are refused as in 7.5, `npm_install` as in 7.6.
   - **`Hidden`.** The roles must be `All`. `fwa import` leaves a matching file out and
     lists it on standard error, so the agent never sees it. `fwa export --to` never
     reads, writes or compares it, `--patch` leaves it out; both list what they left out.
@@ -4637,7 +4814,7 @@ bound secret never appears in a signal.
     as a `Server` span in that trace (since sandbox protocol 2; the process refuses
     any version but its own, now 4).
   - A relay call may carry a `traceparent` header, which the relay allows across
-    origins (since relay protocol 3; now 5), and the relay's own spans continue it.
+    origins (since relay protocol 3; now 6), and the relay's own spans continue it.
 - **The entry points of section 29** (for `fwa rpc`, its pi dialect and `fwa acp`, see
   29.5).
   - `fwa mcp serve` writes each MCP request as a `Server` span of the `server`
@@ -4684,6 +4861,8 @@ bound secret never appears in a signal.
   - Realm: `fwa.realm.runs`, `fwa.realm.duration`.
   - Egress and budgets: `fwa.egress.requests`, `fwa.egress.denials`,
     `fwa.budget.used`, `fwa.budget.remaining`.
+  - Servers: `fwa.server.requests`, and `fwa.server.connections.refused` past
+    `server.maxConnections` (21.4).
   - `fwa.mailbox.depth`, and `process.memory.usage`, sampled every ten seconds by a
     long-running process.
 - **The agent's view.** `self_traces` returns the session's last spans in the flat

@@ -11,6 +11,7 @@ import { none } from '@fwa/core';
 import { client, parseJson } from '@fwa/codec';
 import { ClientService, NoticeFanout, clientChannelHandler, clientHttpHandler, observer } from '@fwa/runtime';
 import type { ModelProvider } from '@fwa/ports';
+import { parseSessionConfig } from '@fwa/host-node/assemble';
 import { hostUnderTest } from '@fwa/host-node/testing';
 import { SessionsHome, openNodeSession, startServer, stderrTelemetry, webClientAssets } from '@fwa/host-node';
 import type { NodeSession, RunningServer } from '@fwa/host-node';
@@ -66,6 +67,7 @@ export async function serve(
     channel: await clientChannelHandler(service, TOKEN, { helloDeadlineMs: options.helloDeadlineMs, maxWaiting: options.maxWaiting, log: opened.signals.observer('server') }),
     assets: webClientAssets(),
     log: opened.signals.observer('server'),
+    maxConnections: opened.config.server.maxConnections,
   });
   return {
     opened,
@@ -131,6 +133,7 @@ export async function serveHome(
     sessions: { api: (session, request) => home.api(session, request), channel: (session, carrier) => home.channel(session, carrier) },
     assets: webClientAssets({ home: true }),
     log: serverLog,
+    maxConnections: parseSessionConfig(configText).server.maxConnections,
   });
   return {
     home,

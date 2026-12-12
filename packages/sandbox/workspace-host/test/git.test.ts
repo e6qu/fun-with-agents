@@ -668,3 +668,18 @@ test('24.1 and K1: a push killed after its commit was made does not make a secon
   assert.notEqual(retried.commit, sent.commit, 'no commit was recorded by the killed try, so this one has its own time');
   assert.deepEqual(retried.expected, none);
 });
+
+test('24.1 fetch: a tree of many files with the same content is written in time linear in their number', () => {
+  // Found in review after fuzzing found the same pattern in indexPack: the list of the paths of a content was copied for
+  // each path added, so 60,000 files of one content took twenty seconds.
+  const count = 60_000;
+  const blob = objectId('blob', BLOB);
+  const names = Array.from({ length: count }, (_, at) => `f${String(at).padStart(6, '0')}`);
+  const { pack, commit } = forged(treeBytes(names.map((name) => ['100644', name, blob] as const)));
+  const ws = workspace();
+  const started = performance.now();
+  const reply = checkout(ws, '/into', pack, commit);
+  assert.ok(performance.now() - started < 12_000, `${Math.round(performance.now() - started)} ms`);
+  assert.equal(reply.kind, 'CheckedOut', JSON.stringify(reply).slice(0, 300));
+  assert.equal(readText(ws.view, `/into/${names[count - 1] ?? ''}`), 'content\n');
+});

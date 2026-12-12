@@ -20,7 +20,8 @@ import { QuickJs, describePluginRefusal, describeWasiEnd, describeWasiRefusal, p
 import type { HostCallSettlement, StreamAnswer, WasiProgram, WasmModule } from '@fwa/wasm-tools';
 import { beneath, rebasePath, subtreeFs } from '@fwa/workspace-core';
 import { LimitHit, put, runShell } from '../shell/shell.ts';
-import { TEST_RUNNER_PROGRAM } from './test-runner.ts';
+import { TEST_HOST_CALLS, testHostCall } from './test-files.ts';
+import { TEST_RUNNER_PROGRAM, driveTests } from './test-runner.ts';
 import { TYPECHECK_PROGRAM, TYPESCRIPT_LIBRARY_FILE } from './typecheck.ts';
 import type { ShellTool, Sink } from '../shell/shell.ts';
 import type { WorkspaceFs } from '../fs/workspace-fs.ts';
@@ -745,10 +746,11 @@ export class ProcessRunner {
 
   /**
    * Test files in the JavaScript engine (18.3 step 5, V11): the compiler is
-   * loaded into a fresh engine, then the test runner, which reads each module
-   * it needs through one synchronous host call. Reading is all it may do, with
-   * the caller's path rules. It ends with code 0 when every test passed, and
-   * returns its report.
+   * loaded into a fresh engine, then the test runner, which reads the modules
+   * it needs and the files a test opens through synchronous host calls, with
+   * the caller's path rules, and writes where they let it, as a program does.
+   * Its clock is virtual: when nothing can run, it moves to the next timer.
+   * It ends with code 0 when every test passed, and returns its report.
    */
   private async runTests(request: ExecRequest, root: WorkspacePath, files: readonly WorkspacePath[]): Promise<ProcessDone> {
     const { options } = this;
@@ -761,43 +763,45 @@ export class ProcessRunner {
     };
     const stdout = new Output(limits.outputBytes, () => used, charge);
     const stderr = new Output(limits.outputBytes, () => used, charge);
-    const done = (end: ProcessEnd, value: Option<string>): ProcessDone => ({
-      end: end.kind === 'Exited' && (stdout.exceeded || stderr.exceeded) ? { kind: 'LimitExceeded', limit: 'Output' } : end,
-      stdout: stdout.bytes(),
-      stderr: stderr.bytes(),
-      value,
-      changes: [],
-    });
+    const guard = guarded(options.fs.view(request.layer), request.access, options.sitePackages);
+    const view = tracking(guard.fs);
+    const done = (end: ProcessEnd, value: Option<string>): ProcessDone => {
+      options.fs.commit();
+      return {
+        end: end.kind === 'Exited' && (stdout.exceeded || stderr.exceeded) ? { kind: 'LimitExceeded', limit: 'Output' } : end,
+        stdout: stdout.bytes(),
+        stderr: guard.withRefusals(stderr.bytes()),
+        value,
+        changes: view.changes(),
+      };
+    };
     if (options.typescriptCompiler.kind === 'None') return done({ kind: 'Killed', detail: 'this host has no TypeScript compiler to run tests with' }, none);
     if (options.quickjs.kind === 'None') return done({ kind: 'Killed', detail: 'this host has no JavaScript executor' }, none);
     const quickjs = options.quickjs.value;
-    const fs = this.indexerView(request);
     const running: Running = { execution: request.execution, pending: new Map(), returned: new Map(), nextOrder: 0, wake: () => undefined, killed: false };
     this.running = running;
     // A kill is heard while the tests run, read from the channel by the interrupt check (7.1).
     const killed = this.killedCheck(running);
-    let reads = 0;
+    let calls = 0;
+    // The run's clock: the seed, moved on by each host call and by each timer the runner waits for.
+    let clock = 0;
     const engine = QuickJs.instantiate(
       quickjs,
       { memoryBytes: limits.memoryBytes, stackBytes: options.stackBytes },
       {
         shouldInterrupt: () => (killed() || stdout.exceeded || stderr.exceeded || options.now() > deadline ? 'Interrupt' : 'Continue'),
         callSync: (name, argsJson) => {
-          if (name !== 'read') return { kind: 'Threw', message: `the test runner has no host call "${name}"` };
+          if (!TEST_HOST_CALLS.includes(name)) return { kind: 'Threw', message: `the test runner has no host call "${name}"` };
           const args = parseJson(list(string), argsJson);
-          const asked = args.ok ? args.value[0] : undefined;
-          const path = asked === undefined ? undefined : WorkspacePath.parse(asked);
-          if (path === undefined || !path.ok) return { kind: 'Threw', message: 'read takes one absolute workspace path' };
-          reads += 1;
-          if (reads > limits.hostCalls * 50) return { kind: 'Threw', message: 'the tests read more modules than this run may' };
-          const source = sourceFor(fs, path.value);
-          const why = source.kind === 'Source' ? '' : source.kind === 'NotAFile' ? 'it is not a file' : source.kind === 'NotText' ? 'it is not UTF-8 text' : 'it is not there, or not readable by this role';
-          return { kind: 'Returned', json: source.kind === 'Source' ? JSON.stringify({ kind: 'Text', text: source.text }) : JSON.stringify({ kind: 'Unreadable', why }) };
+          if (!args.ok) return { kind: 'Threw', message: `${name} takes a list of strings` };
+          calls += 1;
+          if (calls > limits.hostCalls * 50) return { kind: 'Threw', message: 'the tests made more file calls than this run may' };
+          return testHostCall(view.fs, name, args.value);
         },
         callAsync: () => undefined,
         log: (level, text) => (level === 'warn' || level === 'error' ? stderr : stdout).write(`${text}\n`),
-        // Time inside a run is the seed plus a counter, as for any program (section 10).
-        nowMs: () => request.seed.time + reads,
+        // Time inside a run is the seed plus a counter, as for any program (section 10), plus the virtual clock.
+        nowMs: () => request.seed.time + calls + clock,
         random: seededRandom(request.seed.random),
       },
     );
@@ -821,13 +825,15 @@ export class ProcessRunner {
       const started = engine.startAsyncMain(`return await __fwaRunTests(${JSON.stringify(root)}, ${JSON.stringify(files)});`, 'tests.js');
       if (started.kind === 'Threw') return done({ kind: 'Killed', detail: `the test runner did not start: ${started.error.message}` }, none);
       if (started.kind !== 'Started') return aborted(started.kind);
-      // The runner makes no asynchronous host call, so once its jobs are done it has either finished or is waiting on nothing.
-      const jobs = engine.runJobs();
-      if (jobs.kind === 'Threw') {
-        stderr.write(`${jobs.error.name}: ${jobs.error.message}\n${jobs.error.stack}`);
+      // The runner makes no asynchronous host call: it runs until it has answered, moving its clock to its timers on the way.
+      const driven = driveTests(engine, (ms) => {
+        clock += ms;
+      });
+      if (driven.kind === 'Aborted') return aborted(driven.reason);
+      if (driven.kind === 'Threw') {
+        stderr.write(`${driven.message}\n`);
         return done({ kind: 'Exited', code: 1 }, none);
       }
-      if (jobs.kind !== 'Idle') return aborted(jobs.kind);
       const state = engine.mainState();
       switch (state.kind) {
         case 'Fulfilled': {
@@ -840,7 +846,7 @@ export class ProcessRunner {
           stderr.write(`${state.error.name}: ${state.error.message}\n${state.error.stack}`);
           return done({ kind: 'Exited', code: 1 }, none);
         case 'Pending':
-          stderr.write('Error: a test waits on something that never comes: a timer, or a host call the sandbox does not make\n');
+          stderr.write('Error: the test runner waits on something it cannot fail\n');
           return done({ kind: 'Exited', code: 1 }, none);
         case 'Interrupted':
         case 'OutOfMemory':

@@ -1,0 +1,58 @@
+{
+  "repositories": [
+    {
+      "name": "more-itertools",
+      "github": "more-itertools/more-itertools",
+      "commit": "a54fa18cd4c8be04382216eb026ec686fda69e3d",
+      "license": "MIT",
+      "include": ["LICENSE", "more_itertools/", "tests/"],
+      "exclude": [],
+      "why": "The package, its tests and its licence are all a task needs; the rest of the repository is documentation and packaging.",
+      "importPaths": ["/workspace"],
+      "suite": {
+        "load": "unittest.defaultTestLoader.discover('tests', top_level_dir='/workspace')",
+        "exclude": [
+          "tests.test_more.CallbackIterTests",
+          "tests.test_more.TestConcurrentTee.test_concurrent_consumers",
+          "tests.test_more.TestSerialize.test_concurrent_calls",
+          "tests.test_more.TestSynchronized.test_concurrent_calls",
+          "more_itertools.more.callback_iter"
+        ],
+        "why": "These tests start threads, which the sandbox's Python cannot."
+      },
+      "tests": ["tests/"]
+    },
+    {
+      "name": "simplejson",
+      "github": "simplejson/simplejson",
+      "commit": "ea9a30222f6747e3c9d93bdd50612c4aeb8e11d4",
+      "license": "MIT or AFL-2.1",
+      "include": ["LICENSE.txt", "simplejson/"],
+      "exclude": ["simplejson/_speedups.c", "simplejson/_speedups_scan.h", "simplejson/tests/JSONTestSuite/", "simplejson/tests/test_jsontestsuite.py"],
+      "why": "The C speedups cannot be built in the sandbox, so the pure-Python decoder is the one under test. The JSONTestSuite vectors include files that are not UTF-8 text, which a task's starting files cannot hold; without them their test module is left out too.",
+      "importPaths": ["/workspace"],
+      "suite": {
+        "load": "__import__('simplejson.tests', fromlist=['all_tests_suite']).all_tests_suite()",
+        "exclude": [],
+        "why": "Nothing is left out beyond the files the snapshot does not hold."
+      },
+      "tests": ["simplejson/tests/"]
+    },
+    {
+      "name": "tomli",
+      "github": "hukkin/tomli",
+      "commit": "43a86ade8b795c6ef9b4ec53372a607cd1ed426f",
+      "license": "MIT",
+      "include": ["LICENSE", "src/", "tests/"],
+      "exclude": ["tests/data/invalid/_external/toml-test/invalid/encoding/"],
+      "why": "The toml-test vectors of invalid encodings are not UTF-8 text, which a task's starting files cannot hold; the data test reads whatever files are there.",
+      "importPaths": ["/workspace/src", "/workspace"],
+      "suite": {
+        "load": "unittest.defaultTestLoader.discover('tests', top_level_dir='/workspace')",
+        "exclude": [],
+        "why": "Every test runs in the sandbox."
+      },
+      "tests": ["tests/"]
+    }
+  ]
+}

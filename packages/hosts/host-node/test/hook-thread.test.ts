@@ -1,7 +1,7 @@
 // Program hooks on a thread of their own (H3): the same answers as where the
-// session runs, while the process goes on; a thread that does not answer past
-// a hook's deadline is ended and replaced; one that fails answers each hook
-// that it could not run.
+// session runs, while the process goes on; a thread that does not answer, or
+// does not become ready, past a hook's deadline is ended and replaced; one that
+// fails answers each hook that it could not run.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -85,8 +85,33 @@ test('H3: a thread with no answer past a hook\'s deadline and grace is ended, th
   const started = Date.now();
   assert.deepEqual(await hooks.run(name('stuck'), event('ls'), 300), { kind: 'TimedOut' });
   const took = Date.now() - started;
-  assert.ok(took >= 500 && took < 5000, `the stuck hook was answered after ${took} ms`);
+  // A timer may fire a millisecond early by the wall clock, so the lower bound allows a little.
+  assert.ok(took >= 490 && took < 5000, `the stuck hook was answered after ${took} ms`);
   assert.deepEqual(await hooks.run(name('fine'), event('ls'), 300), { kind: 'Verdict', verdict: { kind: 'Allow' } });
+});
+
+test('H3: a thread that never says it is ready by a hook\'s deadline and grace is ended, the hook times out, and the next hook has a new thread', async (t) => {
+  // [threads started, ticks of the first]: the stand-in's first thread never says it is ready, and ticks until it is ended.
+  const starts = new Int32Array(new SharedArrayBuffer(8));
+  const withStarts = { ...data, starts };
+  const made = new HookThread({ script: new URL('./hook-thread-stand-ins/never-ready.ts', import.meta.url), data: withStarts });
+  t.after(() => made.close());
+  const hooks = made.runner([{ name: name('fine'), source: '' }], 200);
+  const started = Date.now();
+  // Without the check the hook would wait for ever: it is given up on well after the deadline and grace.
+  let giveUp: ReturnType<typeof setTimeout> | undefined;
+  const answer = await Promise.race([hooks.run(name('fine'), event('ls'), 300), new Promise<string>((done) => (giveUp = setTimeout(() => done('no answer within 10 s'), 10_000)))]);
+  clearTimeout(giveUp);
+  const took = Date.now() - started;
+  assert.deepEqual(answer, { kind: 'TimedOut' });
+  assert.ok(took >= 490 && took < 5000, `the hook was answered after ${took} ms`);
+  // The thread that never became ready was ended: it ticks no more.
+  const ticks = Atomics.load(starts, 1);
+  assert.ok(ticks > 0, 'the first thread ticked while it waited');
+  await new Promise((done) => setTimeout(done, 200));
+  assert.equal(Atomics.load(starts, 1), ticks, 'the thread that never became ready still runs');
+  assert.deepEqual(await hooks.run(name('fine'), event('ls'), 300), { kind: 'Verdict', verdict: { kind: 'Allow' } });
+  assert.equal(Atomics.load(starts, 0), 2, 'the next hook ran on a second thread');
 });
 
 test('H3: a thread that fails answers each hook waiting for it that it could not run, and closing answers those still waiting', async (t) => {

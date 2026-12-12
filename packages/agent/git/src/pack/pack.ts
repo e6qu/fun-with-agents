@@ -272,6 +272,11 @@ export function indexPack(pack: Uint8Array, limits: PackLimits): Result<PackInde
   const kept = new Map<ObjectId, Uint8Array>();
   const waitingForId = new Map<ObjectId, number[]>();
   const waitingForOffset = new Map<number, number[]>();
+  const waitFor = <K>(waiting: Map<K, number[]>, base: K, index: number): void => {
+    const list = waiting.get(base);
+    if (list === undefined) waiting.set(base, [index]);
+    else list.push(index);
+  };
   const known = (index: number, object: PackObject, content: Uint8Array | undefined): void => {
     if (objects.has(object.id)) return;
     objects.set(object.id, object);
@@ -306,8 +311,9 @@ export function indexPack(pack: Uint8Array, limits: PackLimits): Result<PackInde
       const inflated = inflateZlib(pack.subarray(0, end), streamAt, streamSize, () => undefined);
       if (!inflated.ok) return err(inflateFailure(inflated.error));
       if (inflated.value.size !== streamSize) return err(malformed('a delta is shorter than the size it declares'));
-      if (stored.kind === 'OffsetDelta') waitingForOffset.set(stored.base, [...(waitingForOffset.get(stored.base) ?? []), index]);
-      else waitingForId.set(stored.base, [...(waitingForId.get(stored.base) ?? []), index]);
+      // Added to the base's list in place: a list copied for each delta took time quadratic in the deltas on one base.
+      if (stored.kind === 'OffsetDelta') waitFor(waitingForOffset, stored.base, index);
+      else waitFor(waitingForId, stored.base, index);
       at = inflated.value.next;
     }
     entries.push(entry);

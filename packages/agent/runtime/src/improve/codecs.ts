@@ -4,7 +4,7 @@
 // it is kept. No client library is involved.
 
 import { err, none, ok, some } from '@fwa/core';
-import type { NonEmptyArray, Option, Result } from '@fwa/core';
+import type { NonEmptyArray, Option, Result, TypeShape } from '@fwa/core';
 import { deferred, fields, integer, list, literal, nonEmptyList, parseError, parseJson, string } from '@fwa/codec';
 import type { Codec, FieldCodecs, ParseError } from '@fwa/codec';
 
@@ -21,7 +21,9 @@ export function isStructure(input: unknown): input is Structure {
 export function among<T>(codecs: FieldCodecs<T>): Codec<T> {
   const strict = fields<T>(codecs);
   return {
-    shape: strict.shape,
+    get shape(): TypeShape {
+      return strict.shape;
+    },
     read: (input, path) => {
       if (!isStructure(input)) return err(parseError(path, 'a structure', input));
       const known: { [key: string]: unknown } = {};

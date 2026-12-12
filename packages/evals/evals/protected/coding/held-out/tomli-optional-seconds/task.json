@@ -1,0 +1,46 @@
+{
+  "id": "tomli-optional-seconds",
+  "repository": "tomli",
+  "kind": "Feature",
+  "title": "TOML 1.1: make seconds optional in times and date-times",
+  "origin": {
+    "kind": "Upstream",
+    "commit": "9eb2125ef49071e673d42e383b5221a268665193",
+    "subject": "TOML 1.1: Make seconds optional in Date-Time and Time (#203)"
+  },
+  "start": {
+    "kind": "Patched",
+    "patch": "start.patch"
+  },
+  "reference": "reference.patch",
+  "prompt": "TOML 1.1 makes the seconds optional in times: `07:32` is a valid local time, and `1979-05-27T07:32Z`, `1979-05-27 07:32-07:00` and `1979-05-27T07:32` are valid date-times, all with seconds 0. tomli currently rejects them. Accept them, in local times, local date-times and offset date-times. Fractional seconds still require seconds (`07:32.5` stays invalid), and out-of-range hours or minutes (`24:00`, `07:60`) and a bare hour (`07`) stay invalid.\n\nThe repository is in /workspace. Run its tests with Python's unittest (from /workspace with `src` on the import path, for example `sys.path[:0] = ['src']` and `unittest.main(module='tests.test_data', exit=False)`); they need no installation. Do not change the existing tests.",
+  "checks": [
+    {
+      "kind": "HiddenTests",
+      "name": "hidden-tests",
+      "file": "hidden_test.py",
+      "minimum": 5
+    },
+    {
+      "kind": "Suite",
+      "name": "suite",
+      "minimum": 18
+    },
+    {
+      "kind": "TestsUnchanged",
+      "name": "tests-unchanged"
+    }
+  ],
+  "limits": {
+    "wallMsPerPrompt": 1200000,
+    "tokens": 3000000,
+    "spend": 3000000,
+    "modelTurnsPerUserTurn": 60
+  },
+  "expected": {
+    "input": 20000,
+    "output": 8000,
+    "cacheRead": 600000,
+    "cacheWrite": 80000
+  }
+}
