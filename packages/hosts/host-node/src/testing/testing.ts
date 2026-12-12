@@ -86,3 +86,4 @@ export function agentProcessReaching(
   const net = connects.length === 0 ? [] : [`--allow-net=${connects.join(',')}`];
   return { command: deno().execPath(), args: ['run', ...permissions, ...net, module, ...args] };
 }
+export { freePort } from './free-port.ts';

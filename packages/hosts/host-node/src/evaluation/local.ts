@@ -15,9 +15,12 @@
 //   base only where a proposal may (18.3). Its lockfile and package settings
 //   are therefore the base's, and installing it runs nothing of the agent's.
 // - The verdict is written by the harness; this module only reads it.
-// What it does not give: with `SameUser` isolation the agent's processes run
-// as the operator's user during the evaluation and could read the held-out
-// tasks; `OtherUser` runs them as another user, as the CI workflow does.
+// - The agent's processes run as another user, as the CI workflow does: the
+//   configuration refuses the session's own (W4), whose processes could read
+//   this session's environment, and the repository's credential in it.
+// What it does not give: that user is the operator's to make. One that can
+// read the operator's files, or reach the network, still can during the
+// evaluation; CI's workflow closes both.
 
 import { spawn } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
@@ -212,7 +215,7 @@ export function localEvaluation(options: LocalEvaluationOptions): EvaluationPort
       '--heartbeat',
       place.heartbeat,
       '--isolation',
-      settings.isolation.kind === 'SameUser' ? 'none' : `user:${settings.isolation.name}`,
+      `user:${settings.isolation.name}`,
     ];
     const output = openSync(place.log, 'a');
     try {

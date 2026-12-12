@@ -111,7 +111,7 @@ Parts that cannot yet be used alone:
 
 | Part | Notes and tests |
 |---|---|
-| `/self`, the `self` tools, the self-manifest, bug records for core faults | Works |
+| `/self`, the `self` tools, the self-manifest, bug records for core faults | Works. `/self/src` holds every package's `src` and the pure packages' `test` directories (49 files, 555 KB more); `eval-self.test.ts` reads all of it in a session and checks that none of those suites is agent-writable |
 | The evaluation suite (17.1 to 17.3, 22.9; `evals/protected/README.md`): thirteen tasks (nine development, four held-out) and one regression case | The scripted reference runs, every task under every arm once, solve 19 of 19 in CI; their tokens and costs are the scripts' numbers |
 | Records (18.1): `POST /v3/records`, `fwa record`, `GET /v3/records`, `fwa records` | Works |
 | Modes (18.2) `off`, `report`, `propose` | `examples/config.self-improvement.json` is `propose` |
@@ -261,10 +261,11 @@ task list.
 Every fault found by the independent review of the core and runtime, and by [the security
 review](SECURITY-REVIEW.md), is fixed with a regression test, except these:
 
-- **Open**: L2 (the outbound secret scan knows three encodings); the rest of W4 (under `SameUser`,
-  a `Local` evaluation's candidate can read the session's secrets); W7 (a pull request's own
-  workflows can post a passing protected-path check). W4 and W7 need the owner
+- **Open**: L2 (the outbound secret scan knows three encodings); W7 (a pull request's own
+  workflows can post a passing protected-path check): the owner applies a ruleset on `main`
   ([questions](#questions-for-the-owner)).
+- **Fixed in part**: W4. A `Local` evaluation refuses `SameUser`, so the candidate no longer runs
+  as the session's user; what the other user may read and reach is the operator's to restrict.
 - **Accepted**: H1's remainder (under D15) and C1.4.
 
 The fifth pass (2026-12-08) read the reports a halted workflow sends (K6, K7) and the demo's
@@ -291,7 +292,7 @@ baseline`, which runs another agent on the coding tasks. A review of them is
 | V8 | Cooperative only | A deadline, and on Node a kill, through the interpreter's interrupt check, and a ceiling on wasm memory growth. Long C calls are not interrupted; the hard kill covers them (7.1). Memory outside the wasm heap is not capped |
 | V9 | **False on Node 24**; true on Node 25+ and Deno 2.9 with stated denials | Node 24 does not deny network, so Node 26 is required (P3). On Deno, imports from default hosts work without network permission, a bare `--deny-import` does nothing, and `localStorage` and the Cache API need no permission: the realm states each denial, names import hosts and checks itself at start (S6) |
 | V10 | Decided; tested in local workerd; limits unverified | Compiled packages are Worker modules fixed at deploy (`adoptCompiledPythonAssets`, `runPython`); an agent installs numpy through the egress Worker and uses it. Workspace code with numpy 9.29 of 10 MB. The 128 MB and startup limits untested |
-| V11 | Half | Type-checking the core in QuickJS: 6 to 8 s, about 107 MiB of wasm memory for 27 files. The core's tests in QuickJS: 87 of 87 in about 11 s and 62 MiB (`wasm-tools/bench/tests-in-quickjs.ts`). `/self` holds no tests, so the agent cannot run them on its checkout ([question 1](#questions-for-the-owner)). Tight for Cloudflare |
+| V11 | Yes on Node; tight for Cloudflare | Type-checking the core in QuickJS: 6 to 8 s, about 107 MiB of wasm memory for 27 files. The core's tests in QuickJS: 182 of 184 in about 11 s and 62 MiB (`wasm-tools/bench/tests-in-quickjs.ts`; the two make a temporary directory). `/self` holds the pure packages' suites, so they are in a proposal's checkout, and `run-tests.test.ts` runs the core's protection suite there in a session. What else of those suites passes in the sandbox is under [self-improvement](#self-improvement). Not run on Cloudflare |
 | V12 | Node | 1,000 files (`evals/bench/v12.ts`): TypeScript indexer 13.4 s alone, 17.6 s as `facts_index`; Python 4.6 s and 8.6 s; inside the example's limits. About 1.8 KB per fact |
 | V13 | Confirmed | Both SDKs take an injected `fetch` and a placeholder key, also in a browser Worker. Whether Anthropic deduplicates on the idempotency key is not verified |
 
@@ -305,7 +306,7 @@ being met is, almost always, a run against a real service that needs a key or an
 
 | # | Done, and how it was checked | Left for the exit criterion |
 |---|---|---|
-| M0 | Repository, CI, a spike per assumption ([assumptions](#assumptions-design-section-15)) | V1, V2 and V10 on the platform (local workerd only); V3 in WebKit (its quota refuses the workspace) and Safari; V5 in the browser and on Cloudflare; V6's Cloudflare heap; V11 in part; V12 on Deno and in the browser |
+| M0 | Repository, CI, a spike per assumption ([assumptions](#assumptions-design-section-15)) | V1, V2 and V10 on the platform (local workerd only); V3 in WebKit (its quota refuses the workspace) and Safari; V5 in the browser and on Cloudflare; V6's Cloudflare heap; V11 on Cloudflare; V12 on Deno and in the browser |
 | M1 | Met with a scripted model on Node and in Chromium, Firefox and WebKit | Live models on both providers; Safari |
 | M2 | Met on Node and Chromium; WASI tools and shared-library wheels also on Deno. On Cloudflare (local workerd) numpy runs from packages compiled into the build | Cloudflare's platform limits |
 | M3 | Built on Node; the with/without-facts comparison runs with scripted replies and ran once per task on Claude Haiku 5.5 ([spot check](#live-spot-check-2026-12-01-claude-haiku-55)) | The comparison at the configured run count on a real model; prompt-cache measurements |
@@ -313,15 +314,14 @@ being met is, almost always, a run against a real service that needs a key or an
 | M5 | Server, client protocol, web client and CLI on Node and Deno; the graph check is a test. Cloudflare passes its end-to-end tests in local workerd, and Wrangler's dry run takes its deployment | A deployment to an account, and its heap budgets |
 | M6 | Met: a wasm tool not written here runs sandboxed on its declared paths (`evals/test/extensions.test.ts`); the agent calls two releases of the MCP reference server, `server-everything` 2.4.1 (revision 2026-07-28) and 2026.1.26 (the 2025 revisions), on loopback through the egress proxy (`evals/test-node/mcp-real-server.test.ts`) | Nothing; an MCP server across a real network is [not verified](#not-verified) |
 | M7 | Conformance on Node, Deno, Chromium, Firefox, WebKit, local workerd and wasmtime ([which suites where](#conformance-suites)); the security review ([open findings](#review)) | Cloudflare on the platform; on wasmtime, the Secrets, Timers, Telemetry and realm suites |
-| M8 | Met on Node with a scripted model and a stand-in repository host: a seeded fault is recorded and a reviewed pull request opened; a seeded change to the evaluator ends the proposal | A live model; a real repository host and Actions run (`evaluate.yml` has never run); the repository's suites in `/self` |
+| M8 | Met on Node with a scripted model and a stand-in repository host: a seeded fault is recorded and a reviewed pull request opened; a seeded change to the evaluator ends the proposal | A live model; a real repository host and Actions run (`evaluate.yml` has never run) |
 
 **Next**, in order:
 
 1. **The coding benchmark's first live run** on Claude Haiku 5.5
    ([ready](#the-coding-benchmark-ready-for-its-first-live-run-2026-12-11)): the protected files are
    approved; it needs the workspace ID that goes beside the key.
-2. **The owner's decisions** ([questions](#questions-for-the-owner)): the test suites in `/self`
-   (M8, V11), and W4 and W7.
+2. **W7**: the owner's ruleset on `main` ([questions](#questions-for-the-owner)).
 3. **A security review by reading** of the parts no pass has read ([review](#review)).
 
 Then, in no order, the measurements nothing outside blocks: V5 in the browser, and V12 on Deno
@@ -492,6 +492,9 @@ repeated. What is not verified at all is under [not verified](#not-verified).
   `/self`.
 - **`/self/src` is read from the checkout**, not from a content-addressed archive (16). The agent's
   process builds the 6.7 MB manifest text in memory.
+- **The pure packages' suites are in `/self/src`** beside their `src` (`SUITES_IN_SELF`: codec,
+  codemode, core, git, npm, self, workspace-core), the owner's choice of 2026-12-12 (V11). The
+  shell's suites, and every package's `test-*` directories, are not.
 - The kill between two staged pieces is tested on the filesystem only.
 
 ### Python and wheels
@@ -634,18 +637,22 @@ How installs resolve, from the Pyodide lock and a package index, and editable in
 - **X7 is checked at parse**: in `propose`, a non-read rule on the repository host must be for the
   repository role alone, name one exact path, and be one the flow makes.
 - **A proposal changes `packages/*/*/src` and adds one regression case**; docs, scripts, CI and
-  manifests are not in `/self/src`.
+  manifests are not in `/self/src`. The pure packages' suites are, so they are in the checkout and
+  run there; a test among them may not be changed or removed.
 - **A blocking finding is withdrawn by a reviewer of that aspect, or the proposal is abandoned**:
   the code cannot change after its commit is planned.
 - **Step 5 runs only pure tests, through `run_tests`**: the TypeScript compiler in the JavaScript
   engine, with its own `node:test`, `node:assert` and Node's built-ins on the workspace. The tests
   run in the same engine as the runner, so test code could patch built-ins and forge a passing
-  report. Measured: 441 of 442 (core 182, codec 53 of 54, workspace-core 64, codemode 5, self 84,
-  ui-web 53), without codec's `fuzz.test.ts`. Codec's tests of JSON nested thousands deep run out
-  of stack in the engine: one fails with the engine's stack overflow, and the fuzz file runs out
-  the host's own stack, which ends the engine and every file after it. Core's purity-rules test
-  starts a process and does not load; egress passes 94 of 170 (it needs Web Crypto, `Request` and
-  streams); facts needs `node:sqlite` and `node:vm`.
+  report. Measured on the suites in `/self` (`wasm-tools/bench/tests-in-quickjs.ts`, one engine per
+  package, Node 26.13.1, 2026-12-12): core 182 of 184, codec 53 of 54 without its `fuzz.test.ts`,
+  workspace-core 64, codemode 5, self 87, npm 19 of 20, git none. Core's purity-rules test makes a
+  temporary directory, which the read-only checkout refuses. Codec's tests of JSON nested thousands
+  deep run out of stack in the engine: one fails with the engine's stack overflow, and the fuzz
+  file runs out the host's own stack, which ends the engine and every file after it. npm's one
+  failure needs sha512, and git's two files import `node:zlib`, which the sandbox does not have.
+  Outside `/self`: ui-web 53, egress 94 of 170 (it needs Web Crypto, `Request` and streams); facts
+  needs `node:sqlite` and `node:vm`.
 - **What `run_tests` does not have**: `stream`, `zlib` and `readline`; sockets (their modules fail
   at import); processes and threads (`child_process`, `cluster` and `worker_threads` load, and
   starting one throws); snapshot files, fake timers, module mocks, `test.extend` and
@@ -668,7 +675,10 @@ How installs resolve, from the Pyodide lock and a package index, and editable in
   hundred runs are read. Each pushed proposal starts one paid evaluation; only the agent's bounds
   and the key's limit cap how many.
 - **`Local` evaluator**: a harness without a verdict whose heartbeat is over a minute old is
-  restarted at most three times.
+  restarted at most three times. It takes only `OtherUser` isolation (W4); the harness refuses an
+  `OtherUser` that is its own user, since ending that user's processes after a run would end its
+  own. `evaluator-local.test.ts` runs the candidate as the user `FWA_EVALUATION_USER` names, which
+  CI makes.
 
 ### WASI tools
 
@@ -707,15 +717,18 @@ four-core machine (2026-12-12). No budget is exceeded.
 | Recovery, 10,000 events, Node | 0.72 s scaled (1.12 s here) | 1 s |
 | Recovery, Deno | 0.45 s scaled | 1 s |
 | Recovery, browser (Chromium) | 0.73 s scaled | 1 s |
-| Startup heap, Node | 20.10 MiB, 96% of the limit | baseline 19.95 MiB + 5% |
-| Startup heap, Deno | 14.17 MiB, 96% | baseline 14.02 MiB + 5% |
-| Startup heap, browser agent Worker | 3.69 MiB, 97%; the hook Worker's heap not counted | baseline 3.62 MiB + 5% (Chromium 158), 3.67 MiB (153, CI) |
+| Startup heap, Node | 20.12 MiB, 96% of the limit | baseline 19.95 MiB + 5% |
+| Startup heap, Deno | 14.19 MiB, 96% | baseline 14.02 MiB + 5% |
+| Startup heap, browser agent Worker | 3.70 MiB, 97%; the hook Worker's heap not counted | baseline 3.62 MiB + 5% (Chromium 158), 3.67 MiB (153, CI) |
 | Named sandbox process heap, Node | 12.05 MiB with four sessions joined (12.50 MiB with none) | 32 MiB |
 | Named sandbox process heap, Deno | 22.14 MiB with four sessions joined (21.86 MiB with none) | 32 MiB |
 | Workspace code on Cloudflare | 9.37 MB gzipped, numpy included | 10 MB |
 | Agent Durable Object steady heap | Not measured: local workerd reports no isolate heap | 64 MB |
 | Workspace isolate heap | Not measured, the same | 112 MB |
 
+- **The pure packages' suites in `/self`** (49 files) added 0.01 to 0.02 MiB to each startup heap
+  (the three rows above; run again after they were added, 2026-12-12): a session holds the source
+  list, not the files' text. No baseline was changed.
 - **The limits of the realm's script and the sandbox's process** were set from these measurements
   (2026-12-11): about a fifth of headroom for the realm's script, as the agent's has, and one
   figure for both runtimes for the sandbox. The sandbox's heap is read through the inspector of its
@@ -1180,7 +1193,7 @@ What has not been tried at all, by area. Whatever needs a real model or vendor w
 - **Self-improvement and evaluation**: a real repository host (`base_tree`, a repeated reference,
   listing pull requests by head); GitHub Actions itself (listing delay,
   `display_title`, the artifact host, the thirty-minute `runListedWithinMs` are guesses); `Local`
-  with `OtherUser` or a live provider; `evaluate.yml` live; an evaluation at the configured run
+  with a live provider, or with an `OtherUser` that is not a fresh account on a CI runner; `evaluate.yml` live; an evaluation at the configured run
   count.
 - **The command line**: Ctrl-C, steering and templates typed by a person: all three are tested at a
   pseudo-terminal (`script`), where readline reads Ctrl-C as a key, not on a person's terminal.
@@ -1288,12 +1301,12 @@ its upload within the platform's size. Only the platform can show:
 
 ## Questions for the owner
 
-1. **The repository's test suites in `/self`** (17.2 builds it from `src` only): adding the pure
-   suites would take about 470 KB and 46 files, and would let the agent run them on its checkout
-   (V11).
-2. **Open security findings that need the owner** ([review](#review)): W4's rest (a fresh user
-   per side and per evaluation) and W7 (a ruleset requiring the protected-path check and
-   code-owner review).
+1. **W7** ([review](#review)): decided 2026-12-12, a ruleset on `main` requiring pull requests,
+   code-owner review and the protected-path check. It is a setting of the repository, which only
+   the owner can apply; until then W7 is open.
+
+Decided 2026-12-12: the pure packages' suites are in `/self` (V11, M8), and a `Local` evaluation
+refuses `SameUser` (W4).
 
 ## The actor contract
 

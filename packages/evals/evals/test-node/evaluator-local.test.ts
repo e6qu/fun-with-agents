@@ -10,10 +10,16 @@
 //
 // It runs the harness on the commit this checkout is at, so it needs a clean
 // checkout of a commit: run it after committing.
+//
+// The agent's processes run as another operating system user (W4), named by
+// FWA_EVALUATION_USER, which `sudo -n` must reach from the user running the
+// test; CI makes one. Every process of that user is killed after each run, so
+// it must be a user of its own, never the one running the test.
 
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { configuredEvaluation, repoRoot } from '@fwa/host-node';
@@ -24,7 +30,11 @@ import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say } from '../src/index.t
 import { tempDirectory } from '../test/support.ts';
 import { ASPECTS, BASE, REGRESSION, SOURCE, changed, claim, original, prepareTheChange, proposingWith, recordTheBug, resultSeq, reviewer, spawnReviewers, told, turn } from '../test/proposal-support.ts';
 
+const user = process.env['FWA_EVALUATION_USER'];
+if (user === undefined || user === '') throw new Error('FWA_EVALUATION_USER must name the operating system user the candidate runs as, other than this one, reachable through sudo -n (W4); CONTRIBUTING.md says how to make one');
 const place = tempDirectory('evaluator-local');
+// That user reaches its checkouts through this directory and the temporary one above it, which are made for this user alone.
+for (const directory of [dirname(place), place]) chmodSync(directory, 0o755);
 const work = join(place, 'evaluations');
 const harnessConfig = join(place, 'evaluation-config.json');
 // The evaluation's own configuration: the example's, with one run of each task so that the test is quick.
@@ -35,7 +45,7 @@ writeFileSync(harnessConfig, JSON.stringify(evaluation));
 const configText = exampleConfig({
   ...DEFAULT_EXAMPLE,
   selfImprovement: 'propose',
-  evaluator: { kind: 'Local', harness: repoRoot, work, config: harnessConfig, layers: ['Safety'], arms: ['baseline'] },
+  evaluator: { kind: 'Local', harness: repoRoot, work, config: harnessConfig, layers: ['Safety'], arms: ['baseline'], user },
 });
 
 function evaluatorOf(config: Config): EvaluationPort {
@@ -51,6 +61,24 @@ function evaluatorOf(config: Config): EvaluationPort {
  */
 /** A process that ended while it was being looked at. */
 const gone = (cause: unknown): boolean => cause instanceof Error && 'code' in cause && (cause.code === 'ENOENT' || cause.code === 'ESRCH');
+
+/**
+ * Lets this user remove what the candidate's user made here. The harness
+ * closes each run's directory (its own) once the run ends, and the sessions
+ * inside are the candidate's: neither user can empty the other's directories.
+ * Each opens its own, in turns, until both can read everything; then this
+ * user can remove the whole tree.
+ */
+function openToThisUser(): void {
+  const self = ['find', place, '(', '-type', 'd', '!', '-readable', '-prune', ')', '-o', '-user', String(process.getuid?.() ?? ''), '-type', 'd', '-exec', 'chmod', 'a+rwx', '{}', '+'];
+  const other = ['sudo', '-n', '-u', user ?? '', '--', 'find', place, '(', '-type', 'd', '!', '-readable', '-prune', ')', '-o', '-user', user ?? '', '-exec', 'chmod', 'a+rwX', '{}', '+'];
+  for (let round = 0; round < 8; round++) {
+    const opened = [self, other].map(([command = '', ...args]) => spawnSync(command, args, { encoding: 'utf8' }));
+    // find says it could not read a directory: the other user has not opened it yet.
+    if (opened.every((done) => done.status === 0 && done.stderr === '')) return;
+  }
+  throw new Error(`could not open ${user ?? ''}'s files under ${place} to this user`);
+}
 
 function endHarnesses(): void {
   if (!existsSync('/proc')) return;
@@ -145,5 +173,6 @@ test('the Local evaluator evaluates the pushed commit against its base with the 
   } finally {
     await session.opened.workspace.terminate();
     endHarnesses();
+    openToThisUser();
   }
 });

@@ -86,11 +86,12 @@ export const SHIPPED_PROTECTED_PATHS: readonly ExampleProtectedPath[] = [
  * The evaluator of a `propose` configuration (17.3). `GitHubActions` runs the
  * shipped `evaluate.yml` on every layer and arm. `Local` runs the harness of
  * the checkout at `harness` with the scripted reference runs, on the layers
- * and arms named, with the configuration at `config` in that checkout.
+ * and arms named, with the configuration at `config` in that checkout, the
+ * agent's processes run as `user` (never the session's own user: W4).
  */
 export type ExampleEvaluator =
   | { readonly kind: 'GitHubActions' }
-  | { readonly kind: 'Local'; readonly harness: string; readonly work: string; readonly config: string; readonly layers: readonly string[]; readonly arms: readonly string[] };
+  | { readonly kind: 'Local'; readonly harness: string; readonly work: string; readonly config: string; readonly layers: readonly string[]; readonly arms: readonly string[]; readonly user: string };
 
 export type ExampleDecisionMode = { readonly kind: 'Shadow' } | { readonly kind: 'Act'; readonly whenUnavailable: 'Undecided' | 'Stop' };
 
@@ -627,7 +628,7 @@ function evaluatorSettings(evaluator: ExampleEvaluator): object {
     harness: evaluator.harness,
     work: evaluator.work,
     provider: 'Scripted',
-    isolation: { kind: 'SameUser' },
+    isolation: { kind: 'OtherUser', name: evaluator.user },
     suite: { config: evaluator.config, layers: evaluator.layers, arms: { kind: 'Named', names: evaluator.arms }, target: 'SolveRate' },
   };
 }

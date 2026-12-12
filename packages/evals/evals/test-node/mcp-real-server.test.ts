@@ -20,10 +20,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
+import { freePort } from '@fwa/host-node/testing';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { ModelRequest } from '@fwa/core';
@@ -59,16 +59,6 @@ function everythingConfig(tools: readonly { readonly name: string; readonly remo
   return JSON.stringify(config);
 }
 
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      probe.close(() => (typeof address === 'object' && address !== null ? resolve(address.port) : reject(new Error('no port'))));
-    });
-  });
-}
 
 interface Running {
   readonly origin: string;
