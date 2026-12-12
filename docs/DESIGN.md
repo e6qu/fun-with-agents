@@ -757,7 +757,8 @@ file operation (L1), as the core does for a tool call.
   - `os._exit` in any thread ends the program with that status.
   - Elsewhere `threading` is Pyodide's own, which cannot start a thread.
 - **No event loop:** asyncio would run its callbacks on the host's event loop, after the
-  program has ended. So scheduling one raises `RuntimeError`, and `asyncio.run` fails.
+  program has ended. So scheduling one raises `RuntimeError`, and `asyncio.run` fails. No loop
+  is running either, as under `python file.py`, although Pyodide starts with one marked running.
 - **Subprocesses:** the sandbox has one program, its own Python, and `subprocess` runs
   it in place:
   - `python`, `python3` or `sys.executable` with `-c`, `-m`, a script or `-` runs to

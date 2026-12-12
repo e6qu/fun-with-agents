@@ -165,6 +165,9 @@ def __fwa_run(source, directory, leave, host, processes, threads, switch):
         callback.destroy()
         raise RuntimeError("the sandbox runs no event loop: asyncio's callbacks would run after the program has ended")
     pyodide.webloop.scheduleCallback = no_event_loop
+    # Pyodide starts with its loop marked as running; under \`python file.py\` none is, and Django refuses database calls while one is.
+    import asyncio
+    asyncio._set_running_loop(None)
     def load(name, text):
         module = sys.modules[name] = types.ModuleType(name)
         exec(compile(text, f"<{name}>", "exec"), module.__dict__)

@@ -41,13 +41,23 @@ export const BLOCKERS: { readonly [K in BlockerId]: BlockerInfo } = {
   },
   Threads: {
     size: 'Large',
-    what: 'Python in the sandbox cannot start a thread, and a JavaScript test cannot import node:worker_threads.',
-    fix: 'Threads in Pyodide need SharedArrayBuffer and a pthreads build of the interpreter; workers in the test runner would each need an engine of their own.',
+    what: 'A test starts a thread: in Python where Pyodide switches no stacks (Cloudflare), or in JavaScript, where `run_tests` loads node:worker_threads but starts no Worker.',
+    fix: 'Workers in the test runner would each need an engine of their own; parallel Python threads need SharedArrayBuffer and a pthreads build of the interpreter.',
   },
   Subprocesses: {
     size: 'Large',
-    what: 'A test starts a process (subprocess, multiprocessing, os.fork, node:child_process), which the sandbox does not have.',
-    fix: 'Run a further interpreter as a child program of the realm; large.',
+    what: 'A test starts a process the sandbox does not run: multiprocessing or os.fork in Python, or any child_process or cluster call in JavaScript (Python\'s subprocess runs the sandbox\'s own programs).',
+    fix: 'Run `node` as a child program of the realm, a further test-runner engine; large.',
+  },
+  EventLoop: {
+    size: 'Medium',
+    what: 'A test runs asyncio, whose loop would wait on the host after the program ends, so the sandbox refuses it (DESIGN 7.2).',
+    fix: 'Run the loop inside the program where Pyodide switches stacks, as threads do.',
+  },
+  TimeZoneData: {
+    size: 'Small',
+    what: 'A test needs the IANA time zone database, which Pyodide ships as the tzdata package and Django\'s test requirements name only for Windows.',
+    fix: '`install tzdata`, as an agent would on reading the error.',
   },
   Sockets: {
     size: 'Large',
@@ -201,6 +211,8 @@ export function blockerOf(failure: Failure, modules: readonly string[]): Blocker
     if (specifier === 'node:worker_threads') return 'Threads';
     return 'NodeBuiltin';
   }
+  if (/ is not available in the sandbox: the sandbox has no processes/.test(message)) return 'Subprocesses';
+  if (/ is not available in the sandbox: the sandbox has no threads/.test(message)) return 'Threads';
   if (/ is not available in the sandbox: /.test(message)) return RUNNER_FEATURES.test(message) ? 'NodeTestFeature' : 'NodeBuiltin';
   if (/ERR_REQUIRE_ASYNC_MODULE|has top-level await; import it instead/.test(message)) return 'EsModuleOnly';
   const notInstalled = /cannot import "([^"]+)" from [^ ]+: there is no node_modules\//.exec(message);
@@ -228,6 +240,8 @@ export function blockerOf(failure: Failure, modules: readonly string[]): Blocker
   // Python.
   if (/can't start new thread|cannot start new thread|start_new_thread|RuntimeError: can't create new thread/.test(message)) return 'Threads';
   if (/does not support processes|Errno 138|_posixsubprocess|os\.fork|spawn|multiprocessing/.test(message)) return 'Subprocesses';
+  if (/the sandbox runs no event loop/.test(message)) return 'EventLoop';
+  if (/ZoneInfoNotFoundError|No time zone found with key/.test(message)) return 'TimeZoneData';
   if (/socket|Errno 50|Errno 23\b|getaddrinfo|ConnectionRefused|Network is unreachable|Address family not supported|Errno 97/i.test(message)) return 'Sockets';
   if (/\bsignal\b|alarm|setitimer|SIGALRM|SIGINT/.test(message)) return 'Signals';
   if (/fixture '[\w-]+' not found|FixtureLookupError|unrecognized arguments: --|required plugins|Unknown config option|PytestUnknownMarkWarning/.test(message)) return 'PytestPluginMissing';

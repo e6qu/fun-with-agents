@@ -166,6 +166,8 @@ export const BLOCKER_IDS = [
   'Subprocesses',
   'Sockets',
   'Signals',
+  'EventLoop',
+  'TimeZoneData',
   'UnlinkedOpenFile',
   'ReadOnlyTmp',
   'Symlinks',

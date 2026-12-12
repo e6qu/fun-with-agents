@@ -199,20 +199,25 @@ capped at $3 in all and $0.50 per session.
 `git_fetch` and their tests run with the agent's own tools on the Node host, with no model
 (`pnpm run reach`; it needs the network, so it is not run in CI).
 
-- 8 ran their whole suite clean (itsdangerous, attrs, tomli, packaging, arrow, simplejson,
-  msgpack-python, uuid), 28 partly, 14 were blocked. The clean runs are benchmark candidates in
-  `packages/evals/evals/reach/candidates.json`.
-- Python, with `install` from a package index and `install -e`: 105,308 tests passed, 99.7% of
-  those that ran to a result. No repository is blocked by a missing distribution.
-- JavaScript, with `npm_install` first and then `run_tests`: 14 of 18 ran at least partly,
-  passing 4,479 tests. `npm_install` succeeded in all 18.
-- The most common blockers: subprocesses (14 repositories), threads (11), JavaScript tests of
-  build output (5), pytest plugins the test requirements do not name or that cannot be installed
-  (5), Node built-ins (4) and extensions to compile (4); trio's `unsupported platform` stops jinja
-  and httpx, and sockets werkzeug.
-- One run per repository, on the Node host only. The run predates Python's threads and
-  `subprocess` ([7.2](DESIGN.md#72-python)); the study is to be run again
-  ([next](#milestones)).
+- 13 ran their whole suite clean (itsdangerous, attrs, tomli, packaging, arrow, simplejson,
+  msgpack-python, uuid, more-itertools, six, idna, cachetools, networkx), 25 partly, 12 were
+  blocked. The clean runs are benchmark candidates in `packages/evals/evals/reach/candidates.json`.
+- Python, with `install` from a package index and `install -e`: 109,171 tests passed, 98.8% of
+  those that ran to a result. No repository is blocked by a missing distribution, and threads
+  ([7.2](DESIGN.md#72-python)) block none. Django's runner starts (its `git log` is not found,
+  which it allows): 3,820 of its tests pass; most of its 988 errors want the `tzdata` package
+  (426) or an event loop (228).
+- JavaScript, with `npm_install` first and then `run_tests`: 15 of 18 ran at least partly,
+  passing 5,805 tests. `npm_install` succeeded in all 18. Files that import `node:child_process`
+  now load, so only the tests that start a process fail.
+- The most common blockers, by repositories: JavaScript tests of build output (5), pytest plugins
+  the test requirements do not name or that cannot be installed (5), Node built-ins (5), starting a
+  process (5: `multiprocessing` in toolz, `child_process` in four JavaScript repositories), runner
+  features (5) and extensions to compile (4); asyncio's event loop, which the sandbox does not run,
+  stops 228 of Django's tests; trio's `unsupported platform` stops jinja and httpx,
+  and sockets werkzeug.
+- One run per repository, on the Node host only; the 22 that threads or processes stopped were
+  run again on 2026-12-12.
 
 ### The coding benchmark, ready for its first live run, 2026-12-11
 
@@ -302,11 +307,9 @@ being met is, almost always, a run against a real service that needs a key or an
 1. **The coding benchmark's first live run** on Claude Haiku 5.5
    ([ready](#the-coding-benchmark-ready-for-its-first-live-run-2026-12-11)): needs an
    `ANTHROPIC_API_KEY` and the owner's approval of its protected files.
-2. **The reach study and the budgets, measured again** before this branch is merged: the
-   [reach study](#real-repositories-2026-12-11) predates Python's threads and `subprocess`.
-3. **The owner's decisions** ([questions](#questions-for-the-owner)): the test suites in `/self`
+2. **The owner's decisions** ([questions](#questions-for-the-owner)): the test suites in `/self`
    (M8, V11), and W4 and W7.
-4. **A security review by reading** of the parts no pass has read ([review](#review)).
+3. **A security review by reading** of the parts no pass has read ([review](#review)).
 
 Then, in no order, the measurements nothing outside blocks: V5 in the browser, and V12 on Deno
 and in the browser.

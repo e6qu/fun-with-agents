@@ -234,3 +234,10 @@ test('there is no event loop: what asyncio would run after the program has ended
   assert.equal(text(result.stdout), '');
   assert.match(text(result.stderr), /RuntimeError: the sandbox runs no event loop: asyncio's callbacks would run after the program has ended\n$/);
 });
+
+test('no event loop is running while the program runs, as under python file.py', async (t) => {
+  const trees = emptyTrees(t);
+  const result = await run({ ...trees, code: 'import asyncio\ntry:\n    asyncio.get_running_loop()\nexcept RuntimeError as error:\n    print(error)' });
+  assert.deepEqual(result.end, { kind: 'Exited', code: 0 });
+  assert.equal(text(result.stdout), 'no running event loop\n');
+});
