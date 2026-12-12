@@ -16,8 +16,6 @@ function mapNonEmpty<A, B>(items: NonEmptyArray<A>, change: (item: A) => B): Non
   return [change(first), ...rest.map(change)];
 }
 
-// --- facts.assert -----------------------------------------------------------------
-
 /** A fact an agent wants asserted. */
 export interface FactDraft {
   readonly subject: GraphNode;
@@ -65,8 +63,6 @@ export function assertCommand(input: AssertInput, stamp: Stamp): Command {
   return { kind: 'Assert', stamp, facts: mapNonEmpty(input.facts, proposalOf) };
 }
 
-// --- indexer output (22.7) -----------------------------------------------------------
-
 /** A subject, predicate and object not yet checked against the vocabulary. */
 export interface TripleDraft {
   readonly subject: GraphNode;
@@ -96,8 +92,6 @@ export function indexedCommand(input: IndexedFacts, stamp: Stamp): Command {
   };
 }
 
-// --- facts.retract and facts.verify ---------------------------------------------------
-
 export interface RetractInput {
   readonly fact: FactId;
   readonly reason: ReasonText;
@@ -110,15 +104,12 @@ export interface RetractOutput {
 
 export interface VerifyInput {
   readonly fact: FactId;
-  /** The event that is the evidence. */
   readonly evidence: EventRef;
 }
 
 export interface VerifyOutput {
   readonly fact: Fact;
 }
-
-// --- facts.vocabulary and facts.register ---------------------------------------------------
 
 /** `facts.vocabulary` takes no arguments: a structure with no fields. */
 export interface VocabularyInput {}

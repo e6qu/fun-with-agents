@@ -12,7 +12,6 @@ import type { SelfSources } from './assemble-session.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-/** The root of this repository. */
 export const repoRoot = resolve(here, '../../../../..');
 
 function walk(directory: string, accept: (path: string) => boolean): string[] {

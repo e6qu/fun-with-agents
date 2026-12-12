@@ -14,8 +14,6 @@ export const EXPECT: string = String.raw`function (sandbox) {
   var hasOwn = function (object, key) { return Object.prototype.hasOwnProperty.call(object, key); };
   function show(value) { return util.inspect(value, { depth: 4, breakLength: Infinity }); }
 
-  // --- asymmetric matchers --------------------------------------------------------------
-
   function Asymmetric(name, sample, inverse, test) {
     this.name = name;
     this.sample = sample;
@@ -78,7 +76,7 @@ export const EXPECT: string = String.raw`function (sandbox) {
     return false;
   }
 
-  // --- equality, as jest has it: toEqual leaves out undefined properties and does not compare classes -----
+  // equality, as jest has it: toEqual leaves out undefined properties and does not compare classes
 
   var testers = [];
   function equals(a, b, strict, seen) {
@@ -170,8 +168,6 @@ export const EXPECT: string = String.raw`function (sandbox) {
     });
   }
 
-  // --- failing --------------------------------------------------------------------------
-
   function fail(hint, text, actual, expected) {
     var error = new assert.AssertionError({ message: hint + '\n\n' + text, actual: actual, expected: expected, operator: 'expect' });
     error.generatedMessage = true;
@@ -181,7 +177,6 @@ export const EXPECT: string = String.raw`function (sandbox) {
     return 'expect(received).' + (promise ? promise + '.' : '') + (not ? 'not.' : '') + name + '(' + (args === undefined ? 'expected' : args) + ')';
   }
 
-  // --- the matchers ---------------------------------------------------------------------
   // Each takes the received value and its arguments, with this.isNot, and returns { pass, message }.
 
   function isMock(value) { return typeof value === 'function' && value._isMockFunction === true; }
@@ -378,8 +373,6 @@ export const EXPECT: string = String.raw`function (sandbox) {
   Object.keys(ALIASES).forEach(function (alias) { matchers[alias] = matchers[ALIASES[alias]]; });
   var NO_SNAPSHOTS = ['toMatchSnapshot', 'toThrowErrorMatchingSnapshot', 'toMatchFileSnapshot'];
   var CHAI = ['to', 'be', 'been', 'is', 'that', 'which', 'and', 'has', 'have', 'with', 'at', 'of', 'same', 'but', 'does', 'still', 'also', 'deep', 'should'];
-
-  // --- expect(received) ---------------------------------------------------------------------
 
   function counted() {
     var run = sandbox.tests.current();

@@ -46,7 +46,7 @@ export interface FakeActions {
   readonly finish: (id: number, conclusion: string, files: readonly { readonly name: string; readonly text: string }[]) => void;
 }
 
-// --- a zip archive of stored entries, as small as the reader needs -------------------------------
+// A zip archive of stored entries, as small as the reader needs.
 
 const CRC_TABLE = ((): readonly number[] => {
   const table: number[] = [];

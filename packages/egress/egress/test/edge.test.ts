@@ -41,7 +41,7 @@ function insert(tokens: number): MissingOutputLimit {
   return { kind: 'Insert', tokens: count.value };
 }
 
-/** A call without an output limit is refused on both routes, as the proxy did before the setting existed. */
+/** A call without an output limit is refused on both routes. */
 const REFUSE_BOTH: RoleOutputLimits = { role: CODER, anthropic: REFUSE, openai: REFUSE };
 
 interface Edge {
@@ -181,6 +181,18 @@ test('29.4: a streamed OpenAI call is charged from its response.completed event'
   const cut = new UsageMeter('anthropic', true);
   cut.push(new TextEncoder().encode(ANTHROPIC_STREAM.slice(0, 2).join('')));
   assert.deepEqual(cut.end(), none, 'a stream cut before its message_delta says nothing final');
+});
+
+test('29.4: a streamed answer is read in time linear in its size, however many pieces a line comes in', () => {
+  // Found by fuzzing (P6): searching the whole line so far again for its end at each piece made a line of 1 MB in pieces of 64 bytes take four seconds.
+  const meter = new UsageMeter('openai', true);
+  const encoder = new TextEncoder();
+  const line = encoder.encode(`data: {"type":"response.output_text.delta","delta":"${'a'.repeat(4_000_000)}"}\n\n`);
+  const started = performance.now();
+  for (let at = 0; at < line.length; at += 64) meter.push(line.subarray(at, at + 64));
+  meter.push(encoder.encode(`data: ${JSON.stringify({ type: 'response.completed', response: { usage: { input_tokens: 50, input_tokens_details: { cached_tokens: 0 }, output_tokens: 7 } } })}\n\n`));
+  assert.deepEqual(meter.end(), some({ input: 50, output: 7, cacheRead: 0, cacheWrite: 0 }));
+  assert.ok(performance.now() - started < 5000);
 });
 
 test('29.4, E9: an OpenAI call is charged for the tokens it wrote to the cache as cache writes, apart from plain input', () => {

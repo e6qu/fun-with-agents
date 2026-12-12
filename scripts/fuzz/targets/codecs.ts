@@ -12,6 +12,10 @@ import type { Codec, ParseError } from '../../../packages/agent/codec/src/index.
 import * as gitCodecs from '../../../packages/agent/git/src/model/codecs.ts';
 import { realmMessage, realmRequest } from '../../../packages/agent/ports/src/realm/realm-protocol.ts';
 import { fromSandbox, sandboxSettings, toSandbox } from '../../../packages/hosts/host-node/src/sandbox/sandbox-protocol.ts';
+import * as browserMessages from '../../../packages/hosts/host-browser/src/messages/messages.ts';
+import { socketCall, socketHello, socketReply } from '../../../packages/hosts/host-cloudflare/src/agent/socket-messages.ts';
+import { realmOptions } from '../../../packages/hosts/host-wasmtime/src/guest/realm-options.ts';
+import { handedOutToken, relayCall, relayFrame } from '../../../packages/egress/egress/src/relay/relay-protocol.ts';
 import { holds, same, textInput } from '../harness.ts';
 import type { FuzzInput, Target } from '../harness.ts';
 import { mutateJson, mutateText, nestText, randomJson, randomText, selfNestText } from '../mutate.ts';
@@ -32,8 +36,6 @@ function codecsOf(module: { readonly [name: string]: unknown }): Map<string, Any
   }
   return out;
 }
-
-// --- repairing a value until the codec reads it --------------------------------
 
 type PathStep = string | number;
 
@@ -106,8 +108,6 @@ export function validValue(random: Random, codec: AnyCodec): unknown {
   return value;
 }
 
-// --- the property ---------------------------------------------------------------
-
 /** Checks the codec property on one text: no throw, and a parsed value round-trips. */
 export function checkCodec(name: string, codec: AnyCodec, text: string): void {
   const parsed = parseJson(codec, text);
@@ -176,4 +176,6 @@ export const codecTargets: readonly Target[] = [
   codecTarget('git.codecs', "git's requests, replies and records", gitCodecs),
   codecTarget('ports.realm', 'the realm protocol', { realmRequest, realmMessage }),
   codecTarget('host-node.sandbox', 'the named-sandbox protocol', { toSandbox, fromSandbox, sandboxSettings }),
+  codecTarget('egress.relay', "the relay's protocol", { relayCall, relayFrame, handedOutToken }),
+  codecTarget('hosts.messages', "the browser host's page, agent and frame messages, the Cloudflare host's socket and the wasmtime realm's options", { ...browserMessages, socketCall, socketReply, socketHello, realmOptions }),
 ];

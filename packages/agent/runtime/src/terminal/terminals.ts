@@ -72,7 +72,6 @@ interface Terminal {
   open: boolean;
   cwd: WorkspacePath;
   env: readonly client.TerminalVariable[];
-  /** How many runs it has had. */
   runs: number;
   running: Option<Running>;
 }
@@ -174,7 +173,6 @@ export class Terminals {
     }
   }
 
-  /** Answers one request of a client. */
   async answer(request: client.TerminalRequest): Promise<Result<client.TerminalAnswer, client.ClientError>> {
     switch (request.kind) {
       case 'Log':

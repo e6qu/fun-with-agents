@@ -89,8 +89,6 @@ export function describePlanFailure(failure: PlanFailure): string {
   }
 }
 
-// --- what a dependency asks for -------------------------------------------------------
-
 export type Wanted =
   | { readonly kind: 'Range'; readonly name: string; readonly range: Range; readonly spec: string }
   | { readonly kind: 'Tag'; readonly name: string; readonly tag: string }
@@ -147,8 +145,6 @@ function integrityOf(published: PublishedVersion): Option<string> {
   if (published.integrity.kind === 'Some') return published.integrity;
   return published.shasum.kind === 'Some' ? shasumIntegrity(published.shasum.value) : none;
 }
-
-// --- with a lock ------------------------------------------------------------------
 
 interface Edge {
   readonly name: string;
@@ -236,8 +232,6 @@ function placeFromEntry(entry: LockEntry, name: string, registry: string): Resul
   if (entry.integrity.kind === 'None') return err({ kind: 'BadEntry', location: entry.location, detail: 'it gives no integrity, so what is fetched could not be checked' });
   return ok({ kind: 'Place', placement: { location: entry.location, name, version, tarball: tarball.value, integrity: entry.integrity.value, hasInstallScript: entry.hasInstallScript, platformSpecific } });
 }
-
-// --- without a lock -------------------------------------------------------------------
 
 /** What the registry said about a name: its packument, or that it has no such package. */
 export type Known = { readonly kind: 'Found'; readonly packument: Packument } | { readonly kind: 'Absent' };

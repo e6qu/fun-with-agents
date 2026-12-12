@@ -47,6 +47,7 @@ export const PATHS = {
   typescript: 'host/typescript.js',
   typescriptLibrary: 'host/typescript-lib.json',
   agentWorker: 'agent.js',
+  installers: 'installers.js',
   page: 'page.js',
   frame: 'frame.html',
   frameScript: 'frame.js',

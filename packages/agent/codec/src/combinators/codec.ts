@@ -252,8 +252,6 @@ export function nonEmptyList<T>(item: Codec<T>): Codec<NonEmptyArray<T>> {
   );
 }
 
-// --- structures -------------------------------------------------------------
-//
 // The combinators below pair a field's codec with that field's value by key, at
 // run time. The compiler cannot follow that pairing through a generic mapped
 // type, so the internals work on an erased view and this file is the one place

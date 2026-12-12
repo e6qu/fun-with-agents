@@ -27,7 +27,6 @@ export function compileGrep(pattern: string, caseSensitive: boolean): Result<Gre
 export interface GrepProgress {
   /** Text after the last line break seen: the start of a line not yet complete. */
   readonly carry: string;
-  /** Lines completed so far. */
   readonly lines: number;
 }
 

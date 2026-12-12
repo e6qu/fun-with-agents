@@ -212,8 +212,6 @@ import {
 import type { Codec } from '../combinators/codec.ts';
 import { parseError, readJson } from '../combinators/codec.ts';
 
-// --- branded values -----------------------------------------------------------
-
 export const actorId = brandedText(ActorId);
 export const sessionId = brandedText(SessionId);
 export const effectId = brandedText(EffectId);
@@ -242,8 +240,6 @@ const NO_TOKENS: TokenCount = (() => {
 export const microUsd = brandedInt(MicroUsd);
 export const count = brandedInt(Count);
 
-// --- shapes ---------------------------------------------------------------------
-
 const fieldShape: Codec<FieldShape> = fields<FieldShape>({
   name: string,
   shape: lazy(() => typeShape, { kind: 'Unknown' }),
@@ -262,8 +258,6 @@ export const typeShape: Codec<TypeShape> = tagged<TypeShape, 'kind'>('kind', {
   Union: { options: nonEmptyList(lazy(() => typeShape, { kind: 'Unknown' })) },
   Unknown: {},
 });
-
-// --- workspace --------------------------------------------------------------------
 
 const readRange: Codec<ReadRange> = tagged<ReadRange, 'kind'>('kind', {
   Whole: {},
@@ -461,8 +455,6 @@ const execSetting: Codec<Omit<ExecRequest, 'program'>> = fields<Omit<ExecRequest
   access: programAccess,
 });
 
-// --- egress -------------------------------------------------------------------------
-
 export const httpMethod = oneOf(HTTP_METHODS);
 export const httpsUrl: Codec<HttpsUrl> = fields<HttpsUrl>({ host: hostName, path: string, query: string });
 export const httpHeader: Codec<HttpHeader> = fields<HttpHeader>({ name: string, value: string });
@@ -527,8 +519,6 @@ export const egressOutcome: Codec<EgressOutcome> = tagged<EgressOutcome, 'kind'>
   TransportFailed: { detail: string, records: nonEmptyList(egressRecord) },
 });
 
-// --- briefs -----------------------------------------------------------------------------
-
 const briefContext: Codec<BriefContext> = tagged<BriefContext, 'kind'>('kind', {
   Note: { text: string },
   File: { path: workspacePath },
@@ -562,8 +552,6 @@ export const brief: Codec<Brief> = fields<Brief>({
   stepCap: count,
   budget: budgetShare,
 });
-
-// --- workflows -------------------------------------------------------------------------------
 
 export const nodeId = brandedText(NodeId);
 
@@ -601,15 +589,13 @@ export const workflow: Codec<Workflow> = {
     const spec = workflowSpec.read(input, path);
     if (!spec.ok) return spec;
     const checked = parseWorkflow(spec.value);
-    // The reason is our own sentence, not input to quote, so it is given whole.
+    // `found` is the harness's own sentence, not input to quote, so it is given whole.
     return checked.ok ? checked : { ok: false, error: { path, expected: 'a valid workflow graph', found: describeWorkflowError(checked.error) } };
   },
   encode: (value) => workflowSpec.encode(value),
 };
 
 const taskInput: Codec<TaskInput> = fields<TaskInput>({ name: string, from: string, content: payload });
-
-// --- plans (20.8) -------------------------------------------------------------------------------
 
 const planTask: Codec<PlanTask> = fields<PlanTask>({
   id: nodeId,
@@ -624,8 +610,6 @@ const planTask: Codec<PlanTask> = fields<PlanTask>({
 export const plan: Codec<Plan> = fields<Plan>({ tasks: nonEmptyList(planTask), concurrency: count, budget: budgetShare });
 
 const releasedTask: Codec<ReleasedTask> = fields<ReleasedTask>({ task: nodeId, base: nodeBase });
-
-// --- tools -------------------------------------------------------------------------------
 
 const fileOp: Codec<FileOp> = tagged<FileOp, 'kind'>('kind', {
   Read: { path: workspacePath, range: readRange },
@@ -684,8 +668,6 @@ export const toolDescriptor: Codec<ToolDescriptor> = fields<ToolDescriptor>({
   loading: oneOf(['Upfront', 'Deferred']),
 });
 
-// --- model ----------------------------------------------------------------------------------
-
 export const providerName = oneOf(['anthropic', 'openai']);
 
 const modelPricing: Codec<ModelPricing> = fields<ModelPricing>({
@@ -734,8 +716,6 @@ const modelFailure: Codec<ModelFailure> = tagged<ModelFailure, 'kind'>('kind', {
   ResponseUnparseable: { path: string, expected: string, found: string },
   UnsupportedCapability: { capability: string },
 });
-
-// --- hooks ------------------------------------------------------------------------------------
 
 export const hookPoint = oneOf(HOOK_POINTS);
 const hookRef: Codec<HookRef> = fields<HookRef>({ point: hookPoint, hook: hookName });
@@ -825,8 +805,6 @@ const hookAnswer: Codec<HookAnswer> = tagged<HookAnswer, 'kind'>('kind', {
   TimedOut: {},
   Unavailable: { detail: string },
 });
-
-// --- decisions (section 27) ---------------------------------------------------------------------
 
 export const probability: Codec<Probability> = refine(number, Probability.parse, (value) => value);
 
@@ -938,8 +916,6 @@ const decisionReport: Codec<DecisionReport> = tagged<DecisionReport, 'kind'>('ki
 
 const aheadDecision: Codec<AheadDecision> = fields<AheadDecision>({ hook: hookName, report: decisionReport });
 
-// --- policy -----------------------------------------------------------------------------------
-
 export const extensionNeed: Codec<ExtensionNeed> = tagged<ExtensionNeed, 'kind'>('kind', {
   Tool: { tool: string },
   Path: { prefix: workspacePath, access: oneOf(['Read', 'ReadWrite']) },
@@ -963,8 +939,6 @@ export const denial: Codec<Denial> = tagged<Denial, 'kind'>('kind', {
   ExtensionNeedsExceedPolicy: { extension: string, role: roleName, need: extensionNeed },
   ToolNotAllowedBySkill: { tool: string, skills: nonEmptyList(string) },
 });
-
-// --- protocol ---------------------------------------------------------------------------------
 
 export const priority = oneOf(['Interrupt', 'Next', 'Later']);
 
@@ -1155,8 +1129,6 @@ export const effect: Codec<Effect> = fields<Effect>({
   deadlineMs: count,
   body: effectBody,
 });
-
-// --- events and state ---------------------------------------------------------------------------
 
 const boundName = oneOf([
   'ModelTurnsPerUserTurn',
@@ -1616,8 +1588,6 @@ export function upgradedEffectText(text: string, version: number): string {
 /** The oldest wire version: what text that records none is taken to be. */
 export const OLDEST_WIRE_VERSION = 1;
 
-// --- the session directory actor ---------------------------------------------------------------------
-
 export const conversationEntry: Codec<ConversationEntry> = fields<ConversationEntry>({
   id: actorId,
   conversation: oneOf(['Agent', 'Workflow', 'Directory', 'ProjectMemory']),
@@ -1651,8 +1621,6 @@ export const directoryMessage: Codec<DirectoryMessage> = tagged<DirectoryMessage
   Resumed: { at: millis, unanswered: list(effectId) },
   EffectFailed: { at: millis, effect: effectId, failure: effectFailure },
 });
-
-// --- the workflow actor ---------------------------------------------------------------------------------
 
 export { taskInput, taskResult };
 

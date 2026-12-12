@@ -25,8 +25,6 @@ export const RUNNER: string = String.raw`function (sandbox) {
     return 'threw ' + sandbox.inspect(error);
   }
 
-  // --- the tree --------------------------------------------------------------------------
-
   function newSuite(name, parent, flavor, options) {
     return { kind: 'suite', name: name, parent: parent, flavor: flavor, children: [], hooks: { before: [], after: [], beforeEach: [], afterEach: [] },
       skip: options.skip === true || typeof options.skip === 'string' || options.todo === true || typeof options.todo === 'string',
@@ -96,8 +94,6 @@ export const RUNNER: string = String.raw`function (sandbox) {
     if (phase === 'run' && running !== null && running.subHooks !== undefined) { running.subHooks[kind].push(hook); return; }
     current.hooks[kind].push(hook);
   }
-
-  // --- waiting for a test, a hook or a body ----------------------------------------------
 
   function timeoutError(ms) {
     var error = new Error('Timeout of ' + ms + 'ms exceeded: it did not end in that time, on the run\'s virtual clock');
@@ -196,8 +192,6 @@ export const RUNNER: string = String.raw`function (sandbox) {
     return self;
   }
 
-  // --- building the suites whose bodies are async ----------------------------------------
-
   async function build(suite) {
     if (suite.build !== null || suite.pending !== null) {
       var outer = current;
@@ -221,8 +215,6 @@ export const RUNNER: string = String.raw`function (sandbox) {
     }
     for (var i = 0; i < suite.children.length; i++) if (suite.children[i].kind === 'suite') await build(suite.children[i]);
   }
-
-  // --- running --------------------------------------------------------------------------
 
   function anyOnly(node) {
     if (node.flavor !== 'node' && node.only) return true;

@@ -15,7 +15,7 @@
 // allows (the agent-writable list) matches exactly. Deny beats allow, so the
 // difference can only protect more.
 //
-// Pure, and importing nothing: CI loads this file from the base branch with no
+// Pure, and importing nothing: CI loads this file from the base commit with no
 // dependency installed (`scripts/check-protected-paths.ts`).
 
 /** Matches one segment against a segment pattern in which `*` is any run of characters. */
@@ -181,13 +181,11 @@ export function patternProblem(pattern: string): string | undefined {
   return undefined;
 }
 
-// --- the agent-writable list (18.4) ------------------------------------------------------
-
 /**
  * Whether the agent may write a repository path: a pattern of `writable`
  * covers it exactly and no pattern of `denied` covers it in any letter case.
- * Deny beats allow, and a path on
- * neither list is not writable: a new path needs the owner until it is classified.
+ * Deny beats allow, and a path on neither list is not writable: a new path
+ * needs the owner until it is classified.
  */
 export function agentMayWrite(writable: readonly string[], denied: readonly string[], segments: readonly string[]): boolean {
   if (denied.some((pattern) => protectsSegments(pattern, segments))) return false;

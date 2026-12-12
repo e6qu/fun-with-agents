@@ -1,21 +1,8 @@
-// The web client as `fwa serve` sends it, checked for accessibility in
-// Chromium (DESIGN 32.2, UI2, UI3, the third review's A1 to A15): axe finds no
-// WCAG 2.2 AA violation in any part of the workbench, in the light or the dark
-// scheme, at 1280 and at 320 pixels, with a tooltip, the hover card, the usage
-// popover, a phone's sheet and a dialog shown; the keyboard reaches every
-// control in order, shows where the focus is, with a ring of 3:1, and is never
-// trapped; F6 moves between the regions and the shortcuts move the focus to
-// what they open; the centre's tabs, the agent tree, the file tree, the graph
-// and the jump-to box answer the keys of their patterns; the theme button
-// cycles the themes and the choice is kept and applied before the first paint,
-// under the page's own content security policy; and the checks axe does not
-// make hold: target sizes (on a touch screen too), text spacing, text at 200%,
-// and no hidden control the keyboard reaches.
-//
-// The session is a real one, run by the scripted model: a program run, a
-// file, and a workflow of two nodes, so that every part has something in it;
-// the agent's last reply is Markdown, so that its prose is checked too. The
-// last test fails a turn, for the notice that says so.
+// The web client as `fwa serve` sends it, checked for accessibility in Chromium (32.2, UI2, UI3, the third
+// review's A1 to A15), with axe and with the checks axe does not make. The session is a real one, run by the
+// scripted model: a program run, a file, and a workflow of two nodes, so that every part has something in it;
+// the agent's last reply is Markdown, so that its prose is checked too. The last test fails a turn, for the
+// notice that says so.
 
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';

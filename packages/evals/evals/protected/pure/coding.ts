@@ -303,7 +303,6 @@ function prelude(repository: CodingRepository): string {
 export interface CheckInputs {
   /** The texts of the files the checks name, by name. */
   readonly beside: ReadonlyMap<string, string>;
-  /** The starting state's files. */
   readonly start: FileSet;
 }
 
@@ -387,8 +386,6 @@ export function checkDefinition(task: CodingTaskDefinition, repositories: Coding
   return ok(repository);
 }
 
-// --- another agent on the same tasks -------------------------------------------------------
-
 /** A variable of another agent's environment, with placeholders. */
 export interface AgentVariable {
   readonly name: string;
@@ -442,8 +439,6 @@ export function fillPlaceholders(text: string, values: PlaceholderValues): Resul
   });
   return failure === undefined ? ok(filled) : err(failure);
 }
-
-// --- the estimate ----------------------------------------------------------------------------
 
 /** One task and arm of a planned evaluation, with what each run is expected to use and may use at most. */
 export interface PlannedRuns {
@@ -504,8 +499,6 @@ export function withinBudget(made: Estimate): Result<string, string> {
   if (made.expected > made.budget) return err(`the estimate, ${dollars(made.expected)}, is over the configured budget of ${dollars(made.budget)} (evaluation.spendBudget): raise the budget, or run fewer tasks, runs or arms`);
   return ok(`the estimate is within the budget (${dollars(made.expected)} of ${dollars(made.budget)})`);
 }
-
-// --- the report ------------------------------------------------------------------------------
 
 /** What the report says of each task: its kind, its set, and for each arm the runs solved and the checks that failed. */
 export function renderCodingReport(records: readonly ResultRecord[], tasks: readonly { readonly id: string; readonly kind: CodingKind; readonly repository: string; readonly set: TaskSet }[]): string {

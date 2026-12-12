@@ -223,7 +223,7 @@ export function filePatch(file: PatchFile): string {
   return out + hunks;
 }
 
-// --- what changed between two layers, as `fwa diff`, the turn diffs and the `diff` tool show it ---
+// What changed between two layers, as `fwa diff`, the turn diffs and the `diff` tool show it.
 
 /** One changed file, by its path under the working directory, with both sides' content. */
 export interface FilePair {

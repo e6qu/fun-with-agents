@@ -121,7 +121,6 @@ for (const [scheme, width] of [['light', 1280], ['dark', 320]] as const) {
   });
 }
 
-/** Where the focused element is in the window. */
 const FOCUSED_BOX = `(() => {
   const box = document.activeElement.getBoundingClientRect();
   return { top: box.top, bottom: box.bottom, height: window.innerHeight };
@@ -153,7 +152,6 @@ for (const width of [1440, 390]) {
 
 test('32.2: the demo is chosen and started with the keyboard alone, with the focus shown at every stop', { timeout: 300_000 }, async () => {
   const page = await demo.open();
-  // The gate puts the focus on its first choice.
   assert.equal((await focused(page)).id, 'demo-mode-scripted');
   // The arrow keys move the choice, as radio buttons do; the key's fields appear with it.
   await page.keyboard.press('ArrowDown');

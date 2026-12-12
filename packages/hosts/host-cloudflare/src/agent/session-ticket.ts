@@ -14,7 +14,6 @@ function key(token: string, usage: 'sign' | 'verify'): Promise<CryptoKey> {
   return crypto.subtle.importKey('raw', new TextEncoder().encode(token), { name: 'HMAC', hash: 'SHA-256' }, false, [usage]);
 }
 
-/** The ticket for the session `name`, made with the client token. */
 export async function sessionTicket(token: string, name: string): Promise<string> {
   return client.encodeSessionTicket(new Uint8Array(await crypto.subtle.sign('HMAC', await key(token, 'sign'), client.sessionTicketMessage(name))));
 }

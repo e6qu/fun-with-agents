@@ -19,7 +19,7 @@ import type { ExecRequest, FileChange, FsReply, FsRequest, ProcessEnd, Workspace
 import type { ImageRef } from '../domain/images.ts';
 import type { Option } from '../base/result.ts';
 
-/** Mailbox priority (8.3): interrupt, next, later. */
+/** Mailbox priority (8.3). */
 export type Priority = 'Interrupt' | 'Next' | 'Later';
 
 /** Who made a tool call (8.1). */
@@ -28,8 +28,10 @@ export type CallRef =
   | { readonly kind: 'Code'; readonly execution: ExecutionId; readonly index: number; readonly argHash: Sha256 }
   | { readonly kind: 'System'; readonly purpose: SystemPurpose; readonly index: number };
 
-/** Why the core itself made a call: nothing the model asked for. */
-/** `TurnSnapshot` seals a root agent's layer as a turn opens, so the session can be rewound to it (30.4). */
+/**
+ * Why the core itself made a call: nothing the model asked for. `TurnSnapshot`
+ * seals a root agent's layer as a turn opens, so the session can be rewound to it (30.4).
+ */
 export type SystemPurpose = 'ProjectInstructions' | 'MemoryIndex' | 'PlanFile' | 'SkillIndex' | 'AcceptanceCheck' | 'TurnSnapshot';
 
 export function callKey(ref: CallRef): string {

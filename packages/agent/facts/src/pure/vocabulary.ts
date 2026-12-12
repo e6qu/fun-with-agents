@@ -68,8 +68,6 @@ export function registerPredicate(vocabulary: Vocabulary, predicate: Predicate):
   return ok({ predicates });
 }
 
-// --- seed vocabulary ----------------------------------------------------------
-
 function seed(
   name: string,
   description: string,

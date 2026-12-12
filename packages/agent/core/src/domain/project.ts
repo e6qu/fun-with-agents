@@ -8,8 +8,6 @@ import { WorkspacePath as Path } from '../base/brand.ts';
 import { err, ok } from '../base/result.ts';
 import type { NonEmptyArray, Result } from '../base/result.ts';
 
-// --- instruction files ------------------------------------------------------------------------
-
 /**
  * Which instruction files are looked for by name (30.2). `WalkUp` looks in the
  * working directory and in every directory above it up to `root`, which is the
@@ -54,8 +52,6 @@ export function instructionLabel(path: WorkspacePath): string {
   return `Project instructions from ${path}, for work under ${Path.parent(path)}; where files disagree, the one in the deeper directory applies`;
 }
 
-// --- skills in use ----------------------------------------------------------------------------
-
 /**
  * The tools a loaded skill lets its agent use (30.2): all its role holds, or
  * only those named in its `allowed-tools`. Never more than the role holds: a
@@ -91,8 +87,6 @@ export const SKILL_TOOLS: readonly string[] = ['skill_index', 'skill_load'];
 export function scopeAllows(scope: SkillScope, tool: string): boolean {
   return scope.kind === 'Unscoped' || SKILL_TOOLS.includes(tool) || scope.tools.some((allowed) => allowed === tool);
 }
-
-// --- prompt templates -------------------------------------------------------------------------
 
 /**
  * Where prompt templates are kept (30.2): none, or a workspace directory whose

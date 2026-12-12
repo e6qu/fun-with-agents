@@ -79,8 +79,6 @@ export function withHooksFile(config: Config, read: HooksFileReader): Result<Con
   return ok({ ...config, hooks: [...config.hooks, ...hooks.value] });
 }
 
-// --- the file's form ---------------------------------------------------------------------------
-
 /** The file's events and the points they are (26.4). An event not here has no point in this design. */
 const EVENTS: readonly (readonly [string, HookPoint])[] = [
   ['PreToolUse', 'BeforeToolCall'],

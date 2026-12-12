@@ -2,8 +2,8 @@
 // workspaces grouped as the side bar lists them. Each is listed once. Pinned
 // comes first: the pinned workspaces, each with its sessions, and the pinned
 // sessions, wherever they are. Then the other workspaces with their sessions,
-// then the sessions with a sandbox of their own. Sessions are listed most recent
-// first.
+// then the sessions with a sandbox of their own. Sessions are listed most
+// recent first.
 
 import { client } from '@fwa/codec';
 

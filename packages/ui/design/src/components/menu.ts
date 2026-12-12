@@ -19,8 +19,6 @@ function placeBeside(box: HTMLElement, anchor: DOMRect): void {
   box.style.top = `${Math.round(Math.max(GAP, top))}px`;
 }
 
-// --- the menu button ---------------------------------------------------------------------------------------
-
 export interface MenuItem {
   readonly id: string;
   readonly label: string;
@@ -161,8 +159,6 @@ export class MenuButton {
   }
 }
 
-// --- the popover -------------------------------------------------------------------------------------------
-
 /**
  * A non-modal popover anchored to its trigger (`aria-expanded`,
  * `aria-controls`): a click on the trigger opens and closes it, the focus
@@ -237,8 +233,6 @@ export class Popover {
     this.element.style.top = `${Math.round(Math.max(GAP, top))}px`;
   }
 }
-
-// --- the hover card ----------------------------------------------------------------------------------------
 
 export interface CardFacts {
   readonly title: string;

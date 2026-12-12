@@ -1,8 +1,9 @@
 // The site (DESIGN 32.4, UI2, UI3) in Chromium: the presentation page and a
 // document with diagrams have no WCAG 2.2 AA violation in either theme, wide or
 // at 320 pixels; they can be crossed with the keyboard with the focus always
-// shown; the theme button is at the top right and works; and every diagram is drawn with its text
-// alternative, and drawn again in the colours of a theme the reader picks.
+// shown; the theme button is at the top right and works; and every diagram is
+// drawn with its text alternative, and drawn again in the colours of a theme
+// the reader picks.
 //
 // The site is built into a temporary directory and served under a path of its
 // own, as GitHub Pages serves it, through Playwright's routing; each page runs
@@ -28,7 +29,7 @@ const TYPES: ReadonlyMap<string, string> = new Map([
   ['.png', 'image/png'],
 ]);
 
-/** The pages checked: the presentation page, and the document with the most diagrams. */
+/** The pages checked: the presentation page, and a document with diagrams. */
 const PAGES = ['index.html', 'docs/harness.html'] as const;
 
 let work: string;

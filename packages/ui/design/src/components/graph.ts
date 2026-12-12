@@ -128,7 +128,6 @@ export class GraphView {
     }
   }
 
-  /** Moves the focus to a box. */
   focus(id: string | undefined): void {
     if (id === undefined) return;
     const target = [...this.drawing.querySelectorAll<SVGGElement>('.fwa-graph-node')].find((node) => node.getAttribute('data-key') === id);

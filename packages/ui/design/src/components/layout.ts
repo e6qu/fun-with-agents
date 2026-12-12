@@ -5,8 +5,6 @@ import { rovingIndex } from '../pure/keys.ts';
 import { el, uid, visuallyHidden } from '../dom/dom.ts';
 import type { Child } from '../dom/dom.ts';
 
-// --- the split pane ----------------------------------------------------------------------------------------
-
 export interface SplitOptions {
   readonly first: HTMLElement;
   readonly second: HTMLElement;
@@ -122,8 +120,6 @@ export class SplitPane {
   }
 }
 
-// --- the toolbar -------------------------------------------------------------------------------------------
-
 /**
  * A row of controls (WAI-ARIA APG toolbar): one stop in the tab order, the
  * arrows, Home and End move between the controls.
@@ -152,8 +148,6 @@ export function toolbar(label: string, controls: readonly HTMLElement[]): HTMLEl
   });
   return bar;
 }
-
-// --- the data table ----------------------------------------------------------------------------------------
 
 export interface Column {
   readonly key: string;
@@ -199,8 +193,6 @@ export function dataTable(caption: string, columns: readonly Column[], rows: rea
 export function tableScroller(table: HTMLElement, label: string): HTMLElement {
   return el('div', { class: 'fwa-table-scroll', role: 'region', 'aria-label': label, tabindex: '0' }, table);
 }
-
-// --- form fields -------------------------------------------------------------------------------------------
 
 export interface FieldOptions {
   readonly label: string;

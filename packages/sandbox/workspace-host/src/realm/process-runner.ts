@@ -51,7 +51,6 @@ export interface ProcessRunnerOptions {
   readonly after: (delayMs: number, fire: () => void) => () => void;
   /** A program's turn has come and it starts to run; its time limit counts from now. */
   readonly started: (execution: ExecutionId) => void;
-  /** A running program asks for a tool call. */
   readonly hostCall: (execution: ExecutionId, index: number, tool: string, args: Payload) => void;
   /** The engine stack given to QuickJS programs. */
   readonly stackBytes: number;

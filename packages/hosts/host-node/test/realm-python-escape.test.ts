@@ -1,7 +1,7 @@
 // H1 of the security review: Pyodide hands a Python program real JavaScript objects of
 // the realm process, and their constructors reach Function. With code generation from
 // text allowed, a program could plant code that ran during later programs, other
-// agents' included, with their grants. The realm now runs with code generation
+// agents' included, with their grants. The realm runs with code generation
 // disallowed; this holds that, and says what a program can still touch.
 
 import assert from 'node:assert/strict';

@@ -2,6 +2,14 @@
   "revision": 1,
   "candidates": [
     {
+      "name": "more-itertools/more-itertools",
+      "remote": "https://github.com/more-itertools/more-itertools",
+      "commit": "a54fa18cd4c8be04382216eb026ec686fda69e3d",
+      "command": "install pytest; install -e repo; run_python: sys.path[:0] = [\"/workspace/repo\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"tests\"])",
+      "tests": 779,
+      "ms": 38311
+    },
+    {
       "name": "pallets/itsdangerous",
       "remote": "https://github.com/pallets/itsdangerous",
       "commit": "672971d66a2ef9f85151e53283113f33d642dabd",
@@ -26,12 +34,36 @@
       "ms": 3663
     },
     {
+      "name": "benjaminp/six",
+      "remote": "https://github.com/benjaminp/six",
+      "commit": "c8e394065cd541a16c040515dc0afb85cf22a7c3",
+      "command": "install pytest; install -e repo; run_python: sys.path[:0] = [\"/workspace/repo\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"test_six.py\"])",
+      "tests": 198,
+      "ms": 4735
+    },
+    {
+      "name": "kjd/idna",
+      "remote": "https://github.com/kjd/idna",
+      "commit": "afd11ea4d4be2164a64a948dfc335f478495f864",
+      "command": "install pytest; install -e repo; run_python: sys.path[:0] = [\"/workspace/repo\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"tests\"])",
+      "tests": 6477,
+      "ms": 29358
+    },
+    {
       "name": "pypa/packaging",
       "remote": "https://github.com/pypa/packaging",
       "commit": "7ca67dc89c204fd4773793da8d9cfb38b738ea07",
       "command": "install pytest pretend tomli-w hypothesis pip; install -e repo; run_python: sys.path[:0] = [\"/workspace/repo/src\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"tests\"])",
       "tests": 64211,
       "ms": 75075
+    },
+    {
+      "name": "tkem/cachetools",
+      "remote": "https://github.com/tkem/cachetools",
+      "commit": "e1d6511a04d61a819c61691965b5bbdc7511418c",
+      "command": "install pytest; install -e repo; run_python: sys.path[:0] = [\"/workspace/repo/src\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"tests\"])",
+      "tests": 500,
+      "ms": 5433
     },
     {
       "name": "arrow-py/arrow",
@@ -56,6 +88,14 @@
       "command": "install pytest; install -e repo; run_python: sys.path[:0] = [\"/workspace/repo\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"test\"])",
       "tests": 180,
       "ms": 6384
+    },
+    {
+      "name": "networkx/networkx",
+      "remote": "https://github.com/networkx/networkx",
+      "commit": "c53aed5e4a7c574112b957a0eb6b49d98cddb3dd",
+      "command": "install pytest numpy scipy; install -e repo; run_python: sys.path[:0] = [\"/workspace/repo\"]; os.chdir('/workspace/repo'); pytest.main([\"-p\",\"no:cacheprovider\",\"--capture=sys\",\"-qq\",\"--tb=no\",\"--no-header\",\"--continue-on-collection-errors\",\"networkx\"])",
+      "tests": 10011,
+      "ms": 385651
     },
     {
       "name": "uuidjs/uuid",

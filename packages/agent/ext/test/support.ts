@@ -139,8 +139,6 @@ export function text(bytes: Uint8Array): string {
   return decoded.text;
 }
 
-// --- a workspace in memory ----------------------------------------------------------------
-
 export const path = (value: string): WorkspacePath => must(WorkspacePath.parse(value));
 
 export interface FakeWorkspace {

@@ -31,7 +31,6 @@ function isRecord(value: unknown): value is { readonly [key: string]: unknown } 
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Reads back a reasoning item this adapter stored. */
 function reasoningItem(content: Payload): ResponseInputItem | undefined {
   let raw: unknown;
   try {
@@ -112,9 +111,18 @@ function toolsOf(request: ModelRequest): FunctionTool[] {
   });
 }
 
-function tokens(value: number): TokenCount {
-  if (TokenCount.is(value)) return value;
-  throw new Error(`the API reported a malformed token count: ${value}`);
+/** What the vendor sent where something else was expected, short enough to keep. */
+function shown(value: unknown): string {
+  const text = typeof value === 'string' ? value : (JSON.stringify(value) ?? String(value));
+  return text.length > 80 ? `${text.slice(0, 80)}…` : text;
+}
+
+function unparseable(path: string, expected: string, found: unknown): Result<never, ModelFailure> {
+  return err({ kind: 'ResponseUnparseable', path, expected, found: shown(found) });
+}
+
+function count(value: unknown, path: string): Result<TokenCount, ModelFailure> {
+  return typeof value === 'number' && TokenCount.is(value) ? ok(value) : unparseable(path, 'a token count', value);
 }
 
 const CUT_OFF = 'the response ended before this call was complete, so it was not run';
@@ -138,73 +146,132 @@ function failedStatus(code: string): number {
   }
 }
 
-function parseResponse(response: ApiResponse, context: ModelCallContext): Result<AssistantMessage, ModelFailure> {
-  if (response.status === 'failed') {
-    const error = response.error;
-    // A failure that does not say what it was is taken as the server's.
-    if (error === null) return err({ kind: 'ProviderError', status: 500, detail: 'the response failed', retried: 0 });
-    return err({ kind: 'ProviderError', status: failedStatus(error.code), detail: `${error.code}: ${error.message}`, retried: 0 });
+function failure(error: unknown): Result<never, ModelFailure> {
+  // A failure that does not say what it was is taken as the server's.
+  if (error === null || error === undefined) return err({ kind: 'ProviderError', status: 500, detail: 'the response failed', retried: 0 });
+  if (!isRecord(error)) return unparseable('$.error', "the failure's code and message", error);
+  const code = error['code'];
+  const message = error['message'];
+  if (typeof code !== 'string') return unparseable('$.error.code', 'text', code);
+  if (typeof message !== 'string') return unparseable('$.error.message', 'text', message);
+  return err({ kind: 'ProviderError', status: failedStatus(code), detail: `${code}: ${message}`, retried: 0 });
+}
+
+type Item = { readonly [key: string]: unknown };
+
+/** A message item's content parts, each with its type checked. */
+function contentOf(item: Item): Result<readonly Item[], ModelFailure> {
+  const content = item['content'];
+  if (!Array.isArray(content)) return unparseable('$.output[].content', 'a list', content);
+  const parts: Item[] = [];
+  for (const part of content) {
+    if (!isRecord(part)) return unparseable('$.output[].content[]', 'a content part', part);
+    const type = part['type'];
+    if (type !== 'output_text' && type !== 'refusal') return unparseable('$.output[].content[].type', 'output_text or refusal', type);
+    const text = part[type === 'output_text' ? 'text' : 'refusal'];
+    if (typeof text !== 'string') return unparseable(`$.output[].content[].${type === 'output_text' ? 'text' : 'refusal'}`, 'text', text);
+    parts.push(part);
   }
-  if (response.status !== 'completed' && response.status !== 'incomplete') {
-    return err({ kind: 'ResponseUnparseable', path: '$.status', expected: 'completed or incomplete', found: String(response.status) });
+  return ok(parts);
+}
+
+/** The usage as the core counts it: the vendor's input count includes the tokens read from the cache and those written to it, which are priced apart. */
+function usageOf(usage: unknown): Result<AssistantMessage['usage'], ModelFailure> {
+  if (!isRecord(usage)) return unparseable('$.usage', 'token usage', usage);
+  const input = count(usage['input_tokens'], '$.usage.input_tokens');
+  if (!input.ok) return input;
+  const output = count(usage['output_tokens'], '$.usage.output_tokens');
+  if (!output.ok) return output;
+  const details = usage['input_tokens_details'];
+  if (!isRecord(details)) return unparseable('$.usage.input_tokens_details', 'the input token details', details);
+  const cached = count(details['cached_tokens'], '$.usage.input_tokens_details.cached_tokens');
+  if (!cached.ok) return cached;
+  // Left out where nothing was written, whatever the SDK's type says; read as `openAICache` reads it for the decision service.
+  const reportedWritten = details['cache_write_tokens'];
+  const written = count(reportedWritten === undefined ? 0 : reportedWritten, '$.usage.input_tokens_details.cache_write_tokens');
+  if (!written.ok) return written;
+  const uncached = input.value - cached.value - written.value;
+  if (!TokenCount.is(uncached)) {
+    return err({ kind: 'ResponseUnparseable', path: '$.usage.input_tokens_details', expected: 'cached and written tokens within the input tokens', found: `${cached.value} + ${written.value} of ${input.value}` });
+  }
+  return ok({ input: uncached, output: output.value, cacheRead: cached.value, cacheWrite: written.value });
+}
+
+/** The SDK's final response, read as what it is: the vendor's JSON, which the SDK's types do not check. */
+function parseResponse(response: unknown, context: ModelCallContext): Result<AssistantMessage, ModelFailure> {
+  if (!isRecord(response)) return unparseable('$', 'a response', response);
+  const status = response['status'];
+  if (status === 'failed') return failure(response['error']);
+  if (status !== 'completed' && status !== 'incomplete') return unparseable('$.status', 'completed or incomplete', status);
+  const output = response['output'];
+  if (!Array.isArray(output)) return unparseable('$.output', 'a list', output);
+  const items: Item[] = [];
+  for (const item of output) {
+    if (!isRecord(item)) return unparseable('$.output[]', 'an output item', item);
+    items.push(item);
   }
   // A refusal may come after a call in the output, so it is looked for first: no call of a refused response is run.
   let refusal = '';
-  for (const item of response.output) {
-    if (item.type !== 'message') continue;
-    for (const content of item.content) if (content.type === 'refusal') refusal = content.refusal;
+  for (const item of items) {
+    if (item['type'] !== 'message') continue;
+    const content = contentOf(item);
+    if (!content.ok) return content;
+    for (const part of content.value) if (part['type'] === 'refusal' && typeof part['refusal'] === 'string') refusal = part['refusal'];
   }
-  const complete = response.status === 'completed' && refusal === '';
+  const complete = status === 'completed' && refusal === '';
   const parts: AssistantPart[] = [];
   let calls = 0;
-  for (const item of response.output) {
-    switch (item.type) {
-      case 'message':
-        for (const content of item.content) if (content.type === 'output_text') parts.push({ kind: 'Text', text: content.text });
+  for (const item of items) {
+    switch (item['type']) {
+      case 'message': {
+        const content = contentOf(item);
+        if (!content.ok) return content;
+        for (const part of content.value) if (part['type'] === 'output_text' && typeof part['text'] === 'string') parts.push({ kind: 'Text', text: part['text'] });
         break;
+      }
       case 'function_call': {
-        const call = CallId.parse(item.call_id);
-        if (!call.ok) return err({ kind: 'ResponseUnparseable', path: '$.output[].call_id', expected: call.error.expected, found: item.call_id });
-        const args = jsonPayload(item.arguments);
+        const id = item['call_id'];
+        const name = item['name'];
+        const text = item['arguments'];
+        if (typeof id !== 'string') return unparseable('$.output[].call_id', 'text', id);
+        const call = CallId.parse(id);
+        if (!call.ok) return err({ kind: 'ResponseUnparseable', path: '$.output[].call_id', expected: call.error.expected, found: call.error.found });
+        if (typeof name !== 'string') return unparseable('$.output[].name', 'text', name);
+        if (typeof text !== 'string') return unparseable('$.output[].arguments', 'text', text);
+        const args = jsonPayload(text);
         // A call inside a response that was cut off may be incomplete, and one inside a refusal was not meant. Neither is run.
-        const invocation = complete ? context.parseToolCall(item.name, args) : ({ kind: 'Invalid', tool: item.name, args, problem: refusal === '' ? CUT_OFF : REFUSED } as const);
-        parts.push({ kind: 'ToolUse', call: call.value, name: item.name, args, invocation });
+        const invocation = complete ? context.parseToolCall(name, args) : ({ kind: 'Invalid', tool: name, args, problem: refusal === '' ? CUT_OFF : REFUSED } as const);
+        parts.push({ kind: 'ToolUse', call: call.value, name, args, invocation });
         calls++;
         break;
       }
-      case 'reasoning':
+      case 'reasoning': {
+        const id = item['id'];
+        const encrypted = item['encrypted_content'];
+        if (typeof id !== 'string') return unparseable('$.output[].id', 'text', id);
+        if (encrypted !== null && encrypted !== undefined && typeof encrypted !== 'string') return unparseable('$.output[].encrypted_content', 'text', encrypted);
         // Stored opaquely and replayed unchanged (D24, 9.3).
-        parts.push({ kind: 'Reasoning', provider: 'openai', content: jsonPayload(JSON.stringify({ type: 'reasoning', id: item.id, encrypted_content: item.encrypted_content ?? null })) });
+        parts.push({ kind: 'Reasoning', provider: 'openai', content: jsonPayload(JSON.stringify({ type: 'reasoning', id, encrypted_content: encrypted ?? null })) });
         break;
+      }
       default:
-        return err({ kind: 'ResponseUnparseable', path: '$.output[].type', expected: 'message, function_call or reasoning', found: item.type });
+        return unparseable('$.output[].type', 'message, function_call or reasoning', item['type']);
     }
   }
 
   let stop: StopCause;
   if (refusal !== '') stop = { kind: 'Refusal', detail: refusal };
   else if (!complete) {
-    const reason = response.incomplete_details?.reason;
+    const details = response['incomplete_details'];
+    const reason = isRecord(details) ? details['reason'] : details;
     if (reason === 'content_filter') stop = { kind: 'Refusal', detail: 'content filter' };
     else if (reason === 'max_output_tokens') stop = { kind: 'MaxOutputTokens' };
-    else return err({ kind: 'ResponseUnparseable', path: '$.incomplete_details.reason', expected: 'max_output_tokens or content_filter', found: String(reason) });
+    else return unparseable('$.incomplete_details.reason', 'max_output_tokens or content_filter', reason);
   } else stop = calls > 0 ? { kind: 'ToolUse' } : { kind: 'EndTurn' };
 
-  const usage = response.usage;
-  if (usage === undefined) return err({ kind: 'ResponseUnparseable', path: '$.usage', expected: 'token usage', found: 'nothing' });
-  // The input count includes the tokens read from the cache and those written to it, which are priced apart.
-  const cached = usage.input_tokens_details.cached_tokens;
-  // Left out where nothing was written, whatever the SDK's type says; read as `openAICache` reads it for the decision service.
-  const reportedWritten: number | undefined = usage.input_tokens_details.cache_write_tokens;
-  const written = reportedWritten ?? 0;
-  if (cached + written > usage.input_tokens) {
-    return err({ kind: 'ResponseUnparseable', path: '$.usage.input_tokens_details', expected: 'cached and written tokens within the input tokens', found: `${cached} + ${written} of ${usage.input_tokens}` });
-  }
-  return ok({
-    parts,
-    stop,
-    usage: { input: tokens(usage.input_tokens - cached - written), output: tokens(usage.output_tokens), cacheRead: tokens(cached), cacheWrite: tokens(written) },
-  });
+  const usage = usageOf(response['usage']);
+  if (!usage.ok) return usage;
+  return ok({ parts, stop, usage: usage.value });
 }
 
 function failureOf(cause: unknown): ModelFailure {
@@ -241,6 +308,7 @@ export function openaiProvider(): ModelProvider {
       } catch (cause) {
         return err({ kind: 'UnsupportedCapability', capability: cause instanceof Error ? cause.message : 'tool definitions' });
       }
+      let response: ApiResponse;
       try {
         const stream = client.responses.stream(
           {
@@ -265,10 +333,11 @@ export function openaiProvider(): ModelProvider {
           { signal: context.signal, headers: { 'Idempotency-Key': context.idempotencyKey } },
         );
         stream.on('response.output_text.delta', (event) => context.onDelta(event.delta));
-        return parseResponse(await stream.finalResponse(), context);
+        response = await stream.finalResponse();
       } catch (cause) {
         return err(failureOf(cause));
       }
+      return parseResponse(response, context);
     },
   };
 }

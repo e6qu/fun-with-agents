@@ -338,7 +338,7 @@ test('17.2, D19: nothing runs as the candidate\'s user while it can still read t
   const closed = steps.indexOf("Close the default branch's checkout to that user");
   const installed = steps.indexOf("Install the candidate's dependencies as that user");
   assert.ok(closed >= 0 && installed >= 0);
-  // The install has the network and, before this order, could read the held-out tasks and the graders.
+  // The install has the network: run before the checkout is closed, it could read the held-out tasks and the graders.
   assert.ok(closed < installed, 'the checkout is closed before the candidate is installed');
   // pnpm otherwise runs the version the candidate's package.json names, fetched for the purpose: code of the candidate's choosing.
   const runsAsCandidate = workflow.split('\n').filter((line) => line.includes('sudo -u "$CANDIDATE_USER"') && line.includes(' pnpm '));

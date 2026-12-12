@@ -50,8 +50,6 @@ export function patchExistingPaths(patch: FilePatch): readonly WorkspacePath[] {
   }
 }
 
-// --- parsing ---------------------------------------------------------------------------------
-
 const DEV_NULL = '/dev/null';
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
@@ -256,8 +254,6 @@ function toFilePatch(pending: Pending, resolve: (path: string) => Result<Workspa
   if (first === undefined) return err(`the entry for ${from.value} has no hunks: it changes nothing`);
   return ok({ kind: 'Modify', path: from.value, hunks: [first, ...rest] });
 }
-
-// --- applying --------------------------------------------------------------------------------
 
 export interface HunkFailure {
   /** 1-based, in the order the file's entry lists its hunks. */

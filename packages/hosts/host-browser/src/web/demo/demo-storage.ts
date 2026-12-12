@@ -56,7 +56,6 @@ const RECORD = 'current';
 /** The demo's first session: the one it kept when it kept one. */
 export const FIRST_SESSION = 'main';
 
-/** Where one session is kept. */
 export interface SessionPlace {
   readonly name: string;
   /** Its record in localStorage. */
@@ -195,7 +194,6 @@ async function forgetLog(place: SessionPlace): Promise<void> {
   }
 }
 
-/** What this browser holds of a session. */
 export async function readStored(place: SessionPlace): Promise<Found> {
   const text = readLocal(place.recordKey);
   const [log, workspace] = await Promise.all([hasLog(place), readWorkspace(place)]);
@@ -232,7 +230,6 @@ async function secretsDirectory(): Promise<FileSystemDirectoryHandle | undefined
   }
 }
 
-/** Whether a key is remembered on this device under `name`. */
 export async function isRemembered(name: string): Promise<boolean> {
   const directory = await secretsDirectory();
   if (directory === undefined) return false;
@@ -256,7 +253,7 @@ export async function forgetKey(vendor: DemoVendor): Promise<void> {
   }
 }
 
-/** The workspace ID stored with a remembered Claude key, or nothing. */
+/** The workspace ID stored with a remembered Claude key, or empty. */
 export function rememberedWorkspaceId(): string {
   return readLocal(WORKSPACE_ID_KEY) ?? '';
 }
@@ -358,9 +355,7 @@ export function workspaceKeeper(place: SessionPlace, record: SessionRecord, limi
   };
 }
 
-// --- the list of sessions (design 32.6) ---------------------------------------------------------------------
-
-/** What the list says of a session: what its log holds is the agent's, and the page does not read it. */
+/** What the list of sessions (32.6) says of a session: what its log holds is the agent's, and the page does not read it. */
 export interface ListedSession {
   readonly name: string;
   /** The start of the first message the visitor sent it, or empty. */

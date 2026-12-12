@@ -77,8 +77,7 @@ function announce(text: string): void {
  * The theme button (DESIGN 32.1): one button that shows the icon of the
  * choice in force and, pressed, moves to the next choice: system, light, dark,
  * and system again. Its name and its tooltip say the choice, and the change
- * is said politely. Every theme button on the page shows
- * the same choice.
+ * is said politely. Every theme button on the page shows the same choice.
  */
 export function themeButton(): HTMLButtonElement {
   followOtherTabs();

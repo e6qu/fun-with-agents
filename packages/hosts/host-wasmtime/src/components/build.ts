@@ -34,7 +34,6 @@ export const ENTRIES = {
   realm: join(packageRoot, 'src/guest/realm.ts'),
 } as const;
 
-/** What a build wrote, and what it measured. */
 export interface Built {
   readonly agent: BuiltComponent;
   readonly realm: BuiltComponent;
@@ -113,7 +112,6 @@ async function bundle(entry: string): Promise<Uint8Array> {
   return file.contents;
 }
 
-/** One component as built: where it is, and the sizes of the bundled module and of the component. */
 export interface BuiltComponent {
   readonly path: string;
   readonly moduleBytes: number;

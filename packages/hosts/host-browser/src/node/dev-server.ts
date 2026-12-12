@@ -190,6 +190,7 @@ export async function startBrowserHost(options: BrowserHostOptions): Promise<Run
     ...sharedAppFiles(options.commit),
     [PATHS.page, { contentType: JS, body: built.page }],
     [PATHS.agentWorker, { contentType: JS, body: built.agent }],
+    [PATHS.installers, { contentType: JS, body: built.installers }],
     [PATHS.hookWorker, { contentType: JS, body: built.hooks }],
     [PATHS.boot, textFile(JSON_TYPE, bootInfo.encode({ session: options.session, config: options.configText, followQueue: options.followQueue }))],
   ]);

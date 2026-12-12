@@ -39,8 +39,6 @@ export function refNameProblem(name: string): Option<string> {
   return none;
 }
 
-// --- a fetched directory's record ---------------------------------------------------
-
 export type FileMode = 'Regular' | 'Executable' | 'Link';
 
 /** One thing in a tree, with its path relative to the fetched directory. */
@@ -82,8 +80,6 @@ export interface OriginRecord {
   /** The branches a push from this directory created. Only these are ever moved (SECURITY-REVIEW L1). */
   readonly created: readonly string[];
 }
-
-// --- requests to the realm ------------------------------------------------------------
 
 export type GitRequest =
   /** Check `pack`, and write the tree of `commit` into `directory`, which must not exist. */
@@ -227,8 +223,6 @@ export function describeRealmFailure(failure: RealmFailure): string {
       return `no push of ${failure.commit} was prepared`;
   }
 }
-
-// --- the push decision -----------------------------------------------------------------
 
 export type PushPlan =
   /** The remote already has what the directory holds: the pending push is now known to have arrived, and `base` is its commit. */

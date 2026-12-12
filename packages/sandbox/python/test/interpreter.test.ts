@@ -226,3 +226,18 @@ test('a crash is reported with what was thrown, also when that is not an Error, 
   assert.equal(describeThrown(Object.create(null)), 'an object with no fields');
   assert.equal(describeThrown('x'.repeat(3000)).length, 2001);
 });
+
+test('there is no event loop: what asyncio would run after the program has ended is refused', async (t) => {
+  const trees = emptyTrees(t);
+  const result = await run({ ...trees, code: 'import asyncio\nasyncio.get_event_loop().call_soon(print, "later")' });
+  assert.deepEqual(result.end, { kind: 'Exited', code: 1 });
+  assert.equal(text(result.stdout), '');
+  assert.match(text(result.stderr), /RuntimeError: the sandbox runs no event loop: asyncio's callbacks would run after the program has ended\n$/);
+});
+
+test('no event loop is running while the program runs, as under python file.py', async (t) => {
+  const trees = emptyTrees(t);
+  const result = await run({ ...trees, code: 'import asyncio\ntry:\n    asyncio.get_running_loop()\nexcept RuntimeError as error:\n    print(error)' });
+  assert.deepEqual(result.end, { kind: 'Exited', code: 0 });
+  assert.equal(text(result.stdout), 'no running event loop\n');
+});

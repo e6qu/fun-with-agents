@@ -90,8 +90,6 @@ export interface ImprovementDeps {
   readonly createdAt: (agent: ActorId) => Option<number>;
 }
 
-// --- what the tools hand in ---------------------------------------------------------------
-
 export type ReproductionInput =
   /** A range of the caller's own log. The session reads the port interactions from it; the agent does not write them. */
   | { readonly kind: 'Log'; readonly from: number; readonly through: number }
@@ -216,8 +214,7 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
   const { settings, store, workspace, egress, identity } = deps;
   const limit: AutomaticLimit = { kind: 'AtMost', records: settings.records.maxAutomatic };
 
-  // --- records (18.1) -----------------------------------------------------------------------
-
+  // Records (18.1).
   const kept = (record: SelfRecord): ToolRunOutcome => {
     const filing = keepRecord(store, record, limit);
     if (filing.kind === 'Store') return succeeded(`recorded as ${record.id}`);
@@ -304,8 +301,7 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
     return succeeded(`${id} was filed to ${settings.destination.url.host}${settings.destination.url.path}`);
   };
 
-  // --- retrospective (17.4) ---------------------------------------------------------------------
-
+  // Retrospective (17.4).
   const lookBack = (): string => {
     const found = retrospect(deps.agents().map((agent) => ({ agent, events: deps.events(agent) })));
     for (const candidate of retrospectiveCandidates(identity, deps.now(), found)) keepRecord(store, candidate, limit);
@@ -315,8 +311,7 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
   const retrospective: Improvement['retrospective'] = async () =>
     succeeded(`${RECORDS_ARE_DATA}\nThis is what the logs of this session's conversations show. Waste that needs no judgement was recorded as improvement candidates; record what else you find.\n${lookBack()}`);
 
-  // --- automatic records (18.1) -------------------------------------------------------------------
-
+  // Automatic records (18.1).
   const observed: Improvement['observed'] = (agent, event) => {
     if (event.kind !== 'error' && event.kind !== 'process_killed') return;
     const tail = deps.events(agent).filter((entry) => entry.seq <= event.seq && entry.seq > event.seq - TAIL_EVENTS);
@@ -328,8 +323,7 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
     if (turns > 0 && turns % settings.retrospective.everyTurns === 0) lookBack();
   };
 
-  // --- proposals: the journal (18.3) ----------------------------------------------------------------
-
+  // Proposals: the journal (18.3).
   const journalKey = (id: string): string => `proposal/${id}`;
 
   const proposalIds = (): readonly string[] => {
@@ -387,8 +381,6 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
     if (loaded.state.stopped.kind === 'Some') return { kind: 'Refused', outcome: failed(`proposal ${id} has ended: ${describeStop(loaded.state.stopped.value)}`) };
     return loaded;
   };
-
-  // --- proposals: the working tree --------------------------------------------------------------
 
   const baseKey = (id: string): string => `proposal-base/${id}`;
 
@@ -473,8 +465,6 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
     return ok(base.join('\n'));
   };
 
-  // --- proposals: what the logs hold ---------------------------------------------------------------
-
   const loggedResults = (): readonly LoggedResult[] => {
     const results: LoggedResult[] = [];
     for (const agent of deps.agents()) {
@@ -500,8 +490,7 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
 
   const callerOf = (call: CallContext): HostCaller => ({ effect: call.effect, signal: call.signal, record: call.recordEgress });
 
-  // --- proposals: the steps, in order (18.3) ----------------------------------------------------------
-
+  // Proposals: the steps, in order (18.3).
   const begin: Improvement['begin'] = async (recordId, call) => {
     const mode = proposing();
     if (mode === undefined) return failed('proposals exist only when selfImprovement.mode is "propose"');
@@ -689,8 +678,7 @@ export function createImprovement(deps: ImprovementDeps): Improvement {
     );
   };
 
-  // --- self-review (17.4) ------------------------------------------------------------------------------
-
+  // Self-review (17.4).
   /** X14: a reviewer is an agent in the aspect's own role, other than the author, started after the change was fixed, reviewing one aspect. */
   const reviewer = (state: ProposalState, aspect: ReviewAspect, call: CallContext): Option<string> => {
     const mode = proposing();

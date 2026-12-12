@@ -195,9 +195,9 @@ test('the server refuses what it should, and serves the web client without a tok
     assert.doesNotMatch(policy, /unsafe/);
     assert.match(html, /<script type="importmap">\{"imports":\{"@fwa\/core":"\/ui\/core\/index\.ts","@fwa\/codec":"\/ui\/codec\/index\.ts","@fwa\/design":"\/ui\/design\/index\.ts"\}\}<\/script>/);
     assert.ok(!html.includes(TOKEN));
-    // Built once: building them takes about 50 ms, and building them for each import blocked the event loop that also runs the server for
-    // seconds on a loaded machine. Past the server's keep-alive timeout, its idle timer then closed the connection the next fetch had
-    // already written its request to, and the fetch failed with ECONNRESET.
+    // Built once: building them takes about 50 ms, and building them for each import blocks the event loop that also runs the
+    // server for seconds on a loaded machine, long enough for the server's idle timer to close a connection the next fetch has
+    // already written its request to (ECONNRESET).
     const known = webClientAssets();
     for (const path of ['/ui/app/dom/main.ts', '/ui/app/pure/view.ts', '/ui/core/index.ts', '/ui/codec/client/client.ts', '/ui/design/index.ts', '/ui/design/components/tree.ts']) {
       const script = await fetch(`${served.base}${path}`);

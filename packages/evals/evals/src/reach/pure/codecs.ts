@@ -68,8 +68,6 @@ export function parseRepositoryList(text: string): Result<RepositoryList, string
   return parsed.ok ? parsed : err(`${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}`);
 }
 
-// --- results ----------------------------------------------------------------------------------------
-
 const count = integer;
 
 const counts: Codec<Counts> = fields<Counts>({
@@ -144,8 +142,6 @@ export function parseResults(text: string): Result<Results, string> {
 export function encodeCandidates(value: Candidates): string {
   return pretty(candidates.encode(value));
 }
-
-// --- what programs in the sandbox hand back -----------------------------------------------------------
 
 /** What the study's pytest plugin writes when a session ends, interrupted or not. */
 export interface PytestSummary {

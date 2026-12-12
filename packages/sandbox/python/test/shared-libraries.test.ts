@@ -150,7 +150,7 @@ test('7.1: a heap request in the part of a page the libraries leave is refused a
 
   // Under the ceiling counted in bytes, over it counted in the whole pages the memory grows by.
   const result = await run({ ...emptyTrees(t), sitePackages: installed().sitePackages, memoryBytes: ceiling, code: growTo(room - 64) });
-  // Granted short, the write at the top of the heap traps and the run is `Crashed`.
+  // Were it granted short, the write at the top of the heap would trap and the run would be `Crashed`.
   assert.deepEqual(result.end, { kind: 'LimitExceeded', limit: 'Memory' }, text(result.stderr));
   assert.equal(result.usage.libraryBytes, measured.usage.libraryBytes);
   assert.ok(result.usage.memoryBytes + result.usage.libraryBytes <= ceiling, JSON.stringify(result.usage));

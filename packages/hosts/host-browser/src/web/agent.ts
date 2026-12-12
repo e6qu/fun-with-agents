@@ -128,7 +128,6 @@ class Inbox {
 /** The secrets a person gave to be kept in this Worker's memory only (`Memory`): never written, and gone with the Worker. */
 const held = new Map<string, string>();
 
-/** A secret's value: the one held in memory, or else the one in the app origin's storage. */
 async function secret(name: string): Promise<string | undefined> {
   return held.get(name) ?? readSecret(name);
 }
@@ -378,7 +377,6 @@ async function run(options: AgentOptions, inbox: Inbox): Promise<(message: ToAge
   if (self.location.origin !== browser.appOrigin) throw new Error(`this page is served from ${self.location.origin}, and the configuration says the app origin is ${browser.appOrigin}`);
   if (browser.sandboxOrigin === self.location.origin) throw new Error('the sandbox origin is this origin: the workspace realm must run on an origin of its own');
 
-  // What a person has to give once: the relay's token, or the keys themselves.
   const needed = browser.modelAccess.kind === 'relay' ? [RELAY_TOKEN_NAME] : config.secrets.names.map((name) => name.variable);
   step('reading the keys this origin keeps');
   await ensureSecrets(needed, inbox);

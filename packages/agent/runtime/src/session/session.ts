@@ -274,7 +274,6 @@ function toolStatus(outcome: ToolRunOutcome): SpanStatus {
   }
 }
 
-/** A run asked for in a span carries it to the realm (OB2); one asked for outside any is sent without. */
 function retryable(failure: ModelFailure): boolean {
   return failure.kind === 'ProviderError' && (failure.status === 0 || failure.status === 408 || failure.status === 429 || failure.status >= 500);
 }
@@ -744,8 +743,7 @@ export class Session {
     return this.keep(evaluationFailureRecord(this.deps.identity, this.deps.timers.now(), failure));
   }
 
-  // --- the client side (A2, G4) ---------------------------------------------------
-
+  // The client side (A2, G4).
   /** A goal for the main agent (30.4): its turn ends when the goal's checks pass, or at a bound. */
   sendGoal(goal: Goal, priority: Priority): void {
     // A goal comes from no traced request: its turn starts a trace of its own (OB2).
@@ -833,8 +831,7 @@ export class Session {
     this.agent(MAIN_AGENT).runner.deliver({ kind: 'StopRequested', at: this.deps.timers.now() });
   }
 
-  // --- what a person may ask of any agent or workflow (32.3) -------------------------------
-
+  // What a person may ask of any agent or workflow (32.3).
   /**
    * Whether `actor` takes a user message now. The main agent always does (the
    * core says so in its log when it cannot). Another agent does only while it
@@ -1098,7 +1095,6 @@ export class Session {
     return toolDefinitions(agent.parameters, agent.runner.state.loadedTools);
   }
 
-  /** A workflow's own record: its node states (G1, 21.1). */
   /** A workflow's status. One halted after a recovery that could not rebuild its state is halted all the same (K7). */
   private workflowStatus(actor: ActorId): WorkflowState['status'] {
     const found = this.workflows.get(actor);
@@ -1106,6 +1102,7 @@ export class Session {
     return found.runner.isHalted ? 'Halted' : found.runner.state.status;
   }
 
+  /** A workflow's own record: its node states (G1, 21.1). */
   workflowState(actor: ActorId): WorkflowState {
     const found = this.workflows.get(actor);
     if (found === undefined) throw new Error(`there is no workflow "${actor}" in this session`);
@@ -1217,8 +1214,6 @@ export class Session {
     return this.userTerminals;
   }
 
-  // --- bindings ---------------------------------------------------------------------
-
   private agent(actor: ActorId): { readonly runner: ActorRunner<AgentState, AgentMessage, AgentEvent>; readonly parameters: AgentParameters } {
     const found = this.agents.get(actor);
     if (found === undefined) throw new Error(`there is no agent "${actor}" in this session`);
@@ -1260,8 +1255,6 @@ export class Session {
       halt: () => ({ events: [], effects: [] }),
     };
   }
-
-  // --- performing effects ---------------------------------------------------------------
 
   /** Ends an effect's span, after the egress hops made for it so far have their own (E8, OB3). */
   private endSpan(span: EffectSpan, effect: EffectId, records: readonly EgressRecord[], status: SpanStatus, attributes: readonly SignalAttribute[]): void {
@@ -1851,14 +1844,6 @@ export class Session {
     }
   }
 
-  // --- what agent-side tools may ask of the session -----------------------------------------
-
-  /**
-   * Runs a code indexer in the sandbox for a `facts_index` call (22.7, D35):
-   * a program like any other, with the caller's own path rules and process
-   * limits. A call made from a running program names that program, which
-   * waits for the answer.
-   */
   /**
    * A program a tool call runs has started: the call's deadline counts from here (K4). A call made from
    * a running program has no deadline of its own; that program's is already running.
@@ -1867,6 +1852,12 @@ export class Session {
     if (call.caller.kind !== 'Code') this.agent(call.agent).runner.workStarted(call.effect);
   }
 
+  /**
+   * Runs a code indexer in the sandbox for a `facts_index` call (22.7, D35):
+   * a program like any other, with the caller's own path rules and process
+   * limits. A call made from a running program names that program, which
+   * waits for the answer.
+   */
   private async runIndexer(call: CallContext, language: IndexedLanguage, files: readonly WorkspacePath[]): Promise<IndexerRun> {
     const { workspace } = this.deps;
     const { parameters } = this.agent(call.agent);

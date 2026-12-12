@@ -2,9 +2,9 @@
 // (C1.3). The adapters state every option the SDKs would otherwise read from a
 // variable, but no option keeps them from reading custom headers: a header set
 // in ANTHROPIC_CUSTOM_HEADERS or OPENAI_CUSTOM_HEADERS would be added to every
-// model request, outside the egress bindings and unseen by `fwa policy`. These
-// are removed from this process's environment, and saying so is all there is to
-// it: what an agent's request carries is the configuration's to say (24).
+// model request, outside the egress bindings and unseen by `fwa policy`. So
+// they are removed from this process's environment: what an agent's request
+// carries is the configuration's to say (24).
 // On Deno the launcher grants neither, and `deno-environment.ts` makes a
 // variable it did not grant read as unset.
 

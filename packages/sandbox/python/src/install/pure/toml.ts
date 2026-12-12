@@ -45,9 +45,12 @@ const ESCAPES: ReadonlyMap<string, string> = new Map([
   ['e', '\u001b'],
 ]);
 
+const DEEPEST_NESTING = 128;
+
 class Reader {
   readonly #text: string;
   #at = 0;
+  #depth = 0;
 
   constructor(text: string) {
     this.#text = text.replace(/\r\n/g, '\n');
@@ -209,8 +212,13 @@ class Reader {
     if (this.#startsWith("'''")) return { kind: 'String', value: this.#multilineLiteral() };
     if (this.#peek() === '"') return { kind: 'String', value: this.#basicString() };
     if (this.#peek() === "'") return { kind: 'String', value: this.#literalString() };
-    if (this.#peek() === '[') return this.#array();
-    if (this.#peek() === '{') return this.#inlineTable();
+    if (this.#peek() === '[' || this.#peek() === '{') {
+      if (this.#depth === DEEPEST_NESTING) this.fail(`arrays and inline tables are nested more than ${String(DEEPEST_NESTING)} deep`);
+      this.#depth += 1;
+      const nested = this.#peek() === '[' ? this.#array() : this.#inlineTable();
+      this.#depth -= 1;
+      return nested;
+    }
     if (this.#startsWith('true')) {
       this.#at += 4;
       return { kind: 'Boolean', value: true };

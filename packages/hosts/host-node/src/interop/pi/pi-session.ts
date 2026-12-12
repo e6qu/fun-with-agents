@@ -11,7 +11,6 @@ import type { AgentEvent } from '@fwa/core';
 import { piEntries } from './pi-messages.ts';
 import type { Json } from './pi-messages.ts';
 
-/** The pi session format this export writes. */
 export const PI_SESSION_VERSION = 3;
 
 function entryId(seq: number): string {

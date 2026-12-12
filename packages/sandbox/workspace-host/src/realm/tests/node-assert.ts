@@ -25,8 +25,6 @@ export const NODE_ASSERT: string = String.raw`function (require, sandbox) {
   AssertionError.prototype.constructor = AssertionError;
   AssertionError.prototype.name = 'AssertionError';
 
-  // --- deep equality, strict or loose, as Node compares -----------------------------------
-
   function deepEqual(a, b, strict, memo) {
     if (strict ? Object.is(a, b) : a == b || (a !== a && b !== b)) return true;
     if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) {
@@ -94,8 +92,6 @@ export const NODE_ASSERT: string = String.raw`function (require, sandbox) {
     return keys;
   }
   sandbox.isDeepEqual = function (a, b, strict) { return deepEqual(a, b, strict, []); };
-
-  // --- matching what was thrown --------------------------------------------------------
 
   function matches(error, expected, strict) {
     if (expected === undefined) return true;

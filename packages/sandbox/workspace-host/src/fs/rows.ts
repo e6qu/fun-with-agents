@@ -9,19 +9,12 @@ import type { ChunkRow, Chunking, StoredEntry } from '@fwa/workspace-core';
 import type { SqlRow } from './block-store.ts';
 
 /**
- * The layout version. 4 (content-defined chunks, design 6.2) replaced 3, whose
- * chunks were 256 KiB each in `entry_chunks`; a store of version 3 is chunked
- * again when it is opened (`upgrade.ts`).
+ * The layout version: 4 has content-defined chunks (design 6.2). A store of
+ * version 3, with 256 KiB chunks in `entry_chunks`, is chunked again when it
+ * is opened (`upgrade.ts`).
  */
 export const SCHEMA_VERSION = '4';
 
-/**
- * `layers.id` is the storage key that `entries.layer_id` refers to; the
- * public `LayerId` is `public_id`. Keeping them apart lets a squash hand a
- * layer's identity to its parent's rows without rewriting those rows (S5).
- * `entries.parent` is the directory a path is in, for listing. `entries.hash`
- * is the file's content hash, NULL while it has yet to be computed.
- */
 /**
  * The tables version 4 added, which `upgrade.ts` also makes in a store of
  * version 3. `file_chunks` is a file's chunk list: its bytes `[start, start +
@@ -48,6 +41,13 @@ export const FILE_CHUNKS_SCHEMA: readonly string[] = [
   `CREATE TABLE compactions (key TEXT PRIMARY KEY, merged INTEGER NOT NULL) WITHOUT ROWID`,
 ];
 
+/**
+ * `layers.id` is the storage key that `entries.layer_id` refers to; the
+ * public `LayerId` is `public_id`. Keeping them apart lets a squash hand a
+ * layer's identity to its parent's rows without rewriting those rows (S5).
+ * `entries.parent` is the directory a path is in, for listing. `entries.hash`
+ * is the file's content hash, NULL while it has yet to be computed.
+ */
 export const SCHEMA: readonly string[] = [
   `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID`,
   `CREATE TABLE layers (

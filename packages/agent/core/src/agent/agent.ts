@@ -69,8 +69,6 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   const self = parameters.self;
   const role = parameters.role;
 
-  // --- small builders ---------------------------------------------------------
-
   function emit(tx: Tx, body: AgentEventBody): AgentEvent {
     const event: AgentEvent = { ...body, seq: tx.state.seq, at: tx.at };
     tx.state = applyEvent(parameters, tx.state, event);
@@ -136,8 +134,6 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       firstPrompt: about.firstPrompt ?? false,
     };
   }
-
-  // --- hooks --------------------------------------------------------------------
 
   /** Requests the first hook of `chain` at `site`. Returns false when the chain is empty. */
   function startGate(tx: Tx, chain: readonly HookRef[], site: GateSite, eventFor: (ref: HookRef) => HookEvent): boolean {
@@ -249,8 +245,6 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
   function eventAt(previous: HookEvent, next: HookRef, fallback: (ref: HookRef) => HookEvent): HookEvent {
     return previous.point === next.point ? previous : fallback(next);
   }
-
-  // --- stopping ---------------------------------------------------------------------
 
   /** Gives every unfinished call a result, so no tool use is ever left without one. */
   function closeOpenSlots(tx: Tx, why: string): void {
@@ -377,8 +371,6 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     }));
     if (!started) halt(tx, reason);
   }
-
-  // --- model calls ----------------------------------------------------------------------
 
   function issueModelCall(tx: Tx): void {
     const seq = tx.state.seq;
@@ -560,8 +552,6 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     const bound = boundOnToolCalls(parameters, slots.length);
     if (bound.kind === 'Some') hitBound(tx, bound.value);
   }
-
-  // --- tool calls -------------------------------------------------------------------------
 
   function beforeChain(state: AgentState, invocation: ToolInvocation): readonly HookRef[] {
     const s = subject(invocation);
@@ -900,8 +890,6 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     }
   }
 
-  // --- other agents (9.1, 20.7) -----------------------------------------------------------------
-
   function knows(state: AgentState, id: ActorId): boolean {
     return state.children.some((child) => child.id === id) || (parameters.task.kind === 'Delegated' && parameters.task.parent === id);
   }
@@ -1130,8 +1118,6 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     });
     completeSlot(tx, slot, textPayload(`spawned workflow ${child} with ${workflow.nodes.length} nodes. It runs in the background; its one result arrives as mail. Use wait to block until it reports.`), true, [], 0);
   }
-
-  // --- plans (20.8, D61) --------------------------------------------------------------------------
 
   /**
    * The plan is checked whole. Delegated tasks whose turn has come are handed
@@ -1480,8 +1466,6 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     schedule(tx);
   }
 
-  // --- answers ---------------------------------------------------------------------------------
-
   function changesOf(reply: FsReply): readonly FileChange[] {
     switch (reply.kind) {
       case 'Written':
@@ -1716,8 +1700,6 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     }
   }
 
-  // --- hook answers ----------------------------------------------------------------------------
-
   function judge(ref: HookRef, answer: HookAnswer): HookJudgement {
     return judgeHookAnswer(ref.point, answer);
   }
@@ -1870,8 +1852,6 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     }
     if (aside.then.kind === 'Deliver') deliver(tx, aside.then.text, aside.then.images, aside.then.priority);
   }
-
-  // --- messages --------------------------------------------------------------------------------
 
   /** The directory learns of the conversation as its first turn opens: also after a refused message left the agent stopped before it. */
   function openConversation(tx: Tx): void {

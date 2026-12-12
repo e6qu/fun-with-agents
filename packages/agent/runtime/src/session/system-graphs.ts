@@ -25,8 +25,6 @@ import type { RecordOrigin, SelfManifest, SelfRecord, Sourced } from '@fwa/self'
 import { actorSpec } from './actor-spec.ts';
 import type { Store } from '@fwa/ports';
 
-// --- building blocks -----------------------------------------------------------------
-
 function predicate(name: string, description: string, subjects: NonEmptyArray<NodeKind>, objects: NonEmptyArray<NodeKind>, cardinality: Cardinality): Predicate {
   if (!PredicateName.is(name)) throw new Error(`system predicate has a malformed name: ${name}`);
   if (!PredicateDescription.is(description)) throw new Error(`system predicate ${name} has a malformed description`);
@@ -98,8 +96,7 @@ function systemFact(
 const OBSERVED: Origin = { kind: 'agent_observed' };
 const ASSERTED: Status = { kind: 'asserted' };
 
-// --- conversation links (21.2) ---------------------------------------------------------
-
+// Conversation links (21.2).
 const LINK_MEANINGS: Readonly<Record<LinkKind, string>> = {
   spawned: 'The subject conversation started the object conversation: a subagent or a workflow.',
   node_of: 'The subject conversation is a node agent of the object workflow.',
@@ -149,8 +146,7 @@ export function linkFacts(directory: ActorId, events: readonly DirectoryEvent[])
   return facts;
 }
 
-// --- workflow graphs (20, 21.1) ----------------------------------------------------------
-
+// Workflow graphs (20, 21.1).
 const IN_WORKFLOW = predicate('in_workflow', 'The subject node belongs to the object workflow.', ['WorkflowNode'], ['Conversation'], 'OneToOne');
 const FEEDS = predicate('feeds', 'An output of the subject node is an input of the object node.', ['WorkflowNode'], ['WorkflowNode'], 'Many');
 const NODE_ROLE = predicate('node_role', 'The object is the name of the role the subject node runs as.', ['WorkflowNode'], ['Literal'], 'OneToOne');
@@ -219,8 +215,7 @@ export function workflowFacts(record: WorkflowRecord): readonly Fact[] {
   return facts;
 }
 
-// --- the self-manifest (X1, section 16) -----------------------------------------------------
-
+// The self-manifest (X1, section 16).
 const BUILD_COMMIT = predicate('build_commit', 'The object is the commit the subject build was made from.', ['Concept'], ['Literal'], 'OneToOne');
 const BUILD_HOST = predicate('build_host', 'The object is the host the subject build runs on.', ['Concept'], ['Literal'], 'OneToOne');
 const HAS_PACKAGE = predicate('has_package', 'The subject build contains the object package, written as name and version.', ['Concept'], ['Literal'], 'Many');
@@ -269,8 +264,7 @@ export function manifestFacts(manifest: BuildOutline, at: Millis): readonly Fact
   return facts;
 }
 
-// --- bug records (X5, 18.1) --------------------------------------------------------------------
-
+// Bug records (X5, 18.1).
 const BUG_SUMMARY = predicate('bug_summary', 'The object is the summary of the subject bug record.', ['BugRecord'], ['Literal'], 'OneToOne');
 const BUG_EXPECTED = predicate('bug_expected', 'The object is what the subject bug record says should have happened.', ['BugRecord'], ['Literal'], 'OneToOne');
 const BUG_ACTUAL = predicate('bug_actual', 'The object is what the subject bug record says happened instead.', ['BugRecord'], ['Literal'], 'OneToOne');
@@ -320,8 +314,6 @@ export function bugFacts(records: readonly SelfRecord[]): readonly Fact[] {
   });
   return facts;
 }
-
-// --- reading them from the session's store -----------------------------------------------------
 
 /**
  * An index over facts that are computed, not stored: `build` runs again only

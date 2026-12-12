@@ -23,7 +23,6 @@ import { encodeJsonBytes, parseJson, parseJsonBytes } from '@fwa/codec';
 import { locationParts, packageRecordCodec, readManifest, rememberedPlanCodec, readTar, scriptNeed, strongestDigest } from '@fwa/npm';
 import type { FoundLock, NpmRealmFailure, NpmReply, NpmRequest, PackageRecord, PackageSource, TarContents } from '@fwa/npm';
 
-/** The part of the workspace filesystem install uses. */
 interface NpmFs {
   readonly view: (layer: LayerId) => SyncFs;
   /** Makes everything written since the last commit durable, together. */
@@ -401,7 +400,7 @@ function remember(fs: NpmFs, request: Extract<NpmRequest, { kind: 'Remember' }>)
   return { kind: 'Remembered' };
 }
 
-/** Handles one request. Exceptions are bugs; the caller ends the realm on one, which loses what was not committed. */
+/** Exceptions are bugs; the caller ends the realm on one, which loses what was not committed. */
 export async function handleNpm(fs: NpmFs, request: NpmRequest): Promise<NpmReply> {
   switch (request.kind) {
     case 'Survey':

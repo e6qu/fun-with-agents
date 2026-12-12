@@ -368,8 +368,6 @@ test('DM4, R6: a check before a stop sends the agent back with the reason, and t
   }
 });
 
-// --- the acceptance judge asks the decision model first (27.5) ---------------------------------
-
 const GREET = 'def greet(name):\n    """Returns a greeting for name."""\n    return "hello, " + name\n';
 const BRIEF = {
   role: 'implementer',
@@ -444,8 +442,6 @@ test('DM8, 27.6: in shadow mode both are asked, and the report compares the answ
   assert.equal(report.judgeShadow[0]!.compared, 1);
   assert.deepEqual(report.judgeShadow[0]!.configured, [{ passAtLeast: 0.9, failAtMost: 0.1, settled: 1, agreed: 1, disagreed: 0 }]);
 });
-
-// --- when there is no usable answer (27.3) --------------------------------------------------------
 
 async function gateRun(name: string, answer: (count: number) => StandInAnswer, mode: ExampleDecisionMode, service: Partial<ExampleDecisionService> = {}) {
   const stand = standIn(answer);
@@ -541,8 +537,6 @@ test('27.4, L5: an agent reading its own log, state and configuration sees which
     await opened.workspace.terminate();
   }
 });
-
-// --- configuration (DM1, DM3) -------------------------------------------------------------------
 
 type Editable = { [key: string]: unknown };
 

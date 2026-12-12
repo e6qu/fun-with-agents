@@ -6,9 +6,8 @@
 // that environment is the secret store (24.4): the vendor's key and the
 // repository's credential, which X7 binds to the repository role alone. The
 // candidate's driver, `packages/evals/evals/src/drivers/eval-driver.ts`, is a file a
-// proposal may change. Before this, a scripted evaluation handed the driver
-// the harness's whole environment, so code the agent wrote ran with the
-// repository's credential and the network.
+// proposal may change: handed the harness's whole environment, code the agent
+// wrote would run with the repository's credential and the network.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';

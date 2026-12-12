@@ -12,7 +12,6 @@ import type { TerminalPromptOptions } from './terminal-prompt.ts';
 
 export type EndTone = 'ok' | 'fail' | 'warn' | 'run';
 
-/** One run of a command. */
 export interface RunEntry {
   /** Unique in the view: the tool call's key. */
   readonly key: string;

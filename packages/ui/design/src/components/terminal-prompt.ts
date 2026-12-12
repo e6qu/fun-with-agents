@@ -83,7 +83,6 @@ export class TerminalPrompt {
     this.element.classList.toggle('fwa-terminal-line--running', running);
   }
 
-  /** Gives the line the focus. */
   focus(): void {
     this.input.focus();
   }

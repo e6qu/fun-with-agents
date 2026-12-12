@@ -1,7 +1,7 @@
 // The command line's parity with other CLI agents (30.6) and its output for
 // other programs (29.5), as a user runs it, each command its own process:
-// `chat` steering a running turn at a terminal, Ctrl-C typed there, switching the model, the
-// cost line, named sessions listed and forked, `run`'s prompt read from
+// `chat` steering a running turn at a terminal, Ctrl-C typed there, switching
+// the model, the cost line, named sessions listed and forked, `run`'s prompt read from
 // standard input, `run --events jsonl`, and `export --pi-session` checked
 // against pi's documented session format (`fixtures/pi-session-format.json`).
 // Run by Node only: it starts the Node entry point, with the model scripted at

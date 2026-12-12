@@ -4,10 +4,9 @@
 // agent may not write (X12): only paths on the agent-writable list, less the
 // protected paths, pass.
 //
-// CI runs this from the base branch (see .github/workflows/protected-paths.yml),
-// so the script and the list it reads are the merged ones, never the pull
-// request's own. It reads only the names of the files the pull request changes;
-// it does not check out or run anything from it.
+// CI runs this from a checkout of the base commit (.github/workflows/protected-paths.yml),
+// so the script and the lists are the merged ones. It reads only the names of the
+// files the pull request changes.
 //
 // It imports by relative path and uses nothing that has to be installed, so the
 // job that holds the permission to label installs no dependency. The lists'

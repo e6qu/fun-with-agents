@@ -22,7 +22,6 @@ import { PATHS, fromAgent, readWorkspaceSave, toAgent } from '../../messages/mes
 import type { SecretKeeping, ToAgent, WorkspaceSaved } from '../../messages/messages.ts';
 import { PortApi } from './client-port.ts';
 
-/** How long the sandbox frame is waited for. */
 const FRAME_WAIT_MS = 30_000;
 /** How many times in a row the agent's Worker is started again after failing before it had run steadily. */
 const MAX_FAILED_STARTS = 3;
@@ -142,7 +141,6 @@ function askToKeepStorage(): void {
     );
 }
 
-/** Starts the agent's Worker and supervises it. */
 export function startHostPage(options: HostPageOptions): HostPage {
   let worker: Worker | undefined;
   let frame: HTMLIFrameElement | undefined;

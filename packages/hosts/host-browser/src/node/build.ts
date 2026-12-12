@@ -1,9 +1,10 @@
-// Builds the five scripts of the browser host from the repository's own
-// TypeScript (7.3): the page, the agent's Worker and the hook Worker for the
-// app origin, the frame and the realm's Worker for the sandbox origin. Each is
-// one file, so that a Worker's script imports nothing and the sandbox origin's
-// policy can forbid every request. The agent's Worker and the hook Worker are
-// classic scripts (see `ScriptKind`).
+// Builds the scripts of the browser host from the repository's own TypeScript
+// (7.3): the page, the agent's Worker, the installers it loads on first use
+// (`installers.ts`) and the hook Worker for the app origin; the frame and the
+// realm's Worker for the sandbox origin. Each is one file, so that a Worker's
+// script imports nothing and the sandbox origin's policy can forbid every
+// request. The agent's Worker and the hook Worker are classic scripts (see
+// `ScriptKind`).
 //
 // Nothing is written to disk here: the server holds what is built, and the
 // static build (`static-build.ts`) writes it out.
@@ -11,7 +12,8 @@
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Plugin } from 'esbuild';
+import type { BuildOptions, Plugin } from 'esbuild';
+import { INSTALLERS_SCRIPT, installersOnDemand } from './installers.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(join(here, '../../../../../package.json'));
@@ -39,6 +41,7 @@ export interface BuildEntries {
 export interface Built {
   readonly page: Uint8Array;
   readonly agent: Uint8Array;
+  readonly installers: Uint8Array;
   readonly hooks: Uint8Array;
   readonly frame: Uint8Array;
   readonly realm: Uint8Array;
@@ -104,8 +107,22 @@ export type ScriptKind = 'Module' | 'Classic';
 
 /** Builds one entry into one script. A warning fails the build. */
 export async function bundle(entry: string, kind: ScriptKind): Promise<Uint8Array> {
-  const result = await esbuild.build({
-    entryPoints: [entry],
+  return build(entry, { entryPoints: [entry], ...scriptOptions(kind) });
+}
+
+/** Builds the installers' script, which the agent's Worker loads on a session's first install. */
+export async function bundleInstallers(): Promise<Uint8Array> {
+  const options = scriptOptions('Classic');
+  return build('the installers', {
+    ...options,
+    stdin: { contents: INSTALLERS_SCRIPT.contents, resolveDir: here, loader: 'js' },
+    globalName: INSTALLERS_SCRIPT.globalName,
+    plugins: [INSTALLERS_SCRIPT.plugin, ...(options.plugins ?? [])],
+  });
+}
+
+function scriptOptions(kind: ScriptKind): BuildOptions {
+  return {
     bundle: true,
     write: false,
     format: kind === 'Module' ? 'esm' : 'iife',
@@ -115,22 +132,27 @@ export async function bundle(entry: string, kind: ScriptKind): Promise<Uint8Arra
     logLevel: 'silent',
     legalComments: 'none',
     // In this order: amaro's two imports of Node are given their browser parts first.
-    plugins: [browserParts, nodeOnlyInPyodide],
-  });
-  const file = result.outputFiles[0];
-  if (file === undefined || result.outputFiles.length !== 1) throw new Error(`building ${entry} did not give one file`);
-  if (result.warnings.length > 0) throw new Error(`building ${entry}: ${result.warnings.map((warning) => warning.text).join('; ')}`);
+    plugins: [...(kind === 'Classic' ? [installersOnDemand] : []), browserParts, nodeOnlyInPyodide],
+  };
+}
+
+async function build(name: string, options: BuildOptions): Promise<Uint8Array> {
+  const result = await esbuild.build(options);
+  const [file, ...more] = result.outputFiles ?? [];
+  if (file === undefined || more.length > 0) throw new Error(`building ${name} did not give one file`);
+  if (result.warnings.length > 0) throw new Error(`building ${name}: ${result.warnings.map((warning) => warning.text).join('; ')}`);
   return file.contents;
 }
 
-/** Builds the five scripts. A failure to build is an error: nothing half-built is served. */
+/** Builds the host's scripts. A failure to build is an error: nothing half-built is served. */
 export async function buildBrowserHost(entries: BuildEntries): Promise<Built> {
-  const [page, agent, hooks, frame, realm] = await Promise.all([
+  const [page, agent, installers, hooks, frame, realm] = await Promise.all([
     bundle(entries.page, 'Module'),
     bundle(entries.agent, 'Classic'),
+    bundleInstallers(),
     bundle(entries.hooks, 'Classic'),
     bundle(entries.frame, 'Module'),
     bundle(entries.realm, 'Module'),
   ]);
-  return { page, agent, hooks, frame, realm };
+  return { page, agent, installers, hooks, frame, realm };
 }

@@ -4,8 +4,8 @@
 // and it is not followed: the request fails, saying why, and the place it
 // pointed to is not asked, even when the rules allow it.
 //
-// Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. The model is scripted; the two hosts are this
-// file, answering in the browser's place.
+// Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. The model is scripted; the two hosts are
+// this file, answering in the browser's place.
 
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';

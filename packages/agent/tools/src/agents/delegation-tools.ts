@@ -341,8 +341,7 @@ const spawnWorkflow = coreTool<WorkflowInput>(
   },
 );
 
-// --- plan (20.8, D61) -------------------------------------------------------------------------------
-
+// The `plan` tool (20.8, D61).
 interface DelegateInput extends SpawnInput {
   readonly base: Option<string>;
   readonly retries: Option<number>;

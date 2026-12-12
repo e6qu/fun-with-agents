@@ -1,6 +1,6 @@
 // Loaded with `node --import` before the command line, for the tests of
-// `fwa egress serve` and for examples/interop/try.sh: the two vendors at the far end of the network, in place
-// of api.anthropic.com and api.openai.com. Each answers a call that carries
+// `fwa egress serve` and for examples/interop/try.sh: the two vendors at the
+// far end of the network, in place of api.anthropic.com and api.openai.com. Each answers a call that carries
 // the key the test put in the proxy's environment, and refuses one that does
 // not, as the vendor would; each streams when the call asks for it. The
 // answer's text says the key back, so that a test can see it is redacted.

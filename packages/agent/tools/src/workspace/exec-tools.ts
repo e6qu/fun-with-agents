@@ -27,7 +27,7 @@ export const runPython = coreTool<CodeInput>(
   describe(
     'run_python',
     'Mutating',
-    'Run Python in the sandbox. Every run is a fresh interpreter; state persists only through files in the workspace. There is no network.',
+    'Run Python in the sandbox. Every run is a fresh interpreter; state persists only through files in the workspace. There is no network and no asyncio event loop. Threads take turns, switching only when one waits. subprocess runs only Python itself (sys.executable), in place.',
   ),
   fields<CodeInput>({ code: string }),
   (input, _context, tool) => ok({ kind: 'Exec', tool, program: { kind: 'Python', code: input.code } }),
@@ -83,7 +83,7 @@ export const runTests = coreTool<TestsInput>(
   describe(
     'run_tests',
     'Mutating',
-    'Run JavaScript or TypeScript test files in the sandbox: node:test, mocha, jest, vitest, tape or tap tests. `root` is the repository\'s directory, or a checkout, from which @fwa/<name> is read as root/packages/<component>/<name>/src/index.ts. Imports are found as Node finds them, packages from node_modules included (it installs nothing; npm_install does). Node\'s fs works on the workspace under your path rules, and path, url, util, events, buffer, assert, timers, os, process and crypto hashes are there; child_process, net, http and worker_threads fail at import, and the sandbox has no network or processes. Timers run on a virtual clock. Inline snapshots work; snapshot files, fake timers and module mocks are not available. Reports each test as ok or FAIL with its message, and each file that could not be loaded with why. The run fails unless every test passed. What the tests write stays in the workspace.',
+    'Run JavaScript or TypeScript test files in the sandbox: node:test, mocha, jest, vitest, tape or tap tests. `root` is the repository\'s directory, or a checkout, from which @fwa/<name> is read as root/packages/<component>/<name>/src/index.ts. Imports are found as Node finds them, packages from node_modules included (it installs nothing; npm_install does). Node\'s fs works on the workspace under your path rules, and path, url, util, events, buffer, assert, timers, os, process and crypto hashes are there; net and http fail at import; child_process, cluster and worker_threads load, but starting a process or a thread throws. The sandbox has no network. Timers run on a virtual clock. Inline snapshots work; snapshot files, fake timers and module mocks are not available. Reports each test as ok or FAIL with its message, and each file that could not be loaded with why. The run fails unless every test passed. What the tests write stays in the workspace.',
   ),
   fields<TestsInput>(
     { root: string, files: list(string) },

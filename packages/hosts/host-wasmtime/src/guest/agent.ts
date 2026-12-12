@@ -135,14 +135,12 @@ async function asResult<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-/** The component's `session` export, running the given model providers. */
 export function sessionExport(providers: readonly ModelProvider[]): {
   open: (opening: Opening) => Promise<void>;
   send: (text: string) => Promise<string>;
   events: (start: number) => string[];
 } {
   let opened: Option<AssembledSession> = none;
-  /** Told when the main agent records that it stopped. */
   let turnEnded: () => void = () => undefined;
   const session = (): AssembledSession => {
     if (opened.kind === 'None') throw new Error('the session is not open');

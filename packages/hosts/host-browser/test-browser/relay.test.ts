@@ -4,9 +4,8 @@
 // tests look for the key everywhere a browser keeps or carries anything, and
 // try the relay as callers it must refuse.
 //
-// Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. The vendors' services are a function of this
-// file under the relay; everything in the browser is the host as it is served,
-// SDKs included.
+// Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. The vendors' services are a function of
+// this file under the relay; everything in the browser is the host as it is served, SDKs included.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';

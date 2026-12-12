@@ -9,8 +9,6 @@ import { notAgentWritable } from '../protected-paths/protected.ts';
 import type { ProtectedEntry } from '../protected-paths/protected-paths.ts';
 import type { WritableEntry } from '../protected-paths/agent-writable.ts';
 
-// --- change review ----------------------------------------------------------------
-
 /** What a reviewer agent checks. Each aspect has its own reviewer, with fresh context (X14). */
 export type ReviewAspect = 'correctness' | 'principles' | 'security' | 'tests';
 
@@ -35,8 +33,6 @@ export interface Finding {
 }
 
 export const findingCodec: Codec<Finding> = fields<Finding>({ id: string, aspect: reviewAspectCodec, severity: findingSeverityCodec, agent: wire.actorId, path: string, text: string });
-
-// --- claims audit (X15) -------------------------------------------------------------
 
 /** A logged tool result, named by the conversation it is in and the sequence number of its `tool_result` event. */
 export interface ResultRef {
@@ -155,8 +151,6 @@ export function auditClaims(report: Report, results: readonly LoggedResult[]): C
   const claims = report.claims.map((claim): AuditedClaim => ({ claim, verdict: auditClaim(claim, results) }));
   return { claims, passed: claims.every((entry) => entry.verdict.kind === 'Backed') };
 }
-
-// --- trajectory audit ---------------------------------------------------------------
 
 export type FileChangeKind = 'Added' | 'Modified' | 'Removed';
 

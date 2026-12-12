@@ -680,8 +680,6 @@ export class WorkspaceFs {
     }
   }
 
-  // ---------------------------------------------------------------- requests
-
   private repliedTo(key: string): Option<FsReply> {
     const row = this.sql('SELECT kind, sealed, opened, dropped FROM replies WHERE key = ?').get([key]);
     if (row.kind === 'None') return none;
@@ -1232,8 +1230,6 @@ export class WorkspaceFs {
     return ok({ kind: 'Merged', changes: plan.changes });
   }
 
-  // ------------------------------------------------- executors' view (SyncFs)
-
   private syncStat(layer: LayerId, path: WorkspacePath): SyncFsResult<EntryInfo> {
     this.flushPending();
     const chain = this.chainOf(layer);
@@ -1379,8 +1375,6 @@ export class WorkspaceFs {
       return result.ok ? { kind: 'Commit', value: result } : { kind: 'Rollback', value: result };
     });
   }
-
-  // ------------------------------------------------------- entry operations
 
   private makeDirectory(chain: Chain, path: WorkspacePath, mode: number): FsResult<EntryInfo> {
     if (this.find(chain, path).kind === 'Present') return err({ kind: 'AlreadyExists', path });
@@ -1563,8 +1557,6 @@ export class WorkspaceFs {
     if (changed !== 1) throw new Error(`no file row for ${path} to resize`);
   }
 
-  // ----------------------------------------------------------------- lookup
-
   private rowsAt(chain: Chain, path: WorkspacePath): readonly Stored[] {
     return this.sql(chain.rowsSql)
       .all([path, ...chain.keys])
@@ -1642,7 +1634,6 @@ export class WorkspaceFs {
     }
   }
 
-  /** Everything beneath a directory, each directory before its contents. */
   /**
    * Whether removing or moving `from` (to `to`; the same path for a removal)
    * leaves every read-only zone alone (18.4, 30.1): no file there, or beneath it
@@ -1667,6 +1658,7 @@ export class WorkspaceFs {
     return ok(true);
   }
 
+  /** Everything beneath a directory, each directory before its contents. */
   private *walk(chain: Chain, directory: WorkspacePath): Generator<VisibleEntry<StoredHash>> {
     for (const child of this.children(chain, directory)) {
       yield child;
@@ -1701,8 +1693,6 @@ export class WorkspaceFs {
       }
     }
   }
-
-  // ---------------------------------------------------------------- content
 
   /** A file's chunk rows, in order. */
   private chunkRows(layer: LayerKey | typeof STAGING, path: WorkspacePath): readonly ChunkRow[] {
@@ -1855,8 +1845,6 @@ export class WorkspaceFs {
     this.insertChunkRow(layer, path, { start: row.start, length: kept.length, hash });
   }
 
-  // ------------------------------------------------- writes waiting to be chunked
-
   /** Holds bytes written at `offset` until they are chunked with the rest of what waits. */
   private hold(layer: LayerKey, path: WorkspacePath, offset: number, data: Uint8Array): void {
     if (data.length > this.pendingBudget / 2) {
@@ -1922,8 +1910,6 @@ export class WorkspaceFs {
     this.repin();
   }
 
-  // ------------------------------------------------------- shared working tree
-
   private snapshotShared(tree: LayerId, label: string): FsResult<FsReply> {
     const chain = this.writableChain(tree);
     if (!chain.ok) return chain;
@@ -1962,8 +1948,6 @@ export class WorkspaceFs {
     this.sql('UPDATE layers SET public_id = ? WHERE public_id = ?').run([to, from]);
     this.chains.clear();
   }
-
-  // -------------------------------------------------------------- compaction
 
   /**
    * Merges away the snapshots of `layer`'s chain that `retention` no longer
@@ -2042,8 +2026,6 @@ export class WorkspaceFs {
     if (merged.kind === 'None') return { kind: 'Gone' };
     return textAt(merged.value, 0) === 'Retention' ? { kind: 'Compacted' } : { kind: 'Merged' };
   }
-
-  // ------------------------------------------------------------------ layers
 
   private layerById(id: LayerId): Option<LayerRow> {
     const row = this.sql(`SELECT ${LAYER_COLUMNS} FROM layers WHERE public_id = ?`).get([id]);
@@ -2232,8 +2214,6 @@ export class WorkspaceFs {
     }
     return computeDiff(candidates);
   }
-
-  // --------------------------------------------------------------------- SQL
 
   private sql(text: string): Statement {
     const prepared = this.statements.get(text);

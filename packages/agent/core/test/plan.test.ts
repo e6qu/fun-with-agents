@@ -96,8 +96,6 @@ test('20.8: a delegated task is handed on once every own task it waits for is do
   assert.match(renderPlan(record(designed, ['lint'])), /^Plan \(1 of 5 done\):\n- design \[yours, done\]: Do design\.\n- build \[implementer, waiting\] after design/);
 });
 
-// --- the plan's workflow ------------------------------------------------------------------------------
-
 class PlanRun {
   readonly actor;
   state: WorkflowState;

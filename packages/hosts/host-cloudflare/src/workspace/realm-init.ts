@@ -29,5 +29,4 @@ export const realmInit: Codec<RealmInit> = fields<RealmInit>({
 /** The address the agent object opens the channel at. The facet answers nothing else. */
 export const REALM_CHANNEL_URL = 'https://workspace.invalid/realm';
 
-/** The name of the facet that is the workspace, inside the agent object. */
 export const WORKSPACE_FACET = 'workspace';

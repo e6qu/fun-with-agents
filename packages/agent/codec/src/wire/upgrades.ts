@@ -1,8 +1,8 @@
 // Upgrades of stored agent events, and of agent messages, from one wire
-// version to the next (X16), for the chain in `domain.ts`. Each takes the JSON text at version N and gives
-// the text at N + 1. Events of other conversations (a workflow's, the
-// directory's) share the version number and pass through unchanged: no kind
-// below is theirs.
+// version to the next (X16), for the chain in `domain.ts`. Each takes the JSON
+// text at version N and gives the text at N + 1. Events of other conversations
+// (a workflow's, the directory's) share the version number and pass through
+// unchanged: no kind below is theirs.
 //
 // An upgrade only adds what is missing, so text already at the later version
 // passes through it unchanged. That lets text that records no version (a
@@ -51,8 +51,8 @@ export function addImagesAndReads(text: string): string {
 
 /**
  * A user message held for its hooks (26.4) is a `Deliver` inside the state, in
- * its asides or what it awaits. It now carries the message's images too; one
- * held before had none.
+ * its asides or what it awaits. From version 5 it carries the message's images
+ * too; one held before had none.
  */
 function withDeliveryImages(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withDeliveryImages);

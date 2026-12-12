@@ -89,7 +89,6 @@ export function runSpend(record: ResultRecord): number {
   return record.spend + (record.decisions.kind === 'Some' ? record.decisions.value.spend : 0);
 }
 
-/** The value of a metric over a set of records. */
 export function metricValue(metric: Metric, records: readonly ResultRecord[]): MetricValue {
   const solved = records.filter((record) => record.outcome.kind === 'Solved').length;
   const total = (of: (record: ResultRecord) => number): number => records.reduce((sum, record) => sum + of(record), 0);

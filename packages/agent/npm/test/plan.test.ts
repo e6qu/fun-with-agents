@@ -29,8 +29,6 @@ import { parseJson } from '@fwa/codec';
 
 const REGISTRY = 'https://registry.fixture.example/';
 
-// --- tarballs ---------------------------------------------------------------------------
-
 interface Entry {
   readonly name: string;
   readonly type?: string;
@@ -124,8 +122,6 @@ test('7.6: a tarball with a name that reaches outside the package, a bad checksu
   assert.ok(!truncated.ok && truncated.error.kind === 'Truncated');
 });
 
-// --- the registry's tarballs and integrity ---------------------------------------------
-
 test("7.6: a tarball is fetched from the configured registry, whatever registry the lock or packument names; one that is not a registry's tarball has no place", () => {
   assert.deepEqual(registryTarball(REGISTRY, 'a', '1.0.0', none), some(`${REGISTRY}a/-/a-1.0.0.tgz`));
   assert.deepEqual(registryTarball(REGISTRY, '@s/e', '2.0.0', some('https://registry.npmjs.org/@s/e/-/e-2.0.0.tgz')), some(`${REGISTRY}@s/e/-/e-2.0.0.tgz`));
@@ -145,8 +141,6 @@ test('7.6: the strongest digest of an integrity string is the one content must m
   assert.deepEqual(shasumIntegrity(createHash('sha1').update(content).digest('hex')), some(`sha1-${sha1}`));
   assert.equal(shasumIntegrity('not hex').kind, 'None');
 });
-
-// --- packuments and manifests ----------------------------------------------------------
 
 interface Version {
   readonly dependencies?: Record<string, string>;
@@ -299,8 +293,6 @@ test('7.6: the key of a resolved plan changes with the dependencies and the regi
   assert.notEqual(planKey(one, REGISTRY), planKey(one, 'https://other.example/'));
 });
 
-// --- lock files -------------------------------------------------------------------------
-
 function lock(packages: Record<string, Record<string, unknown>>): string {
   return JSON.stringify({ name: 'app', lockfileVersion: 3, packages });
 }
@@ -352,8 +344,6 @@ test('7.6: a lock that disagrees with package.json, links folders, is of version
   const integrityRefused = planFromLock(project, noIntegrity.value, REGISTRY);
   assert.ok(!integrityRefused.ok && integrityRefused.error.kind === 'BadEntry');
 });
-
-// --- what an install changes -------------------------------------------------------------
 
 function recordOf(location: string, name: string, version: string, bundled: readonly string[] = []): PackageRecord {
   return { directory: '/app' as PackageRecord['directory'], location, name, version, integrity: `sha512-${name}${version}`, source: `${REGISTRY}${name}`, files: 1, bytes: 1, scripts: { kind: 'None' }, bin: [], bundled };
@@ -420,8 +410,6 @@ test('7.6: install scripts are classified: a binding.gyp, gypfile or a native bu
   assert.deepEqual(scriptNeed(of({ scripts: { postinstall: 'node setup.js', test: 'x' } }), false), { kind: 'Scripts', names: ['postinstall'] });
   assert.deepEqual(scriptNeed(of({ scripts: { test: 'x' } }), false), { kind: 'None' });
 });
-
-// --- what crosses to the realm -------------------------------------------------------------
 
 test('7.6: the requests and replies of the realm survive their codecs, a remembered plan included', () => {
   const plan = resolved(

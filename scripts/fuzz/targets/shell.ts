@@ -20,8 +20,6 @@ import type { Target } from '../harness.ts';
 import { mutateText, randomText } from '../mutate.ts';
 import type { Random } from '../random.ts';
 
-// --- a grammar of command lines ---------------------------------------------------------------
-
 const BARE = 'abcdefgxyzABZ0123456789._-/=+,:%@*?[]~^';
 const NAMES = ['x', 'HOME', 'PATH', 'a_1', '_', 'Y2'];
 const COMMAND_NAMES = ['echo', 'printf', 'cat', 'pwd', 'cd', 'ls', 'mkdir', 'rm', 'rmdir', 'mv', 'cp', 'touch', 'tee', 'head', 'tail', 'wc', 'grep', 'find', 'sort', 'uniq', 'cut', 'tr', 'sed', 'test', '[', 'true', 'false', 'export', 'unset', 'env', 'basename', 'dirname', 'which', 'type', 'command', 'xargs', 'seq', 'exit', 'help', 'nope'];
@@ -90,8 +88,6 @@ function script(random: Random, depth: number): Script {
   }));
   return { steps };
 }
-
-// --- writing a tree out as text --------------------------------------------------------------
 
 function singleQuoted(text: string): string {
   return text.includes("'") ? `"${text.replace(/[\\$`"]/g, (c) => `\\${c}`)}"` : `'${text}'`;
@@ -248,8 +244,6 @@ const shellParse: Target = {
   },
 };
 
-// --- running command lines ------------------------------------------------------------------------
-
 let workspace: { readonly fs: WorkspaceFs; readonly root: LayerId; readonly directory: string } | undefined;
 
 function shellWorkspace(): { readonly fs: WorkspaceFs; readonly root: LayerId } {
@@ -297,8 +291,6 @@ const shellRun: Target = {
     holds(Date.now() - started < 10_000, () => 'a command line ran far past its time limit');
   },
 };
-
-// --- paths and globs --------------------------------------------------------------------------------
 
 const SEGMENTS = ['a', 'b', 'src', '.', '..', '', 'x'.repeat(255), 'x'.repeat(256), 'é', '\u0000', '😀', '\ud800', ' ', '.git', 'a b'];
 

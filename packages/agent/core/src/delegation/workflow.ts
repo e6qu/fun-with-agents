@@ -265,8 +265,6 @@ function briefKey(brief: Brief): string {
   return briefHash(brief);
 }
 
-// --- the workflow actor (20.3) ----------------------------------------------------------
-
 export type NodeState =
   /** Waiting for upstream nodes; holds the set still outstanding. */
   | { readonly kind: 'Blocked'; readonly waiting: NonEmptyArray<NodeId> }

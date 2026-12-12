@@ -82,7 +82,6 @@ function metaTrace(meta: unknown): ReturnType<typeof parseTraceparent> {
   return typeof traceparent === 'string' ? parseTraceparent(traceparent) : none;
 }
 
-/** Which era a request is served in. */
 type Era = { readonly kind: 'Modern' } | { readonly kind: 'Legacy' };
 
 export class McpStdioServer {

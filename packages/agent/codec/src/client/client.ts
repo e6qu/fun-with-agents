@@ -76,7 +76,7 @@ import {
  *      and where the session's signals are kept (`SignalSource`). A page asks
  *      for them only of the server that sent it; and the user's terminals
  *      (`Terminal`, 32.5), asked for in the same way; and the session's
-      decisions (`Decisions`, `ChangeDecisions`, 27.7), asked for in the same way.
+ *      decisions (`Decisions`, `ChangeDecisions`, 27.7), asked for in the same way.
  */
 export const CLIENT_PROTOCOL_VERSION = 3;
 
@@ -258,8 +258,6 @@ export const clientError: Codec<ClientError> = tagged<ClientError, 'kind'>('kind
   ServerError: { detail: string },
 });
 
-// --- the workspace of an agent, read-only (version 2) ----------------------------------------------
-
 /** The most entries one listing holds. A directory with more is listed in part, and says so. */
 export const MAX_LISTING_ENTRIES = 2000;
 
@@ -306,8 +304,6 @@ export interface FilePiece {
 }
 
 export const filePiece: Codec<FilePiece> = fields<FilePiece>({ conversation: actorId, path: workspacePath, size: integer, offset: integer, bytes });
-
-// --- the turns of the main agent, and a rewind (30.4) ---------------------------------------------
 
 /** The most characters of one turn's diff an answer holds; a longer one is cut, and says so. */
 export const MAX_TURN_DIFF_CHARS = 256 * 1024;
@@ -390,8 +386,6 @@ export const turnList: Codec<TurnList> = fields<TurnList>({
 
 export const turnDiff: Codec<TurnDiff> = fields<TurnDiff>({ turn: integer, diff: string, complete: boolean });
 
-// --- prompt templates as user commands (30.2) ------------------------------------------------------
-
 /**
  * A prompt template, as the user may run it: `/name` and its arguments. One
  * that cannot be run is listed with the reason, never left out.
@@ -441,8 +435,6 @@ export interface CommandSent {
 
 export const commandSent: Codec<CommandSent> = fields<CommandSent>({ name: string, text: string });
 
-// --- the main agent's model (9.3) ----------------------------------------------------------------
-
 /**
  * The model the main agent works with, and the models it may be switched to:
  * those the configuration's roles name, of any provider the main agent's role
@@ -456,8 +448,6 @@ export interface ModelChoices {
 }
 
 export const modelChoices: Codec<ModelChoices> = fields<ModelChoices>({ current: modelRef, choices: list(modelRef) });
-
-// --- agents and workflows, as the web UI shows them (32.3) -------------------------------------
 
 /** Whether a person may ask something of a conversation now, and when not, why. */
 export type Allowed = { readonly kind: 'Allowed' } | { readonly kind: 'NotNow'; readonly reason: string };
@@ -570,8 +560,6 @@ export interface Rewound {
 }
 
 export const rewound: Codec<Rewound> = fields<Rewound>({ turn: integer });
-
-// --- a message channel (version 2) -----------------------------------------------------------------
 
 /**
  * What a client sends over a message channel, one call per message. The first

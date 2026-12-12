@@ -25,8 +25,6 @@ import { among, isStructure } from '../improve/codecs.ts';
 import { answersTo, checkNames, exchange, malformed, parsed, replyOf, usageOf } from './exchange.ts';
 import type { WireAnswer } from './wire.ts';
 
-// --- what is sent ------------------------------------------------------------------------
-
 interface ZeroShotParameters {
   readonly candidate_labels: readonly string[];
   /** `{}`: each label is the whole hypothesis, as written. */
@@ -52,8 +50,6 @@ export function zeroShotLabels(question: DecisionQuestion): readonly (readonly [
   if (new Set(texts).size === texts.length && !texts.includes('')) return meanings.map(([name], index) => [name, texts[index] ?? '']);
   return meanings.map(([name, meaning]) => [name, `${question.kind === 'YesNo' ? (name === 'true' ? 'yes' : 'no') : name}: ${meaning.trim()}`]);
 }
-
-// --- what comes back ---------------------------------------------------------------------
 
 export interface LabelScore {
   readonly label: string;

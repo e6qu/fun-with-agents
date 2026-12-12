@@ -1,23 +1,24 @@
 # How the code works: the loop, the actors and recovery
 
-What runs when a session takes a message, where it is in the code, and what happens when the process
-dies at any point. [HARNESS](HARNESS.md) says how the packages are assembled on each host;
-[DESIGN](DESIGN.md) 8 and 23 specify what is described here; [STATUS](STATUS.md) says what departs
-from it. Paths are under `packages/`.
+For someone reading or changing the code: what runs when a session takes a message, where it is in
+the code, and what happens when the process dies at any point. [HARNESS](HARNESS.md) says how the
+packages are assembled and what runs where on each host; DESIGN
+[8](DESIGN.md#8-agent-core-and-its-imperative-shell) and [23](DESIGN.md#23-crash-only) specify
+what is described here; [STATUS](STATUS.md) says what departs from it. Paths are under `packages/`.
 
 ## The layers
 
 ```mermaid
 flowchart TB
   accTitle: The layers of the code
-  accDescr: A host opens its store, realm and egress proxy and assembles a session. The session holds one runner per actor. A runner takes messages from the store, calls the actor's pure step and apply, commits, and hands the effects to the session, which performs them through the ports. Answers come back to the runner as messages.
+  accDescr: A host opens its store, realm and egress proxy and assembles a session. The session holds one runner per actor. A runner takes messages from the store, calls the actor's pure step and apply, commits, and hands the effects to the session, which performs them through the ports and the egress proxy. Answers come back to the runner as messages.
   host["Host: opens the store, the realm, the egress proxy (hosts/*)"] --> assemble["assembleSession (host-node/src/session/assemble-session.ts)"]
   assemble --> session["Session (agent/runtime/src/session/session.ts): its actors, and the performing of their effects"]
   session --> runners["One ActorRunner per actor (runtime/src/session/runner.ts)"]
   runners -- "step, apply, accepts" --> core["Pure core (agent/core): makeAgent, makeWorkflow, directoryActor"]
   runners -- "events, mailbox, outbox in one transaction" --> store[("Store port: SQLite")]
   runners -- "effects to perform" --> session
-  session -- "ports: ModelProvider, Workspace, Hooks, Decisions, Egress, Timers, Telemetry" --> world(("Models, the realm, the network"))
+  session -- "ports: ModelProvider, Workspace, PackageInstaller, Hooks, Decisions, Timers, Telemetry; the egress proxy" --> world(("Models, the realm, the network"))
   world -- "answers, as messages" --> runners
 ```
 
@@ -28,7 +29,8 @@ flowchart TB
   then hands the effects on. It decides nothing.
 - **The session** (`Session`) owns the actors and performs their effects through the ports: it
   builds a model request from the log, calls the provider, runs a tool in the realm, routes mail.
-  It interprets no result and retries nothing by another route (D16).
+  It interprets no result and retries nothing by another route (D16). The ports are in `@fwa/ports`;
+the egress proxy and secrets are in `@fwa/egress` and are given to the session beside them.
 - **The host** opens what differs per platform and passes it to `assembleSession`.
 
 ## Actors
@@ -57,7 +59,7 @@ The project memory (`agent/facts`) and the record of a workspace move under way
 recovery on open.
 
 Messages, events and effects are closed sets (`core/src/agent/protocol.ts`, `events.ts`); DESIGN
-8.1 and 8.2 list them. Every effect has an id that is also its idempotency key, a deadline, and a
+[8.1](DESIGN.md#81-events) and [8.2](DESIGN.md#82-core) list them. Every effect has an id that is also its idempotency key, a deadline, and a
 mode: **awaited** (answered by exactly one message) or **detached** (done once delivered: mail, a
 directory record, a spawn, a value returned to a running program).
 
@@ -132,7 +134,8 @@ The phase is `AgentState.phase` (`core/src/agent/state.ts`). Two things sit besi
 
 Steering is by priority: a message sent `Interrupt` is taken at once and keeps the turn's calls not
 yet started from running; `Next` is read at the next model request; `Later` waits for the turn to
-end. None of them aborts a call in flight; only a stop, a cancel or a deadline does (8.4).
+end. None of them aborts a call in flight; only a stop, a cancel or a deadline does
+([8.4](DESIGN.md#84-the-actor-contract)).
 
 ## Subagents, workflows and mail
 
@@ -209,7 +212,7 @@ log position again and again is halted there (K7) instead of retried forever.
 ### What the core does with `Resumed`
 
 `onResumed` (`core/src/agent/agent.ts`) decides each effect that was awaited and never answered
-(8.6):
+([8.6](DESIGN.md#86-recovery)):
 
 | Was awaited | What happens |
 |---|---|

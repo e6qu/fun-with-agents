@@ -35,8 +35,6 @@ import { branded, caseList, check, equal, fail } from './expect.ts';
 import type { ConformanceCase } from './expect.ts';
 import type { StoreUnderTest } from './store.ts';
 
-// --- the test actor ------------------------------------------------------------------------
-
 type TestMessage =
   /** Mail `count` numbers to `to`, in `lane`. */
   | { readonly kind: 'Send'; readonly to: string; readonly count: number; readonly lane: Priority }
@@ -190,8 +188,6 @@ function testActor(self: string, now: () => number): Actor<TestState, TestMessag
   };
 }
 
-// --- the crash injector --------------------------------------------------------------------
-
 class Crash extends Error {}
 
 type CrashPoint = 'BeforeCommit' | 'AfterCommit';
@@ -258,8 +254,6 @@ class Injector {
   }
 }
 
-// --- the scripted host ---------------------------------------------------------------------
-
 /** One clock for every process. A process that ends takes its timers with it. */
 class FakeClock {
   private clock: number;
@@ -269,7 +263,6 @@ class FakeClock {
     this.clock = start;
   }
 
-  /** The timers of one process. */
   timersOf(owner: object): Timers {
     return {
       now: () => branded(Millis.parse, this.clock),

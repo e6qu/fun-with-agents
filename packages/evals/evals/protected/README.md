@@ -138,7 +138,7 @@ estimate and the report.
 
 | Repository | Commit | Files | Suite in the sandbox |
 |---|---|---|---|
-| more-itertools/more-itertools | `a54fa18cd4c8` | `more_itertools/`, `tests/` | about 930 tests. The tests that start threads are left out (`CallbackIterTests`, three `test_concurrent_*` tests and the doctest of `callback_iter`), because the sandbox's Python cannot start threads |
+| more-itertools/more-itertools | `a54fa18cd4c8` | `more_itertools/`, `tests/` | about 930 tests. The tests that start threads are left out (`CallbackIterTests`, three `test_concurrent_*` tests and the doctest of `callback_iter`), so that the task runs on every host, including those where the sandbox's Python cannot start a thread (DESIGN 7.2) |
 | simplejson/simplejson | `ea9a30222f67` | `simplejson/`, without the C speedups and JSONTestSuite, whose data are not UTF-8 | about 285 tests, 52 of them skipped because the C speedups are absent |
 | hukkin/tomli | `43a86ade8b79` | `src/`, `tests/`, without the toml-test cases of invalid encodings, which are not UTF-8 | 18 tests, one skipped |
 

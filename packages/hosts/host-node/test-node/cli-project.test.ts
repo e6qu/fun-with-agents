@@ -1,7 +1,8 @@
 // `fwa import`, `diff`, `export`, `turns` and `rewind` as a user runs them
 // (design 30.1, 30.4), each command its own process, on the shipped example
-// configuration with the turn snapshot setting each test states. Run by Node only: it starts the Node entry point. The model
-// is the far end of the network, scripted (`fake-anthropic.ts`).
+// configuration with the turn snapshot setting each test states. Run by Node
+// only: it starts the Node entry point. The model is the far end of the
+// network, scripted (`fake-anthropic.ts`).
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

@@ -1,14 +1,14 @@
 // The hard kill of a WASI tool on the browser host (7.1): a loop in a tool's
 // WebAssembly never calls out to the host, so only terminating the realm's
 // Worker stops it. Committed files survive, and a new realm runs the tool
-// again on them. (M1 tests the same with a Python program.)
+// again on them.
 //
 // Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. The model is scripted.
 
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { call, reply, say } from '@fwa/evals';
-import { engineName } from './engine.ts';
+import { loopKillSkip } from './engine.ts';
 import { agentWorker, offline, send, settled, startHost, stops, toolResults } from './support.ts';
 import type { TestHooks } from './web/hooks.ts';
 
@@ -34,11 +34,8 @@ page.on('worker', (worker) => {
   if (new URL(worker.url(), host.sandbox).pathname === '/realm.js') realmsStarted += 1;
 });
 
-// In CI, WebKit had not given up the workspace's files 6 seconds after the Worker running the loop was terminated,
-// and the next realm could not open them ("The object is in an invalid state"). See STATUS.
-const webkitSkip = engineName === 'webkit' ? 'WebKit does not give up the files of a Worker ended in a WebAssembly loop in time for the next realm (see STATUS)' : false;
 
-test("7.1 on the browser: a WASI tool that will not stop gets the realm's Worker terminated; committed files survive and the tool runs again", { timeout: 180_000, skip: webkitSkip }, async () => {
+test("7.1 on the browser: a WASI tool that will not stop gets the realm's Worker terminated; committed files survive and the tool runs again", { timeout: 180_000, skip: loopKillSkip }, async () => {
   const first = await requestCount();
   const before = realmsStarted;
   await send(

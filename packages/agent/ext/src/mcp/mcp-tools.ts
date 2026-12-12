@@ -29,8 +29,6 @@ import type { ParamHeader } from './mcp-headers.ts';
 import { describeMcpFault, resultText } from './mcp-protocol.ts';
 import type { CallResult, ClientIdentity, McpFault, RemoteTool } from './mcp-protocol.ts';
 
-// --- the stored tool list --------------------------------------------------------------
-
 /** What a server listed when the session was created, and every request made to fetch it, a failed fetch's too (E8, E9). */
 export interface StoredCatalogue {
   readonly url: HttpsUrl;
@@ -252,8 +250,6 @@ export function withCatalogueUsage(usage: EgressUsageSnapshot, fetched: readonly
   }
   return { session, perRole: [...perRole.entries()].map(([role, roleUsage]) => ({ role, usage: roleUsage })) };
 }
-
-// --- the tools ---------------------------------------------------------------------------
 
 /**
  * What an MCP tool needs from its host: nothing. Its one way out is the call's

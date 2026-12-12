@@ -18,11 +18,6 @@
 import { wasm } from '../wasm-api/wasm-api.ts';
 import type { WasmExportDescriptor, WasmImportDescriptor, WasmInstance, WasmMemory, WasmModule } from '../wasm-api/wasm-api.ts';
 
-// ---------------------------------------------------------------------------
-// Public types
-// ---------------------------------------------------------------------------
-
-/** Both limits are required. There are no defaults. */
 export interface QuickJsLimits {
   /**
    * Engine heap limit in bytes (`JS_SetMemoryLimit`). The wasm linear memory
@@ -137,9 +132,7 @@ export type HostCallSettlement =
 /** `OutOfMemory`: the guest promise could not be settled within the memory limit. */
 export type SettleOutcome = { readonly kind: 'Settled' } | { readonly kind: 'OutOfMemory' };
 
-// ---------------------------------------------------------------------------
 // Facts about the wasm module, mirrored from build/quickjs/shim.c
-// ---------------------------------------------------------------------------
 
 /** Every import of `quickjs.wasm`. `instantiate` refuses a module with any other list. */
 export const quickJsImports: readonly { readonly module: string; readonly name: string }[] = [
@@ -191,10 +184,6 @@ const LOG_LEVELS: readonly LogLevel[] = ['log', 'info', 'warn', 'error'];
 
 const ASYNC_MAIN_PREFIX = '(async function () {';
 const ASYNC_MAIN_SUFFIX = '\n})()';
-
-// ---------------------------------------------------------------------------
-// The wasm instance, parsed once
-// ---------------------------------------------------------------------------
 
 interface Engine {
   readonly memory: WasmMemory;
@@ -292,10 +281,6 @@ function checkImports(module: WasmModule): void {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Text
-// ---------------------------------------------------------------------------
-
 const encoder = new TextEncoder();
 const decoders = {
   /** For text the shim guarantees to be valid UTF-8. A failure is a bug in the shim. */
@@ -324,10 +309,6 @@ function isHostStackOverflow(error: unknown): boolean {
     (error.name === 'InternalError' && /recursion/i.test(error.message))
   );
 }
-
-// ---------------------------------------------------------------------------
-// QuickJs
-// ---------------------------------------------------------------------------
 
 type Lifecycle =
   | { readonly kind: 'Idle'; readonly engine: Engine }
@@ -566,7 +547,6 @@ export class QuickJs {
     return this.#idleEngine('memoryUsedBytes').memoryUsed();
   }
 
-  /** Current size of the instance's wasm linear memory. */
   wasmMemoryBytes(): number {
     return this.#idleEngine('wasmMemoryBytes').memory.buffer.byteLength;
   }
@@ -581,10 +561,6 @@ export class QuickJs {
     }
     this.#lifecycle = { kind: 'Disposed' };
   }
-
-  // -------------------------------------------------------------------------
-  // Calls into wasm
-  // -------------------------------------------------------------------------
 
   #idleEngine(method: string): Engine {
     const lifecycle = this.#lifecycle;
@@ -691,10 +667,6 @@ export class QuickJs {
     if (termination === 'NulTerminated') target[bytes.length] = 0;
     return { kind: 'Written', ptr, length: bytes.length };
   }
-
-  // -------------------------------------------------------------------------
-  // Imports called by wasm
-  // -------------------------------------------------------------------------
 
   /** The engine while wasm is running: imports are only ever called then. */
   #runningEngine(): Engine {

@@ -85,10 +85,6 @@ download() {
   mv "$target.partial" "$target"
 }
 
-# ---------------------------------------------------------------------------
-# Pins
-# ---------------------------------------------------------------------------
-
 quickjs_version="$(pin quickjs.source.version)"
 quickjs_url="$(pin quickjs.source.url)"
 quickjs_sha256="$(pin quickjs.source.sha256)"
@@ -108,9 +104,7 @@ if [ "$mode" = "check" ]; then
   verify_file "$here/shim.c" "$shim_sha256"
 fi
 
-# ---------------------------------------------------------------------------
 # QuickJS source: always unpacked fresh from the verified tarball
-# ---------------------------------------------------------------------------
 
 quickjs_tarball=""
 for candidate in "$cache/quickjs-$quickjs_version.tar.xz" "$system_cache/quickjs.tar.xz"; do
@@ -125,9 +119,7 @@ if [ -z "$quickjs_tarball" ]; then
 fi
 verify_file "$quickjs_tarball" "$quickjs_sha256"
 
-# ---------------------------------------------------------------------------
 # wasi-sdk: an unpacked tree with the pinned tree hash, else the pinned tarball
-# ---------------------------------------------------------------------------
 
 sdk=""
 for candidate in "$cache/$sdk_dir_name" "$system_cache/$sdk_dir_name"; do
@@ -151,10 +143,6 @@ if [ -z "$sdk" ]; then
 fi
 echo "build.sh: QuickJS $quickjs_version from $quickjs_tarball" >&2
 echo "build.sh: wasi-sdk $sdk_version at $sdk" >&2
-
-# ---------------------------------------------------------------------------
-# Compile
-# ---------------------------------------------------------------------------
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -227,9 +215,7 @@ for source in "${sources[@]}"; do objects+=("${source%.c}.o"); done
   "$clang" --sysroot="$sysroot" "${ldflags[@]}" "${objects[@]}" -o quickjs.wasm
 )
 
-# ---------------------------------------------------------------------------
 # Check the module's surface: a new import is a new capability
-# ---------------------------------------------------------------------------
 
 expected_imports="host.call_async host.call_sync host.log host.now_ms host.panic host.random host.should_interrupt"
 expected_exports="_initialize memory qjs_alloc qjs_eval qjs_free qjs_init qjs_main_state qjs_max_stack_limit qjs_memory_used qjs_reply_alloc qjs_result_len qjs_result_ptr qjs_run_jobs qjs_settle"
@@ -245,9 +231,7 @@ actual_exports="$(echo "$surface" | sed -n 2p)"
 [ "$actual_imports" = "$expected_imports" ] || fail "unexpected imports: $actual_imports"
 [ "$actual_exports" = "$expected_exports" ] || fail "unexpected exports: $actual_exports"
 
-# ---------------------------------------------------------------------------
 # Compare with, or record in, pins.json
-# ---------------------------------------------------------------------------
 
 output_sha256="$(sha256_of "$work/src/quickjs.wasm")"
 output_bytes="$(wc -c < "$work/src/quickjs.wasm" | tr -d ' ')"

@@ -48,7 +48,6 @@ export interface Repository {
   /** The bare repository the remote serves. */
   readonly bare: string;
   readonly write: (path: string, content: string | Uint8Array) => void;
-  /** Writes a file that is executable. */
   readonly writeExecutable: (path: string, content: string) => void;
   /** Stages everything and commits. Returns the commit id. */
   readonly commit: (message: string) => string;
@@ -171,8 +170,7 @@ export function remote(options: RemoteOptions): Remote {
   return { fetch: serve, requests };
 }
 
-// --- hand-made packs, for input no honest git would produce ------------------------------
-
+// Hand-made packs, for input no honest git would produce.
 export type RawEntry =
   | { readonly kind: 'Whole'; readonly type: 'commit' | 'tree' | 'blob' | 'tag'; readonly content: Uint8Array; readonly declaredSize?: number }
   /** A delta against the entry that started `back` bytes earlier. */

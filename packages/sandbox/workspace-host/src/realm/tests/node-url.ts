@@ -286,8 +286,6 @@ export const NODE_URL: string = String.raw`function (require, sandbox) {
     return out;
   }
 
-  // --- URLSearchParams -------------------------------------------------------------------
-
   function formDecode(text) {
     var replaced = text.replace(/\+/g, ' ');
     var bytes = [];
@@ -380,8 +378,6 @@ export const NODE_URL: string = String.raw`function (require, sandbox) {
     return 'URLSearchParams {' + (this._list.length === 0 ? '}' : ' ' + this._list.map(function (pair) { return "'" + pair[0] + "' => '" + pair[1] + "'"; }).join(', ') + ' }');
   };
 
-  // --- URL ---------------------------------------------------------------------------------
-
   function URL(input, base) {
     if (!(this instanceof URL)) throw new TypeError("Class constructor URL cannot be invoked without 'new'");
     if (arguments.length === 0) throw sandbox.typeError('ERR_MISSING_ARGS', 'The "url" argument must be specified');
@@ -460,8 +456,6 @@ export const NODE_URL: string = String.raw`function (require, sandbox) {
     var fields = ['href', 'origin', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'searchParams', 'hash'];
     return 'URL {\n' + fields.map(function (field) { return '  ' + field + ': ' + (field === 'searchParams' ? self.searchParams[Symbol.for('nodejs.util.inspect.custom')]() : "'" + self[field] + "'"); }).join(',\n') + '\n}';
   };
-
-  // --- Node's functions --------------------------------------------------------------------
 
   function fileURLToPath(value) {
     var url = typeof value === 'string' ? new URL(value) : value;

@@ -11,13 +11,9 @@
 export const SANDBOX_CORE: string = String.raw`(function () {
   var sandbox = {};
 
-  // --- host calls -----------------------------------------------------------------
-
   sandbox.call = function (name, args) {
     return JSON.parse(__hostCallSync(name, JSON.stringify(args)));
   };
-
-  // --- errors -------------------------------------------------------------------------
 
   sandbox.describeType = function (value) {
     if (value === null) return 'null';
@@ -58,7 +54,6 @@ export const SANDBOX_CORE: string = String.raw`(function () {
     return function () { throw sandbox.notInSandbox(what, why); };
   };
 
-  // --- text -----------------------------------------------------------------------------
   // UTF-8 only. A fatal decoder throws on bytes that are not UTF-8.
 
   function TextEncoder() {}
@@ -172,8 +167,6 @@ export const SANDBOX_CORE: string = String.raw`(function () {
     return out.slice(0, length);
   };
 
-  // --- built-in modules -------------------------------------------------------------
-
   var factories = {};
   var made = {};
   var unavailableModules = {};
@@ -199,14 +192,10 @@ export const SANDBOX_CORE: string = String.raw`(function () {
     return exports;
   };
 
-  // --- where a run is -----------------------------------------------------------------
-
   sandbox.root = '/';
   sandbox.cwd = function () { return sandbox.root; };
   sandbox.argv = ['node'];
   sandbox.file = '';
-
-  // --- the virtual clock and its timers -----------------------------------------------
 
   var clock = 0;
   var sequence = 0;
@@ -304,8 +293,6 @@ export const SANDBOX_CORE: string = String.raw`(function () {
     timers = [];
   };
 
-  // --- what goes wrong outside a test ---------------------------------------------------
-
   // Set by the runner: fails what is running with an error nothing caught. Then process listeners.
   sandbox.onUncaught = function (error) { throw error; };
   sandbox.uncaughtListeners = function () { return []; };
@@ -324,7 +311,6 @@ export const SANDBOX_CORE: string = String.raw`(function () {
     });
   };
 
-  // --- output ---------------------------------------------------------------------------
   // The engine writes whole lines; what a test writes is kept until its line ends.
 
   var rawLog = console.log;

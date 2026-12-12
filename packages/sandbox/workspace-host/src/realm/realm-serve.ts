@@ -65,7 +65,7 @@ export function programStripper(strip: (source: string) => string): ProcessRunne
   };
 }
 
-/** Starts serving. What is returned takes each request the agent sends, as its encoded text. */
+/** Returns the handler for each request the agent sends, as its encoded text. */
 export function serveRealm(options: RealmServeOptions): (line: string) => void {
   const { fs, send } = options;
   const sitePackages = options.sitePackages;

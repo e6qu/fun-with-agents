@@ -29,7 +29,6 @@ function micro(amount: number): MicroUsd {
   throw new Error(`a spend of ${amount} micro-dollars is not a whole number that can be counted`);
 }
 
-/** Nothing spent. */
 export const NO_SPEND: MicroUsd = micro(0);
 
 /** Micro-dollars for `tokens` at `pricing`, rounded up, as `usageCost` does for the session's own calls. */
@@ -119,11 +118,20 @@ export class UsageMeter {
   }
 
   push(bytes: Uint8Array): void {
-    this.buffer += this.decoder.decode(bytes, { stream: true });
-    if (!this.streamed) return;
-    const lines = this.buffer.split('\n');
-    this.buffer = lines.pop() ?? '';
-    for (const line of lines) this.line(line.replace(/\r$/, ''));
+    const text = this.decoder.decode(bytes, { stream: true });
+    if (!this.streamed) {
+      this.buffer += text;
+      return;
+    }
+    // Only the new text is searched for line ends: a line that arrives in many pieces is not searched again for each.
+    let start = 0;
+    for (let end = text.indexOf('\n'); end >= 0; end = text.indexOf('\n', start)) {
+      const line = this.buffer + text.slice(start, end);
+      this.buffer = '';
+      this.line(line.replace(/\r$/, ''));
+      start = end + 1;
+    }
+    this.buffer += text.slice(start);
   }
 
   /** The counts of the whole call, or none when the body did not say them. */

@@ -231,8 +231,6 @@ export type FsReply =
   | { readonly kind: 'SnapshotsDescribed'; readonly snapshots: readonly { readonly layer: LayerId; readonly state: SnapshotState }[] }
   | { readonly kind: 'FsFailed'; readonly error: FsError };
 
-// Processes (design section 7).
-
 /** The languages a code indexer reads (22.7). Each is parsed by its own parser, inside the sandbox (D35). */
 export type IndexedLanguage = 'TypeScript' | 'Python';
 

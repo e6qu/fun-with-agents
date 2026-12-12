@@ -56,8 +56,6 @@ async function entries(server: FakeMcp): Promise<readonly McpToolEntry[]> {
   return must(admitTools(TRACKER_SERVER, catalogue.tools, 4_000));
 }
 
-// --- codecs and parsers ---------------------------------------------------------------
-
 test('the stored tool list survives encoding and parsing unchanged, and a malformed one is refused with its path', async () => {
   const server = tracker();
   const catalogue = must(await loadCatalogue(TRACKER_SERVER, deps(server)));
@@ -239,8 +237,6 @@ test('fields a server adds are ignored, an absent description is empty, and bloc
   assert.equal(result.isError, false);
 });
 
-// --- the tool list ----------------------------------------------------------------------
-
 test('a tool list is followed across its pages, and one that does not end within the limit is a fault', async () => {
   const many: FakeTool[] = [0, 1, 2, 3, 4].map((n) => ({ name: `t${n}`, inputSchema: { type: 'object' }, call: () => ({ content: [] }) }));
   const server = tracker({ pageSize: 2 }, many);
@@ -421,8 +417,6 @@ test('E9: the requests that fetched a tool list are added to the usage a reopene
   assert.ok(!broken.ok && broken.error.kind === 'StoredUnreadable');
 });
 
-// --- the tools ---------------------------------------------------------------------------
-
 test('E1, E4, E8: a call leaves through the proxy as the calling role and effect; the proxy attaches the credential and the tool never holds it', async () => {
   const server = tracker();
   const [get] = mcpTools(await entries(server), CLIENT);
@@ -570,8 +564,6 @@ test('A5: against a modern server each role has its own connection, and an error
   assert.deepEqual(await run(LEAD, 'main#4'), { kind: 'Failed', message: 'MCP server "tracker": the server reported error -32601: Method not found' });
   assert.equal(server.count('tools/call'), calls + 1, 'a modern server has no session to forget: the call is not repeated');
 });
-
-// --- arguments as headers -----------------------------------------------------------------
 
 const REGION_TOOL: FakeTool = {
   name: 'sql.run',

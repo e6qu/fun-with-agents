@@ -43,8 +43,6 @@ function egressRecords(events: readonly AgentEvent[]): Extract<AgentEvent, { kin
   return events.flatMap((event) => (event.kind === 'egress_request' ? [event.record] : []));
 }
 
-// --- git ----------------------------------------------------------------------------------
-
 const GIT_HOST = 'git.fixture.example';
 const REPO = '/team/project.git';
 const REMOTE = `https://${GIT_HOST}${REPO}`;
@@ -85,7 +83,7 @@ test('M7, H5: a BeforeEgress hook that refuses POST to a host stops git_push the
     const results = toolResults(scripted.requests[3]!.items);
     assert.match(results[0]!, /^Ok: Fetched branch main/);
     assert.match(results[2]!, /^Error: .*the egress hook "no-push" refused POST to git\.fixture\.example\/team\/project\.git\/git-receive-pack: nothing is sent to the fixture host/);
-    // web_fetch is judged by the core's gate as before: a hook verdict on the tool call, and nothing sent.
+    // web_fetch is judged by the core's gate: a hook verdict on the tool call, and nothing sent.
     assert.match(results[3]!, /^Error: .*nothing is sent to the fixture host/);
 
     assert.equal(server.requests.filter((request) => request.url.endsWith('/git-receive-pack')).length, 0, 'the push was never sent');
@@ -121,8 +119,6 @@ test('M7, H5: a BeforeEgress hook that refuses POST to a host stops git_push the
     await opened.workspace.terminate();
   }
 });
-
-// --- MCP ----------------------------------------------------------------------------------
 
 const MCP_URL = 'https://mcp.example.com/mcp';
 const TRACKER_TOKEN = 'trk_S3cretValue-With+Odd/Chars=7719';
@@ -183,8 +179,6 @@ test('H4: an AfterEgress hook that fails on an MCP request stops the agent with 
     await opened.workspace.terminate();
   }
 });
-
-// --- model calls --------------------------------------------------------------------------
 
 function sse(text: string): Response {
   const events = [
@@ -304,8 +298,6 @@ test('M7, K1: killed between two hooks\' verdicts at one point, the session take
     await opened.workspace.terminate();
   }
 });
-
-// --- install --------------------------------------------------------------------------------
 
 const WHEELS = PYODIDE_PINS.wheelBaseUrl;
 const WHEEL = 'numpy-2.4.6-cp314-cp314-pyemscripten_2026_0_wasm32.whl';

@@ -69,7 +69,6 @@ export function assertedFact(event: Extract<FactEvent, { readonly kind: 'fact_as
   };
 }
 
-/** What one event changes in the projection. */
 export type ProjectionChange =
   | { readonly kind: 'FactAdded'; readonly seq: EventSeq; readonly fact: Fact }
   | { readonly kind: 'FactChanged'; readonly fact: Fact }

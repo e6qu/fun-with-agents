@@ -4,15 +4,14 @@
 // Worker, on the app origin. The test calls them one case at a time through
 // `fwaConformance` on this Worker's global.
 //
-// The stores are the host's own (`sqlite.ts`): SQLite on this origin's private
-// files, in a pool of their own so that the session's databases are left
-// alone; the actor runner's suite (DESIGN 8.4) runs over the event store
-// there, killed before and after its commits. The other suites make each port as `agent.ts` and `assembleSession`
-// do. The Hooks port runs twice: in place, as the Cloudflare host runs it, and on the hook Worker, as this host does. The decision service's adapter is given an egress proxy over a stand-in
-// network, as on Node: what is checked here is that it runs in a browser's
-// Worker. So are the egress proxy and a relay's client, joined to a relay's
-// handler in this Worker. The workspace is the session's realm, reached as the session
-// reaches it, through the frame on the sandbox origin.
+// The stores are the host's own (`sqlite.ts`): SQLite on this origin's private files, in a pool of their own
+// so that the session's databases are left alone; the actor runner's suite (DESIGN 8.4) runs over the event
+// store there, killed before and after its commits. The other suites make each port as `agent.ts` and
+// `assembleSession` do. The Hooks port runs twice: in place, as the Cloudflare host runs it, and on the hook
+// Worker, as this host does. The decision service's adapter is given an egress proxy over a stand-in network,
+// as on Node: what is checked here is that it runs in a browser's Worker. So are the egress proxy and a
+// relay's client, joined to a relay's handler in this Worker. The workspace is the session's realm, reached
+// as the session reaches it, through the frame on the sandbox origin.
 
 import { WorkspacePath, none } from '@fwa/core';
 import { ZERO_USAGE, createCredentialMint, createEgressProxy, environmentSecrets, fetchTransport, relayEgressProxy, relayHandler } from '@fwa/egress';

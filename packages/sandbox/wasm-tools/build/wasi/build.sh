@@ -121,10 +121,6 @@ source_archive() {
   echo "$target"
 }
 
-# ---------------------------------------------------------------------------
-# Pins
-# ---------------------------------------------------------------------------
-
 sdk_version="$(pin quickjs.toolchain.version)"
 sdk_url="$(pin quickjs.toolchain.url)"
 sdk_sha256="$(pin quickjs.toolchain.sha256)"
@@ -157,9 +153,7 @@ if [ "$mode" = "check" ]; then
   done
 fi
 
-# ---------------------------------------------------------------------------
 # wasi-sdk: an unpacked tree with the pinned tree hash, else the pinned tarball
-# ---------------------------------------------------------------------------
 
 sdk=""
 for candidate in "$cache/$sdk_dir_name" "$system_cache/$sdk_dir_name"; do
@@ -188,10 +182,6 @@ sysroot="$sdk/share/wasi-sysroot"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-
-# ---------------------------------------------------------------------------
-# Flags shared by every tool
-# ---------------------------------------------------------------------------
 
 # The wasm features named here are in every engine the project targets;
 # nothing newer is on unless a tool says so below (no threads, no SIMD).
@@ -230,9 +220,7 @@ compile_and_link() {
   "$clang" --sysroot="$sysroot" "${objects[@]}" "${ldflags[@]}" -o "$name.wasm"
 }
 
-# ---------------------------------------------------------------------------
 # awk: the one true awk (Aho, Weinberger, Kernighan), second edition
-# ---------------------------------------------------------------------------
 
 build_awk() {
   local archive
@@ -258,9 +246,7 @@ awk_sources=(awkgram.tab.c b.c main.c parse.c proctab.c tran.c lib.c run.c lex.c
 awk_cflags=("${common_cflags[@]}" -O2 -mllvm -wasm-enable-sjlj -Wno-deprecated-non-prototype)
 awk_ldflags=("${common_ldflags[@]}" -lsetjmp -lm)
 
-# ---------------------------------------------------------------------------
 # sqlite3: the SQLite command-line shell
-# ---------------------------------------------------------------------------
 
 build_sqlite3() {
   local archive
@@ -301,9 +287,7 @@ sqlite3_cflags=(
 )
 sqlite3_ldflags=("${common_ldflags[@]}" -lm)
 
-# ---------------------------------------------------------------------------
 # diff: written for this repository (diff.c, MIT like the rest of it)
-# ---------------------------------------------------------------------------
 
 build_diff() {
   mkdir "$work/diff"
@@ -317,10 +301,6 @@ build_diff() {
 diff_sources=(diff.c cwd.c)
 diff_cflags=("${common_cflags[@]}" -Os -Wall -Wextra -Wno-sign-compare)
 diff_ldflags=("${common_ldflags[@]}")
-
-# ---------------------------------------------------------------------------
-# Build, check each module's surface, and compare with or record the pins
-# ---------------------------------------------------------------------------
 
 # Every import of a tool is a call of WASI 0.1 that the host implements or
 # answers "not supported"; a tool exports its entry point and its memory.

@@ -33,10 +33,11 @@ import { createLibraries, gateLibraryOpens, gateWholeFileReads } from './librari
 import type { Libraries } from './libraries.ts';
 import { mountSyncFs, parseEmscriptenFs, sealInMemoryTree } from './syncfs-backend.ts';
 import type { HeapAccess } from './syncfs-backend.ts';
+import { PROCESSES_MODULE } from './processes.ts';
+import { THREADS_MODULE, createThreadSwitch, stackSwitching } from './threads.ts';
+import type { ThreadSwitch } from './threads.ts';
 import { wasm } from './wasm-api.ts';
 import type { WasmMemory } from './wasm-api.ts';
-
-// --- public types ------------------------------------------------------------
 
 export type PythonLimits = Pick<ProcessLimits, 'wallMs' | 'memoryBytes' | 'outputBytes'>;
 
@@ -115,8 +116,6 @@ export { WORKSPACE_MOUNT };
 /** Emscripten's `/proc`, which is not made of ordinary files. */
 const SPECIAL_FILES = '/proc';
 
-// --- output ------------------------------------------------------------------
-
 interface Output {
   readonly stdout: (bytes: Uint8Array) => number;
   readonly stderr: (bytes: Uint8Array) => number;
@@ -147,39 +146,71 @@ function createOutput(capBytes: number, overflowed: () => void): Output {
   };
 }
 
-// --- the Python side ---------------------------------------------------------
-
 const PROGRAM_NAME = '<python>';
 
 /**
  * Evaluates to a function that runs the program the way `python file.py` would
- * and returns its exit status. `leave` is called as soon as the program has
- * ended, before anything is reported, so that reporting is not interrupted.
+ * and returns its exit status: with processes (`processes.ts`), and threads
+ * when given their switch (`threads.ts`), whose non-daemon threads it joins
+ * once the main thread is done, as Python does; a failure there is reported
+ * only when the main thread did not fail. `leave` is called as soon as the
+ * program has ended, before anything is reported, so that reporting is not
+ * interrupted.
  */
 const DRIVER = `
-def __fwa_run(source, directory, leave, host):
-    import linecache, os, sys, traceback
-    status = 0
+def __fwa_run(source, directory, leave, host, processes, threads, switch):
+    import linecache, os, sys, traceback, types
+    import pyodide.webloop
+    def no_event_loop(callback, delay):
+        callback.destroy()
+        raise RuntimeError("the sandbox runs no event loop: asyncio's callbacks would run after the program has ended")
+    pyodide.webloop.scheduleCallback = no_event_loop
+    # Pyodide starts with its loop marked as running; under \`python file.py\` none is, and Django refuses database calls while one is.
+    import asyncio
+    asyncio._set_running_loop(None)
+    def load(name, text):
+        module = sys.modules[name] = types.ModuleType(name)
+        exec(compile(text, f"<{name}>", "exec"), module.__dict__)
+        return module
     scope = {"__name__": "__main__"}
     if host is not None:
         scope["__fwa_host__"] = host
+    failure = None
+    installed = None
+    # The handlers make no calls, so no interrupt can come before they end.
     try:
-        try:
-            os.chdir(directory)
-            linecache.cache[${JSON.stringify(PROGRAM_NAME)}] = (len(source), None, source.splitlines(True), ${JSON.stringify(PROGRAM_NAME)})
-            exec(compile(source, ${JSON.stringify(PROGRAM_NAME)}, "exec"), scope)
-        finally:
-            leave()
-    except SystemExit as exit:
-        if exit.code is None:
-            status = 0
-        elif isinstance(exit.code, int):
-            status = exit.code & 0xFF
-        else:
-            print(exit.code, file=sys.stderr)
-            status = 1
+        load("_fwa_processes", processes).install()
+        if switch is not None:
+            installed = load("_fwa_threads", threads)
+            installed.install(switch)
+        os.chdir(directory)
+        linecache.cache[${JSON.stringify(PROGRAM_NAME)}] = (len(source), None, source.splitlines(True), ${JSON.stringify(PROGRAM_NAME)})
+        exec(compile(source, ${JSON.stringify(PROGRAM_NAME)}, "exec"), scope)
     except BaseException as error:
-        traceback.print_exception(error.with_traceback(error.__traceback__.tb_next))
+        failure = error
+    try:
+        if installed is not None:
+            try:
+                import threading
+                threading._shutdown()
+            except BaseException as error:
+                if failure is None:
+                    failure = error
+            finally:
+                installed.closed = True
+    finally:
+        leave()
+    status = 0
+    if isinstance(failure, SystemExit):
+        if failure.code is None:
+            status = 0
+        elif isinstance(failure.code, int):
+            status = failure.code & 0xFF
+        else:
+            print(failure.code, file=sys.stderr)
+            status = 1
+    elif failure is not None:
+        traceback.print_exception(failure.with_traceback(failure.__traceback__.tb_next))
         status = 1
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -194,15 +225,46 @@ __fwa_run
 /**
  * `host` is the program's host call, or `undefined`, which Python sees as
  * `None`. Not `null`: that arrives in Python as a value of its own which is
- * not `None`.
+ * not `None`. So is `threadSwitch`.
  */
-type Driver = (source: string, directory: string, leave: () => void, host: ((message: string) => string) | undefined) => unknown;
+type DriverArguments = [
+  source: string,
+  directory: string,
+  leave: () => void,
+  host: ((message: string) => string) | undefined,
+  processes: string,
+  threads: string,
+  threadSwitch: ThreadSwitch | undefined,
+];
+type Driver = ((...parameters: DriverArguments) => unknown) & { readonly callPromising: (...parameters: DriverArguments) => Promise<unknown> };
 
 function isDriver(value: unknown): value is Driver {
+  return typeof value === 'function' && typeof Reflect.get(value, 'callPromising') === 'function';
+}
+
+type ScheduleCallback = (callback: () => void, delayMs: number) => void;
+
+function isScheduleCallback(value: unknown): value is ScheduleCallback {
   return typeof value === 'function';
 }
 
-// --- starting the interpreter --------------------------------------------------
+/**
+ * Pyodide starts a call on a stack of its own (`callPromising`) in a later
+ * task of the host's event loop; for a thread that would give the host's
+ * thread to other work mid-run (D4), so this starts it in a microtask.
+ */
+function startCallsInMicrotasks(interpreter: Interpreter): Option<string> {
+  const api: unknown = Reflect.get(interpreter, '_api');
+  if (typeof api !== 'object' || api === null) return { kind: 'Some', value: 'the interpreter has no internal API to schedule threads with' };
+  const schedule: unknown = Reflect.get(api, 'scheduleCallback');
+  if (!isScheduleCallback(schedule)) return { kind: 'Some', value: 'the interpreter has no scheduler to start threads with' };
+  const immediate: ScheduleCallback = (callback, delayMs) => {
+    if (delayMs <= 2) queueMicrotask(callback);
+    else schedule(callback, delayMs);
+  };
+  Reflect.set(api, 'scheduleCallback', immediate);
+  return { kind: 'None' };
+}
 
 const WASM_PAGE_BYTES = 65536;
 const SIGINT = 2;
@@ -481,7 +543,7 @@ async function startInterpreter(options: PythonRunOptions, output: Output, watch
       stdin: () => null,
       stdout: line(output.stdout),
       stderr: line(output.stderr),
-      // Stack switching is JSPI, which this design does not use (D4).
+      // asyncio's loop would wait on the host's event loop, which a program never gives back (D4).
       enableRunUntilComplete: false,
       checkAPIVersion: true,
       // Emscripten does not wait for this hook's result, so it must not reject.
@@ -530,8 +592,6 @@ async function startInterpreter(options: PythonRunOptions, output: Output, watch
   return { ok: true, value: { interpreter, memory: exported.value, libraries } };
 }
 
-// --- running -------------------------------------------------------------------
-
 function pythonDirectory(cwd: WorkspacePath): string {
   return cwd === '/' ? WORKSPACE_MOUNT : `${WORKSPACE_MOUNT}${cwd}`;
 }
@@ -563,15 +623,16 @@ function keepHostExitCode(): () => void {
 }
 
 /** Runs the program in a started interpreter and says how it ended, limits aside. */
-function runProgram(options: PythonRunOptions, interpreter: Interpreter, output: Output, watch: Watch, deadline: number): PythonEnd {
+async function runProgram(options: PythonRunOptions, interpreter: Interpreter, output: Output, watch: Watch, deadline: number): Promise<PythonEnd> {
   // The time limit, and the way every limit stops the program: while the
   // program runs, element 0 of this "buffer" reads as SIGINT once a limit has
   // been hit or a kill asked for. The interpreter reads it once every 50
   // passes through its loop and call checkpoints, and also writes 0 to it,
   // which is ignored.
   let running = false;
+  let handingOver = (): boolean => false;
   const poll = (): number => {
-    if (!running) return 0;
+    if (!running || handingOver()) return 0;
     if (watch.stop().kind === 'None' && !watch.killed()) {
       if (options.stopRequested()) watch.kill();
       else if (options.nowMs() >= deadline) watch.hit('Time');
@@ -593,15 +654,32 @@ function runProgram(options: PythonRunOptions, interpreter: Interpreter, output:
     interpreter.setInterruptBuffer(signals);
     const driver: unknown = interpreter.runPython(DRIVER);
     if (!isDriver(driver)) throw new Error('the driver did not evaluate to a function');
-    running = true;
-    const status: unknown = driver(
+    const threadFailures: unknown[] = [];
+    const threads = stackSwitching()
+      ? createThreadSwitch((cause) => {
+          threadFailures.push(cause);
+        })
+      : undefined;
+    handingOver = threads === undefined ? () => false : threads.handingOver;
+    if (threads !== undefined) {
+      const refused = startCallsInMicrotasks(interpreter);
+      if (refused.kind === 'Some') return { kind: 'Crashed', detail: refused.value };
+    }
+    const parameters: DriverArguments = [
       options.code,
       pythonDirectory(options.cwd),
       () => {
         running = false;
       },
       options.hostCall.kind === 'Some' ? options.hostCall.value : undefined,
-    );
+      PROCESSES_MODULE,
+      THREADS_MODULE,
+      threads?.threadSwitch,
+    ];
+    running = true;
+    const status: unknown = threads === undefined ? driver(...parameters) : await driver.callPromising(...parameters);
+    const [threadFailure] = threadFailures;
+    if (threadFailure !== undefined) return { kind: 'Crashed', detail: `a thread failed: ${describe(threadFailure)}` };
     if (typeof status !== 'number') throw new Error('the driver did not return an exit status');
     return { kind: 'Exited', code: status };
   } catch (thrown) {
@@ -634,7 +712,7 @@ export async function runPython(options: PythonRunOptions): Promise<PythonRun> {
     end = { kind: 'Stopped' };
     memoryBytes = started.value.memory.buffer.byteLength;
   } else if (started.ok) {
-    end = runProgram(options, started.value.interpreter, output, watch, startedAt + limits.wallMs);
+    end = await runProgram(options, started.value.interpreter, output, watch, startedAt + limits.wallMs);
     memoryBytes = started.value.memory.buffer.byteLength;
   } else {
     const failure = started.error;

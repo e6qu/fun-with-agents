@@ -115,8 +115,6 @@ export class SessionsHome {
     this.expected = tokenDigest(options.token);
   }
 
-  // --- the home -------------------------------------------------------------------------------------
-
   /** The sessions and workspaces as they are now. */
   async home(): Promise<client.Home> {
     const pins = this.readPins();
@@ -215,8 +213,6 @@ export class SessionsHome {
     if (!parsed.ok) return refuse({ kind: 'BadRequest', detail: `the request does not parse at ${parsed.error.path}: expected ${parsed.error.expected}` }, 400);
     return new Response(client.homeAnswer.encode(await this.ask(parsed.value)), { status: 200, headers: JSON_HEADERS });
   }
-
-  // --- each session ---------------------------------------------------------------------------------
 
   /** A request to a session's protocol, its path already without `/sessions/<name>`. A session not open here is opened. */
   async api(name: string, request: Request): Promise<Response> {
@@ -331,8 +327,6 @@ export class SessionsHome {
     const opened = await Promise.allSettled([...this.served.values()]);
     for (const result of opened) if (result.status === 'fulfilled') await result.value.opened.workspace.terminate();
   }
-
-  // --- inside ---------------------------------------------------------------------------------------
 
   private isServed(name: string): boolean {
     return this.served.has(name);

@@ -35,7 +35,7 @@ export function parseVersion(text: string): Result<Version, string> {
   if (match === null) return err(`"${text}" is not a version`);
   const [, epoch, release, preLabel, preNumber, postImplicit, postLabel, postNumber, devLabel, devNumber, local] = match;
   const number = (digits: string | undefined): number => (digits === undefined ? 0 : Number(digits));
-  return ok({
+  const version: Version = {
     text,
     epoch: number(epoch),
     release: (release ?? '0').split('.').map(Number),
@@ -43,7 +43,10 @@ export function parseVersion(text: string): Result<Version, string> {
     post: postImplicit !== undefined ? Number(postImplicit) : postLabel !== undefined ? number(postNumber) : undefined,
     dev: devLabel === undefined ? undefined : number(devNumber),
     local: local === undefined ? [] : local.split(/[-_.]/).map((part) => (/^\d+$/.test(part) ? Number(part) : part)),
-  });
+  };
+  const numbers = [version.epoch, ...version.release, version.pre?.number ?? 0, version.post ?? 0, version.dev ?? 0, ...version.local.filter((part) => typeof part === 'number')];
+  if (!numbers.every(Number.isSafeInteger)) return err(`"${text}" has a number too large to compare exactly`);
+  return ok(version);
 }
 
 /** The normal form of a version (PEP 440's canonical spelling). */
@@ -129,8 +132,6 @@ function baseOf(version: Version): Version {
   return { ...version, pre: undefined, post: undefined, dev: undefined, local: [] };
 }
 
-// --- specifiers ---------------------------------------------------------------------------------------------
-
 export type Operator = '~=' | '==' | '!=' | '<=' | '>=' | '<' | '>' | '===';
 
 export type Specifier =
@@ -157,7 +158,10 @@ export function parseSpecifier(text: string): Result<Specifier, string> {
     if (operator !== '==' && operator !== '!=') return err(`"${text}": only == and != take a version ending in .*`);
     const prefix = /^(?:(\d+)!)?(\d+(?:\.\d+)*)\.\*$/.exec(value);
     if (prefix === null) return err(`"${text}" is not a version prefix`);
-    return ok({ operator, kind: 'Prefix', epoch: Number(prefix[1] ?? '0'), prefix: (prefix[2] ?? '').split('.').map(Number), text: trimmed });
+    const epoch = Number(prefix[1] ?? '0');
+    const numbers = (prefix[2] ?? '').split('.').map(Number);
+    if (![epoch, ...numbers].every(Number.isSafeInteger)) return err(`"${text}" has a number too large to compare exactly`);
+    return ok({ operator, kind: 'Prefix', epoch, prefix: numbers, text: trimmed });
   }
   const version = parseVersion(value);
   if (!version.ok) return err(`"${text}": ${version.error}`);

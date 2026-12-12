@@ -111,8 +111,6 @@ export function mutateBytes(random: Random, bytes: Uint8Array): Uint8Array {
   return out;
 }
 
-// --- JSON trees ---------------------------------------------------------------
-
 export function randomJson(random: Random, depth: number): unknown {
   const leaf = depth <= 0 || random.chance(0.4);
   if (leaf) {

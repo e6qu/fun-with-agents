@@ -93,7 +93,6 @@ export interface ExampleDecisionHook {
   /** The tools the hook is asked about. Empty: it is not filtered by tool. */
   readonly tools: readonly string[];
   readonly question: { readonly instructions: string; readonly yes: string; readonly no: string };
-  /** The name of the decision service the question is put to. */
   readonly service: string;
   readonly onYes: { readonly kind: 'Deny'; readonly reason: string } | { readonly kind: 'AddContext'; readonly text: string };
   readonly thresholds: { readonly yesAtLeast: number; readonly noAtMost: number };
@@ -187,7 +186,6 @@ export const HOSTED_DECISION_SERVICE: ExampleDecisionService = {
  * use is reached with a key no agent's role carries (DM3).
  */
 export const OTHER_DECISION_SERVICES: readonly ExampleDecisionService[] = [
-  // OpenAI's Decisions API: a decision model of the same kind, priced by the token.
   { name: 'luna', role: 'decisions-openai', key: { secret: 'openai-decisions-key', variable: 'FWA_OPENAI_DECISIONS_KEY' }, baseUrl: 'https://api.openai.com', model: 'gpt-6-luna', api: 'OpenAIDecisions', inputPerMillion: 100_000, cachedInputPerMillion: 10_000, cacheWritePerMillion: 125_000, outputPerMillion: 0, perAnswer: 0, retries: 2, maxStateBytes: 48_000, deadlineMs: 20_000 },
   // Claude Haiku 5.5, told to answer in the decision schema: at the agents' own vendor, with a key of its own.
   { name: 'haiku', role: 'decisions-anthropic', key: { secret: 'anthropic-decisions-key', variable: 'FWA_ANTHROPIC_DECISIONS_KEY' }, baseUrl: 'https://api.anthropic.com', model: 'claude-haiku-5-5', api: 'AnthropicMessages', inputPerMillion: 100_000, cachedInputPerMillion: undefined, cacheWritePerMillion: undefined, outputPerMillion: 500_000, perAnswer: 0, retries: 2, maxStateBytes: 48_000, deadlineMs: 30_000 },
@@ -489,10 +487,8 @@ const MODEL_SETTINGS: { readonly [model: string]: { readonly effort: string; rea
   'gpt-5.2': { effort: 'high', pricing: { inputPerMillion: 4_000_000, outputPerMillion: 20_000_000, cacheReadPerMillion: 200_000, cacheWritePerMillion: 5_000_000 } },
 };
 
-/** The output limit of every role's model in the examples. */
 const MAX_OUTPUT_TOKENS = 16000;
 
-/** The model block every role and the reviewer use. */
 function modelBlock(options: ExampleOptions): object {
   const settings = MODEL_SETTINGS[options.model];
   if (settings === undefined) throw new Error(`the example builder has no price for the model ${options.model}`);

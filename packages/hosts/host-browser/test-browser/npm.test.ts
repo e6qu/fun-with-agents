@@ -3,8 +3,8 @@
 // the relay; the realm's Worker on the sandbox origin checks and unpacks each
 // into the workspace. The same tool and the same realm handler as on Node.
 //
-// Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. The model is scripted, and the network beyond
-// the relay is a stand-in npm registry, a function of this file.
+// Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. The model is scripted, and the network
+// beyond the relay is a stand-in npm registry, a function of this file.
 
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';

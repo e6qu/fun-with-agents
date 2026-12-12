@@ -50,7 +50,7 @@ const PASSING = [
   '});',
   '',
 ].join('\n');
-const UNLOADABLE = "import { spawnSync } from 'node:child_process';\nimport { test } from 'node:test';\ntest('never runs', () => { spawnSync('ls'); });\n";
+const UNLOADABLE = "import { connect } from 'node:net';\nimport { test } from 'node:test';\ntest('never runs', () => { connect(80, 'example.org'); });\n";
 
 test('V11, 18.3: run_tests runs node:test files in the sandbox, with their imports from the checkout, and says what failed, what skipped itself and what could not load', async () => {
   const opened = await session('run-tests');
@@ -68,7 +68,7 @@ test('V11, 18.3: run_tests runs node:test files in the sandbox, with their impor
     ]);
     const result = told(opened).at(-1) ?? '';
     assert.match(result, /\/workspace\/repo\/packages\/agent\/demo\/test\/double\.test\.ts\n {2}ok doubles\n {2}ok is still waited for when it is async\n {2}FAIL fails with its message: AssertionError: Expected values to be strictly equal:\n\n4 !== 5\n\n {2}skipped skips itself\n/);
-    assert.match(result, /\/workspace\/repo\/packages\/agent\/demo\/test\/files\.test\.ts\n {2}not loaded: Error: cannot import "node:child_process" in the sandbox: the sandbox has no processes\n/);
+    assert.match(result, /\/workspace\/repo\/packages\/agent\/demo\/test\/files\.test\.ts\n {2}not loaded: Error: cannot import "node:net" in the sandbox: the sandbox has no network\n/);
     assert.match(result, /2 passed, 1 failed, 1 skipped, in 2 files; 1 could not be loaded/);
     // The run failed, as a test did.
     assert.match(result, /exit code 1|exited with 1|code: 1/);

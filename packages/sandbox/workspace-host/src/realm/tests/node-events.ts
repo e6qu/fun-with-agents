@@ -163,7 +163,7 @@ export const NODE_EVENTS: string = String.raw`function (require, sandbox) {
     return iterator;
   };
 
-  // --- EventTarget and Event, as the web platform has them -----------------------------
+  // EventTarget and Event, as the web platform has them
 
   function Event(type, options) {
     this.type = String(type);

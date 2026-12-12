@@ -27,7 +27,6 @@ async function directory(): Promise<DirectoryHandle> {
   return root.getDirectoryHandle(SECRETS_DIRECTORY, { create: true });
 }
 
-/** The stored value, or nothing when there is none. */
 export async function readSecret(name: string): Promise<string | undefined> {
   const held = await directory();
   let handle: FileHandle;

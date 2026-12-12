@@ -10,7 +10,7 @@
  * One wasm instance holds exactly one runtime and one context.
  *
  * The status codes, the import list and the export list are mirrored in
- * packages/sandbox/wasm-tools/src/quickjs.ts. Change them together.
+ * packages/sandbox/wasm-tools/src/quickjs/quickjs.ts. Change them together.
  */
 #include <errno.h>
 #include <malloc.h>
@@ -25,10 +25,6 @@
 
 #define HOST_IMPORT(name) __attribute__((import_module("host"), import_name(#name)))
 #define SHIM_EXPORT(name) __attribute__((export_name(#name)))
-
-/* ------------------------------------------------------------------ */
-/* Imports                                                             */
-/* ------------------------------------------------------------------ */
 
 /* 0 = continue, anything else = abort the running script. */
 HOST_IMPORT(should_interrupt) int32_t host_should_interrupt(void);
@@ -46,10 +42,6 @@ HOST_IMPORT(random) double host_random(void);
 /* Engine invariant violated. The host must not return normally. */
 HOST_IMPORT(panic) void host_panic(const char *text, size_t len);
 
-/* ------------------------------------------------------------------ */
-/* Status codes returned by the exports                                */
-/* ------------------------------------------------------------------ */
-
 enum {
     QJS_JSON = 0,           /* result buffer holds JSON text */
     QJS_NO_JSON = 1,        /* success, the value has no JSON form (undefined, function, symbol) */
@@ -63,10 +55,6 @@ enum {
     QJS_MISUSE = 9,         /* wrong call order: a bug in the binding */
     QJS_BAD_STACK_LIMIT = 10 /* qjs_init: stack limit does not fit the linked stack */
 };
-
-/* ------------------------------------------------------------------ */
-/* State                                                               */
-/* ------------------------------------------------------------------ */
 
 #define WASM_PAGE_SIZE 65536u
 /* Shadow stack the engine may still use after its last stack check passed. */
@@ -113,10 +101,6 @@ static size_t g_reply_len;
 /* Bounds of the shadow stack, defined by wasm-ld. */
 extern unsigned char __stack_low;
 extern unsigned char __stack_high;
-
-/* ------------------------------------------------------------------ */
-/* libc overrides                                                      */
-/* ------------------------------------------------------------------ */
 
 /* Replaces wasi-libc's sbrk so that linear memory cannot grow past the
    ceiling fixed in qjs_init. This is the only memory.grow in the module. */
@@ -179,9 +163,7 @@ _Noreturn void abort(void)
     shim_panic(text, sizeof(text) - 1);
 }
 
-/* ------------------------------------------------------------------ */
-/* Engine allocator: the default one plus the two flags                */
-/* ------------------------------------------------------------------ */
+/* Engine allocator: the default one plus the two flags */
 
 #define MALLOC_OVERHEAD 8
 
@@ -257,10 +239,6 @@ static const JSMallocFunctions shim_malloc_functions = {
     shim_js_realloc,
     shim_js_malloc_usable_size,
 };
-
-/* ------------------------------------------------------------------ */
-/* Helpers                                                             */
-/* ------------------------------------------------------------------ */
 
 static int shim_interrupt_handler(JSRuntime *rt, void *opaque)
 {
@@ -467,10 +445,6 @@ static int32_t finish_value(JSContext *ctx, JSValue value)
         return classify_thrown(ctx, JS_GetException(ctx));
     return QJS_JSON;
 }
-
-/* ------------------------------------------------------------------ */
-/* Guest-visible functions                                             */
-/* ------------------------------------------------------------------ */
 
 typedef struct {
     JSContext *ctx;
@@ -700,10 +674,6 @@ static int install_globals(JSContext *ctx)
     JS_FreeValue(ctx, global);
     return failed ? -1 : 0;
 }
-
-/* ------------------------------------------------------------------ */
-/* Exports                                                             */
-/* ------------------------------------------------------------------ */
 
 /* Buffer for text the host passes in. Returns 0 when memory is exhausted. */
 SHIM_EXPORT(qjs_alloc) void *qjs_alloc(size_t size)

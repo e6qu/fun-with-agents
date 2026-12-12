@@ -1,13 +1,5 @@
-// The web client as `fwa serve` sends it (design 5.1 `ui-web`, 21.4, 32.3,
-// A3), driven in Chromium (or the engine FWA_BROWSER names) by Playwright against a real server and a session
-// run by the scripted model: the bottom panel shows the agent's runs, live and
-// after a reload, and ↗ on a tool line opens its run while Go to call comes
-// back; the Files side bar lists the agent's files and opens one read-only in
-// a tab; the centre's tabs, the usage popover, the hover card and the phone's
-// bottom bar do what they say; and the page speaks the client protocol over
-// the WebSocket only, with no error in its console. And, with the WebSocket
-// routed through the test, what the page does when the connection, the
-// server or the token fails it.
+// The web client as `fwa serve` sends it (5.1 `ui-web`, 21.4, 32.3, A3), driven in Chromium (or the engine
+// FWA_BROWSER names) by Playwright against a real server and a session run by the scripted model.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -198,8 +190,6 @@ test('5.1, 21.4, 32.4, 32.5, UI3: the web client shows the runs in the panel and
   }
 });
 
-// --- the centre's tabs, the usage popover, the hover card and the phone --------------------------------
-
 const BRIEF = {
   role: 'implementer',
   objective: 'Write tests/test_greet.py.',
@@ -338,8 +328,6 @@ test('32.3: the centre\'s tabs open a diff and a view beside the chat, each with
     await served.close();
   }
 });
-
-// --- a running delegated agent: a message from its chat, a stop and a rewind confirmed in their dialogs (32.3) ---
 
 /** The composer's text and the focused control's, as the page holds them. */
 interface InPageComposer {
@@ -483,8 +471,6 @@ test('30.2, 21.4: a template typed in the composer sends what it expands to, an 
   }
 });
 
-// --- images attached in the composer (PJ3) -------------------------------------------------------------
-
 /** A PNG of one pixel: a real image, so that its thumbnail is drawn. */
 const DOT = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
 /** A JPEG's signature and a few bytes: what the session takes as a JPEG. */
@@ -569,8 +555,6 @@ test('PJ3, 21.4: the web client attaches images by the file picker and by paste,
     await served.close();
   }
 });
-
-// --- what the page does when the channel fails it ------------------------------------------------------
 
 /** A message of the client protocol's channel, as JSON. */
 interface Message {

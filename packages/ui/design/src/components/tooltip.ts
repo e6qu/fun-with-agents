@@ -49,7 +49,6 @@ function keyboardIn(node: HTMLElement): boolean {
   return node.matches(':focus-visible') || node.querySelector(':focus-visible') !== null;
 }
 
-/** Gives `trigger` a tooltip saying `text`. */
 export function tooltip(trigger: HTMLElement, text: string, options: TooltipOptions): Tooltip {
   const id = uid('fwa-tooltip');
   const element = el('span', { id, class: 'fwa-tooltip', role: 'tooltip', popover: 'manual' }, text);

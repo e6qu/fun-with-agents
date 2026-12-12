@@ -73,7 +73,6 @@ export class Combobox {
     });
   }
 
-  /** Whether the list is open. */
   get expanded(): boolean {
     return !this.listbox.hidden;
   }

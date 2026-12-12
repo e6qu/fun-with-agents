@@ -5,9 +5,9 @@
 //
 // It runs no session. What it keeps is the ledger in --dir, which carries the
 // budgets across a restart (`edge-ledger.ts`), and its signals (31), in the
-// configuration's signal directory under --dir, redacted as a session's are. It listens on a loopback
-// address only: the token is the only thing between a caller and the key's
-// budget, and it is not meant to cross a network.
+// configuration's signal directory under --dir, redacted as a session's are.
+// It listens on a loopback address only: the token is the only thing between a
+// caller and the key's budget, and it is not meant to cross a network.
 
 import { readFileSync } from 'node:fs';
 import { isIPv4 } from 'node:net';

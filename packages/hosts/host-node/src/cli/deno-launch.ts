@@ -10,9 +10,9 @@
 // starts `cli-deno.ts` with the same arguments and ends with its exit code.
 //
 // `fwa policy --config <file>` (30.7) is given the configuration file to read
-// and nothing else. `fwa sandbox ...` (section 28) is launched the same way; for `sandbox list` this
-// process must also be allowed to read the directory of sandboxes, to find their
-// sockets. `sandbox verify` is given the same as the others, with the
+// and nothing else. `fwa sandbox ...` (section 28) is launched the same way;
+// for `sandbox list` this process must also be allowed to read the directory
+// of sandboxes, to find their sockets. `sandbox verify` is given the same as the others, with the
 // configuration it reads, and starts Deno for the realm it checks.
 // `fwa logs`, `traces` and `metrics` (31) read the directory they are given and
 // nothing else.

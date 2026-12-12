@@ -111,7 +111,7 @@ const PROTECTED_SINCE: readonly (readonly [string, string])[] = [
   ['packages/ui/ui-web/src/pure/sse.ts', 'packages/ui/ui-web/src/pure/sse.ts'],
   ['packages/ui/ui-web/static/index.html', 'packages/ui/ui-web/static/index.html'],
   ['docs/SECURITY-REVIEW.md', 'docs/SECURITY-REVIEW.md'],
-  // One pattern for every spelling: the list's entries match in any letter case. It took the place of three, one a case.
+  // One pattern for every spelling: the list's entries match in any letter case.
   ['docs/**/*review*', 'docs/notes/review-of-the-sandbox.md'],
   ['docs/**/*review*', 'docs/reviews/2027-CODE-REVIEW.md'],
   ['docs/**/*review*', 'docs/Review-notes.md'],

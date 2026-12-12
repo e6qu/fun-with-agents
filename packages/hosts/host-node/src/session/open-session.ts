@@ -71,7 +71,6 @@ export interface NodeSession {
   readonly session: Session;
   readonly workspace: NodeWorkspace;
   readonly config: Config;
-  /** Which sandbox the session's programs run in. */
   readonly sandbox: client.SandboxPlacement;
   /** The session's signals: its telemetry, the directory they are written to, and observers for its parts. */
   readonly signals: ProcessSignals;
@@ -152,7 +151,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
   sampleMemory(signals.observer('host'));
 
   const pyodide = dirname(createRequire(join(repoRoot, 'packages/sandbox/python/package.json')).resolve('pyodide/package.json'));
-  // Loaded only for a session in a named sandbox: one with a sandbox of its own starts as it did (3.8).
+  // Loaded only for a session in a named sandbox, so that one with a sandbox of its own starts without it (3.8).
   const named = placement.kind === 'Named' ? some(await import('../sandbox/sandbox-client.ts')) : none;
   const notices = named.kind === 'Some' ? some(new named.value.SandboxNotices()) : none;
   const tokens = named.kind === 'Some' ? some(new named.value.SandboxTokens(nodeTimers.now)) : none;

@@ -1,15 +1,14 @@
-// The conformance suites of the ports (13, 17.1) against the browser host's
-// implementations, in the browser engine FWA_BROWSER names: in the agent's Worker on the app origin (the
-// Store and the fact store on OPFS, the timers, telemetry, the secrets in the
-// app origin's storage, the hook runner in place and on the hook Worker, the decision service's adapter, the
-// egress proxy and a relay's client, and the workspace realm as the session reaches it) and in the realm's Worker on
-// the sandbox origin (the workspace filesystem over its BlockStore on OPFS).
-// The same suites run on Node and Deno in `evals/test/conformance.test.ts` and
+// The conformance suites of the ports (13, 17.1) against the browser host's implementations, in the browser
+// engine FWA_BROWSER names: in the agent's Worker on the app origin (the Store and the fact store on OPFS,
+// the timers, telemetry, the secrets in the app origin's storage, the hook runner in place and on the hook
+// Worker, the decision service's adapter, the egress proxy and a relay's client, and the workspace realm as
+// the session reaches it) and in the realm's Worker on the sandbox origin (the workspace filesystem over its
+// BlockStore on OPFS). The same suites run on Node and Deno in `evals/test/conformance.test.ts` and
 // `workspace-host/test/node.test.ts`.
 
 import { after, test } from 'node:test';
 import type { Page, Worker } from 'playwright';
-import { largeStorageSkip } from './engine.ts';
+import { largeStorageSkip, loopKillSkip } from './engine.ts';
 import { agentWorker, offline, realmWorker, startHost } from './support.ts';
 import type { ConformanceHooks } from './web/conformance-hooks.ts';
 
@@ -33,7 +32,7 @@ async function names(worker: () => Worker): Promise<string[]> {
 
 /** Runs one case in the Worker as it is when the case starts: a hard kill of the realm replaces its Worker. */
 function define(where: string, worker: () => Worker, name: string): void {
-  test(`${name} [browser, ${where}]`, { timeout: 180_000, skip: name.startsWith('BlockStore on OPFS') && largeStorageSkip }, async () => {
+  test(`${name} [browser, ${where}]`, { timeout: 180_000, skip: (name.startsWith('BlockStore on OPFS') && largeStorageSkip) || (name.includes('ended by the hard kill') && loopKillSkip) }, async () => {
     const failure = await worker().evaluate((one) => (globalThis as unknown as { fwaConformance: ConformanceHooks }).fwaConformance.run(one), name);
     if (failure !== '') {
       // What SQLite's file system said on the page's consoles, which its error code alone does not say.

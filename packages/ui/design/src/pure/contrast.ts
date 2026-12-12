@@ -44,8 +44,6 @@ export function contrast(a: Rgb, b: Rgb): number {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
 
-// --- the tokens, read from the stylesheet ----------------------------------------------------------------
-
 /** Each colour token's value in one theme. */
 export type Palette = ReadonlyMap<string, Rgb>;
 

@@ -37,7 +37,6 @@ import {
 } from '@fwa/git';
 import type { FileMode, GitReply, GitRequest, OriginRecord, PackIndex, RealmFailure, Snapshot, TreeEntry, TreeFile } from '@fwa/git';
 
-/** The part of the workspace filesystem the git requests use. */
 interface GitFs {
   readonly view: (layer: LayerId) => SyncFs;
   /** Makes everything written since the last commit durable, together. */
@@ -116,8 +115,6 @@ function writeRecord(view: SyncFs, record: OriginRecord): Outcome<true> {
   const placed = view.rename(partial, path);
   return placed.ok ? fine(true) : abandon(placed.error);
 }
-
-// --- fetch: a pack becomes a directory ------------------------------------------------
 
 interface PlannedFile {
   readonly path: WorkspacePath;
@@ -265,8 +262,6 @@ function checkout(fs: GitFs, request: Extract<GitRequest, { kind: 'Checkout' }>)
     submodules: submodules.map((submodule) => submodule.relative),
   };
 }
-
-// --- push: a directory becomes a commit ---------------------------------------------------
 
 interface Built {
   readonly tree: ObjectId;
@@ -464,7 +459,7 @@ function settle(fs: GitFs, request: Extract<GitRequest, { kind: 'Settle' }>): Gi
   return record.value.base.commit === request.commit ? { kind: 'Settled' } : failed({ kind: 'NothingPending', commit: request.commit });
 }
 
-/** Performs one git request against the filesystem. Synchronous, so nothing else runs part of the way through it. */
+/** Synchronous, so nothing else runs part of the way through a request. */
 export function handleGit(fs: GitFs, request: GitRequest): GitReply {
   switch (request.kind) {
     case 'Checkout':

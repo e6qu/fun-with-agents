@@ -118,8 +118,6 @@ export const MOCKS: string = String.raw`function (sandbox) {
     isMock: function (value) { return typeof value === 'function' && value._isMockFunction === true; },
   };
 
-  // --- node:test's MockTracker ----------------------------------------------------------------
-
   function newMockTracker() {
     var made = [];
     function nodeFn(original, implementation, options) {

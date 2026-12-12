@@ -236,8 +236,7 @@ export class SessionSignals {
     span.observer.count('fwa.cost', '{microUSD}', usage.value.costMicroUsd, base);
   }
 
-  // --- the agent's own view (31): `self_traces` and `self_metrics` read what was written -----------
-
+  // The agent's own view (31): `self_traces` and `self_metrics` read what was written.
   private query(kinds: SignalQuery['kinds'], limit: number): SignalQuery {
     return { kinds, session: some(this.session), agent: none, component: none, level: none, since: none, until: none, limit };
   }

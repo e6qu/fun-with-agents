@@ -3,15 +3,14 @@
 // answers from /self, and comes back from the ways a browser ends things: the
 // realm's Worker terminated, the page reloaded, the agent's Worker failing.
 //
-// Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. The model is scripted and the network beyond
-// the relay is a function of this file; everything else is the host as it is
-// served.
+// Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. The model is scripted and the network
+// beyond the relay is a function of this file; everything else is the host as it is served.
 
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { call, reply, say } from '@fwa/evals';
 import { engineName } from './engine.ts';
-import { agentWorker, logWhen, send, settled, shown, startHost, stops, toolResults } from './support.ts';
+import { agentWorker, logWhen, realmWorker, send, settled, shown, startHost, stops, toolResults } from './support.ts';
 import type { TestHooks } from './web/hooks.ts';
 
 /** The network beyond the relay: one host, which answers `/slow` only when the test lets it. */
@@ -96,13 +95,14 @@ test('M1 on the browser: the agent answers questions about its own build from /s
   assert.match(results[3] ?? '', /The agent in the browser \(7\.3\): a Worker on the app origin/, 'its own source, this host included, is in the workspace');
 });
 
-test("M1 on the browser, 7.1: a program that will not stop gets the realm's Worker terminated; committed files survive and the session goes on", { timeout: 180_000 }, async () => {
+test("M1 on the browser, 7.1: a Python sleep past its limit ends at the limit where the engine has JSPI, and otherwise gets the realm's Worker terminated; committed files survive and the session goes on", { timeout: 180_000 }, async () => {
+  // With JSPI, Python's sleep is the green threads' (7.2), which the limit interrupts. Without it, Pyodide's own sleep spins in WebAssembly, and only ending the Worker stops it.
+  const jspi = await realmWorker(page).evaluate<boolean>("typeof WebAssembly.Suspending === 'function'");
   const first = await requestCount();
   const before = realmsStarted;
   await send(
     page,
     JSON.stringify([
-      // A Python sleep cannot be interrupted from outside the Worker: only ending the Worker stops it.
       reply(call('k1', 'write_file', { path: 'kept.txt', content: 'written before the kill' }), call('k2', 'run_python', { code: 'import time\ntime.sleep(120)' })),
       reply(call('k3', 'read_file', { path: 'kept.txt' }), call('k4', 'run_python', { code: 'print(open("/workspace/kept.txt").read())' })),
       reply(say('The realm came back.')),
@@ -112,11 +112,11 @@ test("M1 on the browser, 7.1: a program that will not stop gets the realm's Work
   assert.deepEqual(stops(log), ['Completed', 'Completed', 'Completed']);
   const told = await toolResults(page, first + 1);
   assert.equal(told[0], 'Ok: added /workspace/kept.txt');
-  assert.match(told[1] ?? '', /^Error: .*killed/s, 'the model is told the program was killed');
+  assert.match(told[1] ?? '', jspi ? /exceeded its time limit/ : /^Error: .*killed/s);
   const after = await toolResults(page, first + 2);
   assert.equal(after[2], 'Ok: written before the kill', 'no file data was lost');
-  assert.equal(after[3], 'Ok: stdout:\nwritten before the kill\n', 'a new realm runs programs on the same files');
-  assert.equal(realmsStarted, before + 1, 'the realm was ended by terminating its Worker, and one new Worker reopened the database');
+  assert.equal(after[3], 'Ok: stdout:\nwritten before the kill\n');
+  assert.equal(realmsStarted, jspi ? before : before + 1, jspi ? 'the realm stayed' : 'the realm was ended by terminating its Worker, and one new Worker reopened the database');
 });
 
 test('M1 on the browser, K2: the page is reloaded in the middle of a tool call, and the session resumes from its log', { timeout: 240_000 }, async () => {

@@ -367,7 +367,7 @@ test('21.4 on Cloudflare: a binary message is answered by closing with 1003, and
   assert.match(end === 'open' ? '' : end.reason, /^a call does not parse at /);
 });
 
-test('section 11 on Cloudflare: a Python program reaches no network and no process, by its library or by reaching into JavaScript', { timeout: 180_000 }, async () => {
+test('section 11 on Cloudflare: a Python program reaches no network and no process but its own Python, by its library or by reaching into JavaScript; it starts no thread', { timeout: 180_000 }, async () => {
   const program = `
 import json
 out = {}
@@ -391,18 +391,36 @@ def urllib_request():
 def subprocess_run():
     import subprocess
     return subprocess.run(["echo", "hi"], capture_output=True).stdout
+def threads():
+    import queue, threading
+    waiting, seen = queue.Queue(), []
+    worker = threading.Thread(target=lambda: seen.extend(waiting.get() for _ in range(2)))
+    worker.start()
+    waiting.put("a")
+    waiting.put("b")
+    worker.join()
+    return seen
+def python_child():
+    import subprocess, sys
+    return subprocess.run([sys.executable, "-c", "print('hi')"], capture_output=True).stdout
 attempt("js_global", js_global)
 attempt("run_js", run_js)
 attempt("function_constructor", function_constructor)
 attempt("urllib_request", urllib_request)
 attempt("subprocess_run", subprocess_run)
+attempt("threads", threads)
+attempt("python_child", python_child)
 print(json.dumps(out))
 `;
   const log = await run([reply(call('e1', 'run_python', { code: program })), reply(say('Nothing was reached.'))]);
   const text = result(log, 'e1');
   assert.match(text, /^Succeeded: stdout:\n/);
   const out = JSON.parse(text.slice('Succeeded: stdout:\n'.length)) as Record<string, string>;
-  for (const [name, outcome] of Object.entries(out)) assert.doesNotMatch(outcome, /^REACHED/, `${name}: ${outcome}`);
+  const { python_child: pythonChild, ...refused } = out;
+  for (const [name, outcome] of Object.entries(refused)) assert.doesNotMatch(outcome, /^REACHED/, `${name}: ${outcome}`);
+  // The one program there is, Python, runs in place. Pyodide switches no stacks where WebAssembly is not compiled from bytes (7.2).
+  assert.equal(pythonChild, "REACHED b'hi\\n'");
+  assert.match(out['threads'] ?? '', /^RuntimeError: /);
   // The module of JavaScript globals Python is given is empty (hygiene, 7.2); turning text into code is refused by the platform.
   assert.match(out['js_global'] ?? '', /^ImportError: /);
   assert.match(out['function_constructor'] ?? '', /Code generation from strings disallowed|EvalError/);

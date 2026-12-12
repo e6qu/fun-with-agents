@@ -1,38 +1,35 @@
 name: protected paths
 
-# Design 18.4: a pull request touching a protected path is labelled and needs
-# the owner. A pull request the agent's account opened fails when it changes
-# anything the agent may not write. The agent opens no pull requests in this
-# repository, so the step says `--no-agent-account`; were it given an account of
-# its own, other than the owner's, the step would name it with
-# `--agent-account <login>` instead. No repository variable or secret is read.
+# Design 18.4. Runs on `pull_request`, never `pull_request_target`: the job holds
+# only the pull request's own token, read-only for a fork. It checks out the base
+# commit, so the script and the lists are the merged ones, and reads only the
+# names of the changed files from the host's API.
 #
-# This runs on `pull_request_target`, so the workflow, the script and the list of
-# protected paths are the ones on the base branch. A pull request cannot pass
-# by changing any of them. Nothing from the pull request is checked out or run:
-# the script reads only the names of the files it changes, from the host's API.
-# That is also why this job may hold the permission to label.
+# This file is the pull request's own version, so a pull request can edit it to
+# skip the check. Such an edit touches a protected path, and .github/CODEOWNERS,
+# read from the base branch, still asks the owner to review it.
 #
-# `edited` is among the triggers because moving a pull request to another base
-# branch is an edit: the verdict must then be that branch's, not the old one's.
+# `edited` covers a change of base branch: the verdict must be the new base's.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
+  # To label `needs-owner`. A fork's read-only token cannot, so its check fails.
   pull-requests: write
 
 jobs:
   needs-owner:
     runs-on: ubuntu-latest
     steps:
-      # With no `ref`, this is the base branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
-      # No install step: the script uses nothing outside the repository and Node.
       - name: Label and fail a pull request that touches a protected path and is not the owner's
         env:
           GITHUB_TOKEN: ${{ github.token }}

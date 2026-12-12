@@ -193,10 +193,8 @@ export function cannotOpen(state: TerminalsState, maxOpen: number): string | und
   }
 }
 
-// --- lines typed while a command runs (DESIGN 32.5): queued, not refused ------------------------------
-
 /**
- * What to do with the lines waiting for a shell: run the first now, or wait.
+ * What to do with the lines waiting for a shell (32.5): run the first now, or wait.
  * A shell runs one command at a time; a line entered while one runs, or while
  * one is being started, waits in `queue` and runs when the shell is free.
  */

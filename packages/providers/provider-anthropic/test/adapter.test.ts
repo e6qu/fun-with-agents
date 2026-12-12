@@ -218,7 +218,7 @@ test('F7: injected results follow the conversation, and the cache breakpoint is 
   assert.deepEqual(before.content.at(-1)!.cache_control, { type: 'ephemeral' }, 'the conversation before them is what is cached');
   assert.equal(messages.flatMap((message) => message.content).filter((block) => block.cache_control !== undefined).length, 1);
 
-  // Without injected results the automatic breakpoint follows the conversation, as before.
+  // Without injected results the automatic breakpoint follows the conversation.
   const plain: Seen[] = [];
   await anthropicProvider().call(request, context(fakeFetch(() => sse(reply), plain), [], []));
   assert.deepEqual(plain[0]!.body['cache_control'], { type: 'ephemeral' });
@@ -264,4 +264,29 @@ test('PJ3: images go as base64 image blocks, before the user\'s text and inside 
       },
     ],
   });
+});
+
+test('P6: what the SDK hands back is read as the vendor\'s JSON; a malformed field is an unparseable response, never a throw', async () => {
+  const start = (usage: unknown) => ({ type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], stop_reason: null, stop_sequence: null, usage } });
+  const usage = { input_tokens: 1, output_tokens: 0 };
+  const stop = (reason: string, usage: unknown) => [{ type: 'message_delta', delta: { stop_reason: reason, stop_sequence: null }, usage }, { type: 'message_stop' }];
+  const cases: readonly (readonly [string, readonly { readonly type: string; readonly [field: string]: unknown }[]])[] = [
+    ['$.stop_reason', [start(usage), ...stop('later', { output_tokens: 1 })]],
+    ['$.usage.output_tokens', [start(usage), ...stop('end_turn', { output_tokens: -1e308 })]],
+    ['$.usage.input_tokens', [start({ input_tokens: '1', output_tokens: 0 }), ...stop('end_turn', { output_tokens: 1 })]],
+    [
+      '$.content[].input',
+      [
+        start(usage),
+        { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_2', name: 'read_file', input: {} } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{x' } },
+        ...stop('max_tokens', { output_tokens: 1 }),
+      ],
+    ],
+  ];
+  for (const [path, events] of cases) {
+    const result = await anthropicProvider().call(request, context(fakeFetch(() => sse(events), []), [], []));
+    assert.equal(result.ok, false, path);
+    if (!result.ok) assert.deepEqual([result.error.kind, result.error.kind === 'ResponseUnparseable' && result.error.path], ['ResponseUnparseable', path]);
+  }
 });

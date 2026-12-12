@@ -1,7 +1,10 @@
 # Contributing
 
+For anyone changing this repository: how to set it up, the house rules, where code goes, the checks
+and CI, and the rules for stored data, protected paths and pull requests.
 [docs/DESIGN.md](docs/DESIGN.md) is the specification. A change that departs from it says so in
-[docs/STATUS.md](docs/STATUS.md).
+[docs/STATUS.md](docs/STATUS.md). [docs/HARNESS.md](docs/HARNESS.md) says how the packages fit
+together, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) how the code works.
 
 ## Setting up
 
@@ -39,16 +42,16 @@ to fetch it. The last two lines are the wasmtime host's toolchain.
 
 ## House rules
 
-The design's engineering principles (section 2), as they apply to code:
+The design's [engineering principles](docs/DESIGN.md#2-engineering-principles), as they apply to code:
 
 - **TypeScript strict**, with `erasableSyntaxOnly`, `verbatimModuleSyntax`,
   `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`. Imports carry the `.ts` extension. No
   enums, parameter properties or namespaces.
 - **Functional core, imperative shell.** The pure directories (`core`, `codec`, `codemode`, `self`,
-  `git`, `workspace-core`, and each `pure` directory) hold synchronous functions over immutable
-  data: no `async`, clock, randomness, host globals, type assertions, `any`, `object` type, or JSON
-  outside codecs, and imports of pure code only. `scripts/check-core.ts` enforces this; add a new
-  pure directory to its list.
+  `git`, `npm`, `workspace-core`, and each `pure` directory) hold synchronous functions over
+  immutable data: no `async`, clock, randomness, host globals, type assertions, `any`, `object`
+  type, or JSON outside codecs, and imports of pure code only. `scripts/check-core.ts` enforces
+  this; add a new pure directory to its list.
 - **Fail loudly, no fallbacks.** An unmet precondition raises a typed error that is logged and
   shown. Each capability has one implementation per host; a failure is never answered by trying
   another mechanism, model, provider, store or executor.
@@ -108,7 +111,7 @@ that imports `node:` anything needs an entry of its own, out of reach of the bun
 | `pnpm run lint` | `scripts/check-core.ts`: the rules for pure code above | `check` |
 | `pnpm run test` | Every `test/` and `test-node/` file, on Node, four at a time | `check` |
 | `sha256sum --check` | The committed QuickJS and WASI tool binaries match their pins | `check` |
-| `pnpm run budgets` | The budgets of DESIGN 3.8 (below) | `check` |
+| `pnpm run budgets` | The budgets of [DESIGN 3.8](docs/DESIGN.md#38-budgets) (below) | `check` |
 | `pnpm run fuzz` | Fuzzes the parsers of untrusted input, one target after another on one core, 60 s each (`--target`, `--seconds`, `--seed`, `--list`). It prints the seed, saves each finding with its input to `fuzz-findings/`, and `--replay` runs a saved one again. A few hundred inputs per target, with fixed seeds, run in `pnpm run test` (`test/fuzz.test.ts`) | None: run it by hand, for minutes per target, after changing a parser |
 | `pnpm run test:deno` | The workspace, the Node host and the end-to-end tests on Deno | `deno` |
 | `pnpm run test:cloudflare` | The Cloudflare host in local workerd | `cloudflare` |
@@ -126,13 +129,13 @@ that imports `node:` anything needs an entry of its own, out of reach of the bun
 file in a temporary directory of its own, and removes it. Run as root, `pnpm run test` also checks
 that another user cannot reach a named sandbox's socket (`host-node/test-node/sandbox-socket.test.ts`),
 by starting Node as user 65534: Node must then be installed where that user can reach it. Other
-workflows: `evaluate.yml`, the live
-evaluation against real models, started by hand only (DESIGN 17.2); `protected-paths.yml`, which
-checks every pull request against the protected paths (below); `pages.yml`, which deploys the site.
+workflows: `evaluate.yml`, the live evaluation against real models, started by hand only
+([DESIGN 17.2](docs/DESIGN.md#172-evaluator-independence-d19)); `protected-paths.yml`, which checks
+every pull request against the protected paths (below); `pages.yml`, which deploys the site.
 
 ### Budgets
 
-`pnpm run budgets` measures every budget of DESIGN 3.8 and fails when one is over. It needs Deno on
+`pnpm run budgets` measures every budget of [DESIGN 3.8](docs/DESIGN.md#38-budgets) and fails when one is over. It needs Deno on
 `PATH` and Chromium. A limit is the design's, never raised to make a measurement pass. Two figures
 depend on the machine and have baselines in `scripts/budgets-baseline.json`, and recording either
 is a reviewed edit of that file: the startup heap of each host, where a regression fails
@@ -142,7 +145,7 @@ reference machine (`--record-reference-machine`).
 ### Accessibility
 
 Every user interface conforms to WCAG 2.2 AA (UI2) and uses the design system's components and
-tokens (`packages/ui/design`, DESIGN 32.1). `pnpm run test:a11y` needs the Storybook, demo and site
+tokens (`packages/ui/design`, [DESIGN 32.1](docs/DESIGN.md#321-design-system)). `pnpm run test:a11y` needs the Storybook, demo and site
 builds first. It runs axe-core against WCAG 2.0 to 2.2 A and AA on every Storybook story, every view
 of the web client and the site's pages, in light and dark and in a narrow window, each under its own
 content security policy (axe is put in through the debugging protocol); and keyboard tests: tab
@@ -163,14 +166,14 @@ change the wire shape of an event, an effect or an agent message:
    An upgrade only adds what is missing, so text already at the new version passes through
    unchanged.
 3. If effects waiting in an outbox changed, put the upgrade in `EFFECT_UPGRADES` in place of
-   `unchanged`: an outbox entry
-   carries no version.
+   `unchanged`: an outbox entry carries no version.
 4. Add a test in `packages/agent/codec/test/domain.test.ts` that encodes an event as the old version
    wrote it, shows it does not parse as the new version, and parses after `upgradedEventText`.
 
 ## Protected paths of this repository
 
-When the agent improves itself (`selfImprovement.mode` `propose`, DESIGN 18), it may change a file
+When the agent improves itself (`selfImprovement.mode` `propose`,
+[DESIGN 18.4](docs/DESIGN.md#184-protected-paths-x8-x9-x12)), it may change a file
 of this repository only when the agent-writable list
 (`packages/agent/self/src/protected-paths/agent-writable.ts`) covers it and the protected-path list
 (`protected-paths.ts` beside it) does not. For any other change it records a report with a
@@ -180,14 +183,13 @@ different list ([docs/USAGE.md](docs/USAGE.md#protected-paths)).
 ```mermaid
 flowchart LR
   accTitle: Which paths of this repository the agent may change
-  accDescr: A path covered by the protected-path list is read-only to the agent. Otherwise a Write entry of the agent-writable list makes it writable, a CreateOnly entry lets the agent add a file but not change one, and a path on neither list is read-only until classified.
+  accDescr: A path covered by the protected-path list is read-only to the agent, and a pull request that touches it needs the owner. Otherwise a Write entry of the agent-writable list makes it writable, a CreateOnly entry lets the agent add a file but not change one, and a path on neither list is read-only to the agent until classified, though a person's pull request that changes it does not need the owner.
   path["A path in the agent's checkout"] --> protected{"Covered by the protected-path list?"}
   protected -- "yes: Refused or NeedsOwner" --> readOnly["Read-only to the agent; a pull request touching it needs the owner"]
   protected -- no --> writable{"Covered by the agent-writable list?"}
   writable -- "yes: Write" --> write["The agent may change it"]
   writable -- "yes: CreateOnly (tests)" --> add["The agent may add a file, not change one"]
-  writable -- no --> unlisted["Protected until classified"]
-  unlisted --> readOnly
+  writable -- no --> unlisted["Read-only to the agent until classified; a person's pull request needs no owner"]
 ```
 
 ### Classifying a new path
@@ -210,8 +212,10 @@ A new file is read-only to the agent until someone classifies it:
 
 - Commit messages have no trailers: no co-author lines, session links or "generated with" lines.
 - A pull request that touches a protected path is labelled `needs-owner` and fails
-  `protected-paths.yml` unless the owner opened it; the owner merges over the failure. The workflow
-  runs from the base branch, so a pull request cannot pass by changing the lists or the workflow.
+  `protected-paths.yml` unless the owner opened it; the owner merges over the failure. The check runs
+  the base commit's script and lists. A pull request can still edit the workflow itself, so
+  `.github/CODEOWNERS`, written by `node scripts/write-codeowners.ts` from the same list, asks the
+  owner to review every protected path; a test fails when the two differ.
 - The agent opens no pull requests here, so the workflow passes `--no-agent-account`. For an agent
   account (never the owner's), put `--agent-account <login>` there instead; its pull requests then
   fail when they change anything the agent may not write.

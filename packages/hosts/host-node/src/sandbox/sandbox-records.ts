@@ -105,7 +105,6 @@ export function createSandboxRecords(
   }
 }
 
-/** Opens the records of a sandbox that was made. */
 export function openSandboxRecords(file: string): SandboxRecords {
   if (!existsSync(file)) throw new Error(`${file} does not exist: this is not a sandbox`);
   const db = open(file);

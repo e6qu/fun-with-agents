@@ -135,8 +135,6 @@ export interface WasiProgram {
 type ImportValue = number | bigint;
 type ImportFunction = (...args: ImportValue[]) => number | undefined;
 
-// --- reading and rewriting the binary ---
-
 /** The calls of WASI 0.1 and their types: `i` is i32, `I` is i64, parameters before `>`, results after. */
 const CALLS: ReadonlyMap<string, string> = new Map([
   ['args_get', 'ii>i'],
@@ -288,8 +286,6 @@ export function prepareWasi(bytes: Uint8Array, memoryBytes: number): Result<Wasi
   if (!exported.some((entry) => entry.name === 'memory' && entry.kind === 'memory')) return err({ kind: 'MissingExport', name: 'its memory as "memory"' });
   return ok({ module, memoryPages: { initial: inspected.initial, maximum: inspected.maximum } });
 }
-
-// --- the calls ---
 
 const E = {
   SUCCESS: 0,

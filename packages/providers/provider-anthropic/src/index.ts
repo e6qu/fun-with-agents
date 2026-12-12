@@ -168,54 +168,101 @@ function toolsOf(request: ModelRequest): Anthropic.Tool[] {
   });
 }
 
-function tokens(value: number | null | undefined): TokenCount {
-  const count = value ?? 0;
-  if (TokenCount.is(count)) return count;
-  throw new Error(`the API reported a malformed token count: ${count}`);
+/** What the vendor sent where something else was expected, short enough to keep. */
+function shown(value: unknown): string {
+  const text = typeof value === 'string' ? value : (JSON.stringify(value) ?? String(value));
+  return text.length > 80 ? `${text.slice(0, 80)}…` : text;
+}
+
+function unparseable(path: string, expected: string, found: unknown): Result<never, ModelFailure> {
+  return err({ kind: 'ResponseUnparseable', path, expected, found: shown(found) });
+}
+
+/** A count of the message's usage. The API writes null for a cache count that does not apply. */
+function tokens(usage: { readonly [key: string]: unknown }, name: string, presence: 'Required' | 'NullForNone'): Result<TokenCount, ModelFailure> {
+  const value = usage[name];
+  const count = presence === 'NullForNone' && (value === null || value === undefined) ? 0 : value;
+  return typeof count === 'number' && TokenCount.is(count) ? ok(count) : unparseable(`$.usage.${name}`, 'a token count', value);
+}
+
+function optionalText(value: unknown): value is string | null | undefined {
+  return value === null || value === undefined || typeof value === 'string';
+}
+
+function refusalDetail(details: unknown): Result<string, ModelFailure> {
+  if (details === null || details === undefined) return ok('refused');
+  if (!isRecord(details)) return unparseable('$.stop_details', "the refusal's details", details);
+  const category = details['category'];
+  const explanation = details['explanation'];
+  if (!optionalText(category)) return unparseable('$.stop_details.category', 'text', category);
+  if (!optionalText(explanation)) return unparseable('$.stop_details.explanation', 'text', explanation);
+  const named = category ?? 'refused';
+  return ok(explanation === null || explanation === undefined || explanation === '' ? named : `${named}: ${explanation}`);
+}
+
+function stopOf(message: { readonly [key: string]: unknown }): Result<StopCause, ModelFailure> {
+  const reason = message['stop_reason'];
+  switch (reason) {
+    case 'end_turn':
+    case 'stop_sequence':
+      return ok({ kind: 'EndTurn' });
+    case 'tool_use':
+      return ok({ kind: 'ToolUse' });
+    case 'max_tokens':
+    case 'model_context_window_exceeded':
+      return ok({ kind: 'MaxOutputTokens' });
+    case 'refusal': {
+      const detail = refusalDetail(message['stop_details']);
+      return detail.ok ? ok({ kind: 'Refusal', detail: detail.value }) : detail;
+    }
+    default:
+      return unparseable('$.stop_reason', 'a final stop reason', reason);
+  }
+}
+
+/** A call's arguments. The SDK parses the streamed arguments when they are first read, and throws if they are not JSON. */
+function streamedInput(block: { readonly [key: string]: unknown }): Result<unknown, ModelFailure> {
+  try {
+    return ok(block['input']);
+  } catch (cause) {
+    return unparseable('$.content[].input', "the call's arguments as JSON", cause instanceof Error ? cause.message : cause);
+  }
 }
 
 const CUT_OFF = 'the response ended before this call was complete, so it was not run';
 
-function parseMessage(message: Anthropic.Message, context: ModelCallContext): Result<AssistantMessage, ModelFailure> {
-  let stop: StopCause;
-  switch (message.stop_reason) {
-    case 'end_turn':
-    case 'stop_sequence':
-      stop = { kind: 'EndTurn' };
-      break;
-    case 'tool_use':
-      stop = { kind: 'ToolUse' };
-      break;
-    case 'max_tokens':
-    case 'model_context_window_exceeded':
-      stop = { kind: 'MaxOutputTokens' };
-      break;
-    case 'refusal': {
-      const details = message.stop_details;
-      stop = { kind: 'Refusal', detail: details === null || details === undefined ? 'refused' : details.explanation === null || details.explanation === undefined || details.explanation === '' ? (details.category ?? 'refused') : `${details.category ?? 'refused'}: ${details.explanation}` };
-      break;
-    }
-    case 'pause_turn':
-    case null:
-      return err({ kind: 'ResponseUnparseable', path: '$.stop_reason', expected: 'a final stop reason', found: String(message.stop_reason) });
-  }
+/** The SDK's final message, read as what it is: the vendor's JSON, which the SDK's types do not check. */
+function parseMessage(message: unknown, context: ModelCallContext): Result<AssistantMessage, ModelFailure> {
+  if (!isRecord(message)) return unparseable('$', 'a message', message);
+  const stop = stopOf(message);
+  if (!stop.ok) return stop;
   // A call inside a response that was cut off or refused may be incomplete. It is never run.
-  const complete = stop.kind === 'EndTurn' || stop.kind === 'ToolUse';
+  const complete = stop.value.kind === 'EndTurn' || stop.value.kind === 'ToolUse';
 
+  const content = message['content'];
+  if (!Array.isArray(content)) return unparseable('$.content', 'a list', content);
   const parts: AssistantPart[] = [];
-  for (const block of message.content) {
-    switch (block.type) {
-      case 'text':
-        parts.push({ kind: 'Text', text: block.text });
+  for (const block of content) {
+    if (!isRecord(block)) return unparseable('$.content[]', 'a content block', block);
+    switch (block['type']) {
+      case 'text': {
+        const text = block['text'];
+        if (typeof text !== 'string') return unparseable('$.content[].text', 'text', text);
+        parts.push({ kind: 'Text', text });
         break;
+      }
       case 'tool_use': {
-        const call = CallId.parse(block.id);
-        if (!call.ok) return err({ kind: 'ResponseUnparseable', path: '$.content[].id', expected: call.error.expected, found: block.id });
-        const args = jsonPayload(JSON.stringify(block.input ?? {}));
-        const invocation = complete
-          ? context.parseToolCall(block.name, args)
-          : ({ kind: 'Invalid', tool: block.name, args, problem: CUT_OFF } as const);
-        parts.push({ kind: 'ToolUse', call: call.value, name: block.name, args, invocation });
+        const id = block['id'];
+        const name = block['name'];
+        if (typeof id !== 'string') return unparseable('$.content[].id', 'text', id);
+        const call = CallId.parse(id);
+        if (!call.ok) return err({ kind: 'ResponseUnparseable', path: '$.content[].id', expected: call.error.expected, found: call.error.found });
+        if (typeof name !== 'string') return unparseable('$.content[].name', 'text', name);
+        const input = streamedInput(block);
+        if (!input.ok) return input;
+        const args = jsonPayload(JSON.stringify(input.value ?? {}));
+        const invocation = complete ? context.parseToolCall(name, args) : ({ kind: 'Invalid', tool: name, args, problem: CUT_OFF } as const);
+        parts.push({ kind: 'ToolUse', call: call.value, name, args, invocation });
         break;
       }
       case 'thinking':
@@ -224,19 +271,20 @@ function parseMessage(message: Anthropic.Message, context: ModelCallContext): Re
         parts.push({ kind: 'Reasoning', provider: 'anthropic', content: jsonPayload(JSON.stringify(block)) });
         break;
       default:
-        return err({ kind: 'ResponseUnparseable', path: '$.content[].type', expected: 'text, tool_use or thinking', found: block.type });
+        return unparseable('$.content[].type', 'text, tool_use or thinking', block['type']);
     }
   }
-  return ok({
-    parts,
-    stop,
-    usage: {
-      input: tokens(message.usage.input_tokens),
-      output: tokens(message.usage.output_tokens),
-      cacheRead: tokens(message.usage.cache_read_input_tokens),
-      cacheWrite: tokens(message.usage.cache_creation_input_tokens),
-    },
-  });
+  const usage = message['usage'];
+  if (!isRecord(usage)) return unparseable('$.usage', 'token usage', usage);
+  const input = tokens(usage, 'input_tokens', 'Required');
+  if (!input.ok) return input;
+  const output = tokens(usage, 'output_tokens', 'Required');
+  if (!output.ok) return output;
+  const cacheRead = tokens(usage, 'cache_read_input_tokens', 'NullForNone');
+  if (!cacheRead.ok) return cacheRead;
+  const cacheWrite = tokens(usage, 'cache_creation_input_tokens', 'NullForNone');
+  if (!cacheWrite.ok) return cacheWrite;
+  return ok({ parts, stop: stop.value, usage: { input: input.value, output: output.value, cacheRead: cacheRead.value, cacheWrite: cacheWrite.value } });
 }
 
 function failureOf(cause: unknown): ModelFailure {
@@ -260,6 +308,7 @@ export function anthropicProvider(): ModelProvider {
       } catch (cause) {
         return err({ kind: 'UnsupportedCapability', capability: cause instanceof Error ? cause.message : 'tool definitions' });
       }
+      let message: Anthropic.Message;
       try {
         const stream = client.messages.stream(
           {
@@ -280,10 +329,11 @@ export function anthropicProvider(): ModelProvider {
           { signal: context.signal, headers: { 'Idempotency-Key': context.idempotencyKey } },
         );
         stream.on('text', (delta) => context.onDelta(delta));
-        return parseMessage(await stream.finalMessage(), context);
+        message = await stream.finalMessage();
       } catch (cause) {
         return err(failureOf(cause));
       }
+      return parseMessage(message, context);
     },
   };
 }

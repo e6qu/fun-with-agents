@@ -249,9 +249,8 @@ test('L1: a Python program sees and writes only the paths its agent may', async 
 });
 
 test('7.1 and S4: a program that will not stop gets the realm killed; committed files survive and the next request works', async () => {
-  // A Python sleep is not interruptible cooperatively; only the hard limit ends it.
-  // The time limit is long enough for the interpreter to start and enter the sleep on a busy machine.
-  const stuck = await workspace.exec(exec(root, { kind: 'Python', code: 'import time\ntime.sleep(60)' }, { wallMs: count(8_000) }), () => undefined);
+  // Nothing in the realm can interrupt a WASI tool: only the hard limit ends it.
+  const stuck = await workspace.exec(exec(root, { kind: 'Shell', command: "awk 'BEGIN { while (1) {} }'" }, { wallMs: count(8_000) }), () => undefined);
   assert.equal(stuck.end.kind, 'Killed');
   const read = await fs({ kind: 'Read', layer: root, path: path('/workspace/out.txt'), range: { kind: 'Whole' } });
   assert.ok(read.kind === 'ReadDone', 'a fresh realm reopened the same database');

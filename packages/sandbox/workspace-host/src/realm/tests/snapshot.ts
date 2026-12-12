@@ -6,7 +6,7 @@
 
 /** An expression: `function (sandbox)` that sets `sandbox.snapshotMatches`. */
 export const SNAPSHOT: string = String.raw`function (sandbox) {
-  // --- pretty-format, as a snapshot uses it: no function names, keys sorted, toJSON called ---
+  // pretty-format, as a snapshot uses it: no function names, keys sorted, toJSON called
 
   function printString(value, options) {
     return '"' + (options.escapeString ? value.replace(/"|\\/g, '\\$&') : value) + '"';

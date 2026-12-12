@@ -214,8 +214,6 @@ function objectIdAt(text: string): Result<ObjectId, RemoteFailure> {
   return id.ok ? ok(id.value) : err(protocol('the remote named an object with something that is not a SHA-1 id'));
 }
 
-// --- fetch: protocol version 2 ---------------------------------------------------------
-
 const VERSION_2 = { 'git-protocol': 'version=2' };
 
 interface UploadPackCapabilities {
@@ -360,8 +358,6 @@ export async function fetchCommit(context: RemoteContext, remote: GitRemote, ref
   const pack = packOfAnswer(answer.value);
   return pack.ok ? ok({ commit: commit.value, pack: pack.value }) : pack;
 }
-
-// --- push: git-receive-pack ---------------------------------------------------------------
 
 export interface ReceivePackState {
   /** Where the branch is now; none when the remote has no such branch. */

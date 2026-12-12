@@ -28,10 +28,9 @@ export interface ProtectedEntry {
 }
 
 export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
-  // Policy enforcement (owner's decision, 2026-12-01, after M6 of docs/SECURITY-REVIEW.md):
-  // the code that applies the policy to every call, not only the policy itself. These are
-  // existing files the agent's proposals could change unlabelled before; a change to any of
-  // them now needs the owner, like a change to the policy.
+  // Policy enforcement (owner's decision after M6 of docs/SECURITY-REVIEW.md): the code that
+  // applies the policy to every call, not only the policy itself. A change to any of it needs
+  // the owner, like a change to the policy.
   { pattern: 'packages/agent/core/src/agent/agent.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
   // The counters every bound is checked against: tokens, spend, reservations, model turns and spawns.
   { pattern: 'packages/agent/core/src/agent/agent-apply.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },

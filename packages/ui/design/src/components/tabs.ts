@@ -105,8 +105,6 @@ export function createTabs(label: string, specs: readonly TabSpec[], onSelect: (
   return { element, tabs };
 }
 
-// --- the tab strip -----------------------------------------------------------------------------------------
-
 /** A tab of a `TabStrip`. */
 export interface StripTab {
   /** The tab's key, also its element's `data-key`. */
@@ -210,7 +208,6 @@ export class TabStrip {
     if (focused !== undefined) this.focus(tabs.some((tab) => tab.id === focused) ? focused : stop);
   }
 
-  /** Moves the focus to a tab. */
   focus(id: string | undefined): void {
     const tab = this.buttons().find((button) => button.getAttribute('data-key') === id);
     if (tab === undefined) return;

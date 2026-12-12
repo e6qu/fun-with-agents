@@ -11,8 +11,6 @@ import type { ProtectedTouch } from '../protected-paths/protected.ts';
 import { REVIEW_ASPECTS, changedFileCodec, claimsAuditCodec, findingCodec, reportCodec, resultRefCodec, reviewAspectCodec, trajectoryViolationCodec } from '../review/review.ts';
 import type { ChangedFile, ClaimsAudit, Finding, Report, ResultRef, ReviewAspect, TrajectoryViolation } from '../review/review.ts';
 
-// --- evaluation evidence (17.3, X13) -----------------------------------------------
-
 export interface Metric {
   readonly name: string;
   readonly value: number;
@@ -55,8 +53,6 @@ export const evaluationVerdictCodec: Codec<EvaluationVerdict> = tagged<Evaluatio
   Rejected: { before: summary, after: summary, heldOut: list(heldOutStatus), reasons: nonEmptyList(string) },
   Failed: { message: string },
 });
-
-// --- the journal ----------------------------------------------------------------------
 
 /** Whether the core tests ran in the sandbox (18.3 step 5). They run only where the manifest provides for it. */
 export type SandboxTests =
@@ -133,8 +129,6 @@ export const proposalEventCodec: Codec<ProposalEvent> = deferred(() =>
     },
   }),
 );
-
-// --- the state --------------------------------------------------------------------------
 
 export type PullRequestState =
   | { readonly kind: 'NotRequested' }
@@ -308,8 +302,6 @@ export function foldProposal(events: readonly ProposalEvent[]): Result<ProposalS
   return ok(state);
 }
 
-// --- the submission gate ---------------------------------------------------------------
-
 export function unresolvedBlocking(state: ProposalState): readonly Finding[] {
   return state.findings.filter((finding) => finding.severity === 'blocking' && !state.resolutions.some((resolution) => resolution.finding === finding.id));
 }
@@ -349,7 +341,11 @@ export function branchName(prefix: string, record: string, commit: string): stri
   return `${prefix}${record.replace(/[^A-Za-z0-9_-]/g, '-')}-${commit.slice(0, 12)}`;
 }
 
-/** Where a proposal's regression case goes, in the package at `packages/<component>/<package>` (D53): a new file named for the record, so it cannot take the place of an existing test. */
+/**
+ * Where a proposal's regression case goes, in the package at
+ * `packages/<component>/<package>` (D53): a new file named for the record, so
+ * it cannot take the place of an existing test.
+ */
 export function regressionPath(packageDirectory: string, record: string): string {
   return `packages/${packageDirectory}/test/regressions/${record.replace(/[^A-Za-z0-9_-]/g, '-')}.test.ts`;
 }

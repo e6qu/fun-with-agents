@@ -27,10 +27,6 @@ import type {
   WasmModule,
 } from '../src/index.ts';
 
-// ---------------------------------------------------------------------------
-// Support
-// ---------------------------------------------------------------------------
-
 const wasmBytes = readFileSync(new URL('../dist/quickjs.wasm', import.meta.url));
 const modulePromise: Promise<WasmModule> = compileQuickJs(wasmBytes);
 
@@ -139,10 +135,6 @@ function callNamed(rec: Recorder, name: string): AsyncCall {
   return call;
 }
 
-// ---------------------------------------------------------------------------
-// The artefact
-// ---------------------------------------------------------------------------
-
 test('the wasm file is the pinned one', () => {
   const actual = createHash('sha256').update(wasmBytes).digest('hex');
   const pins: unknown = JSON.parse(readFileSync(new URL('../pins.json', import.meta.url), 'utf8'));
@@ -195,10 +187,6 @@ test('wasmModuleFrom accepts a compiled module and rejects anything else', async
   assert.equal(wasmModuleFrom(module), module);
   assert.throws(() => wasmModuleFrom(wasmBytes), /expected a WebAssembly.Module/);
 });
-
-// ---------------------------------------------------------------------------
-// Evaluation
-// ---------------------------------------------------------------------------
 
 test('evaluates expressions to JSON text', async () => {
   const quickJs = await instance();
@@ -294,10 +282,6 @@ test('a completion value that JSON.stringify rejects is a guest TypeError', asyn
   assert.match(cycle.message, /circular/);
   assert.equal(thrown(quickJs.evalScript('10n', 'a.js')).name, 'TypeError');
 });
-
-// ---------------------------------------------------------------------------
-// Limits
-// ---------------------------------------------------------------------------
 
 test('an infinite loop is stopped by the interrupt handler and the instance is finished', async () => {
   const rec = recorder();
@@ -452,10 +436,6 @@ test('limits are required to be in range', async () => {
   );
   QuickJs.instantiate(module, { memoryBytes: MIB, stackBytes: quickJsMaxStackBytes }, host).dispose();
 });
-
-// ---------------------------------------------------------------------------
-// Host calls
-// ---------------------------------------------------------------------------
 
 test('synchronous host calls pass JSON text both ways', async () => {
   const rec = recorder();
@@ -694,10 +674,6 @@ test('running out of memory inside the async main is OutOfMemory', async () => {
   assert.deepEqual(quickJs.mainState(), { kind: 'OutOfMemory' });
 });
 
-// ---------------------------------------------------------------------------
-// Determinism, console, isolation
-// ---------------------------------------------------------------------------
-
 test('Date and Math.random come from the host and repeat exactly', async () => {
   const script = `
     const first = Date.now();
@@ -881,8 +857,7 @@ test('a disposed instance refuses every call; dispose is repeatable', async () =
 test('100 instances created and disposed in a loop do not accumulate host memory, even with every disposed object kept', () => {
   // In a process of its own, with the collector run after every ten instances:
   // resident memory then shows what the binding holds, not when the collector
-  // happened to run (it lags under load, so a bound on an uncollected process
-  // was a bound on the machine's load).
+  // happened to run, which lags under load.
   const probe = fileURLToPath(new URL('./quickjs-memory-probe.ts', import.meta.url));
   const ran = spawnSync(process.execPath, ['--expose-gc', probe], { encoding: 'utf8', timeout: 120_000 });
   assert.equal(ran.status, 0, ran.stderr);
@@ -899,9 +874,7 @@ test('100 instances created and disposed in a loop do not accumulate host memory
   assert.ok(grown < 300 * MIB, `resident memory grew by ${Math.round(grown / MIB)} MiB`);
 });
 
-// ---------------------------------------------------------------------------
 // Host callbacks that misbehave are bugs: loud, and the instance is finished
-// ---------------------------------------------------------------------------
 
 test('a host callback that throws ends the instance and surfaces its error', async () => {
   const failure = new Error('host bug');

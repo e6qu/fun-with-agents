@@ -26,8 +26,7 @@ function withService(host: ImproveHost, work: (improve: Improvement) => Promise<
   return host.improve.kind === 'Some' ? work(host.improve.value) : Promise.resolve(OFF);
 }
 
-// --- records (18.1) -------------------------------------------------------------------------
-
+// Records (18.1).
 interface RecordBugArgs {
   readonly summary: string;
   readonly expected: string;
@@ -128,8 +127,7 @@ const retrospective = agentTool<NoArgs, ImproveHost>(
   (_input, host) => withService(host, (improve) => improve.retrospective()),
 );
 
-// --- the proposal flow (18.3) -------------------------------------------------------------------
-
+// The proposal flow (18.3).
 interface ProposalArgs {
   readonly proposal: string;
 }
@@ -243,8 +241,7 @@ const proposalAbandon = agentTool<AbandonArgs, ImproveHost>(
   (input, host, call) => withService(host, (improve) => improve.abandon(input.proposal, input.reason, call)),
 );
 
-// --- change review (17.4) -----------------------------------------------------------------------
-
+// Change review (17.4).
 interface FindingArgs {
   readonly proposal: string;
   readonly aspect: ReviewAspect;

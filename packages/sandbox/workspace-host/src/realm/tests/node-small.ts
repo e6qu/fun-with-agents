@@ -2,14 +2,12 @@
 // and node:timers/promises over the virtual clock, node:tty (nothing is a
 // terminal), node:perf_hooks, node:string_decoder and node:console.
 
-/** node:timers. */
 export const NODE_TIMERS: string = String.raw`function (require, sandbox) {
   var timers = Object.assign({}, sandbox.timers);
   timers.promises = require('timers/promises');
   return timers;
 }`;
 
-/** node:timers/promises. */
 export const NODE_TIMERS_PROMISES: string = String.raw`function (require, sandbox) {
   function abortable(options, start) {
     return new Promise(function (resolve, reject) {

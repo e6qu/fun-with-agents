@@ -53,15 +53,14 @@ const probe = join(repository, 'scripts/budget-probe.ts');
 const browserProbe = join(repository, 'packages/hosts/host-browser/test-browser/budget.ts');
 const baselineFile = join(repository, 'scripts/budgets-baseline.json');
 
-// --- the limits of 3.8 ----------------------------------------------------------------
 // Sizes sent over a network are read as decimal (150 KB is 150,000 bytes), the
 // stricter reading. Memory is read as binary (8 MB is 8 MiB), as assumption V5
 // measured it.
 
 const PAGE_CACHE_LIMIT_BYTES = 8 * 1024 * 1024;
-/** The browser host's realm Worker script, gzipped (3.8, added 2026-12-11). */
+/** The browser host's realm Worker script, gzipped (3.8). */
 const REALM_SCRIPT_LIMIT_BYTES = 2_500_000;
-/** A named sandbox's process with four sessions joined, on Node or Deno (3.8, added 2026-12-11). */
+/** A named sandbox's process with four sessions joined, on Node or Deno (3.8). */
 const SANDBOX_HEAP_LIMIT_BYTES = 32 * 1024 * 1024;
 const RECOVERY_LIMIT_MS = 1000;
 const RECOVERY_EVENTS = 10_000;
@@ -77,8 +76,6 @@ function shippedConfigurations(): readonly string[] {
   if (files.length === 0) throw new Error('examples/ holds no configuration: the page cache budget has nothing to read');
   return files;
 }
-
-// --- the baseline ------------------------------------------------------------------
 
 interface Baseline {
   readonly startupHeap: {
@@ -133,8 +130,6 @@ function readBaseline(): Baseline {
 function writeBaseline(baseline: Baseline): void {
   writeFileSync(baselineFile, `${JSON.stringify(JSON.parse(baselineCodec.encode(baseline)), null, 2)}\n`);
 }
-
-// --- measurements in a process of their own -------------------------------------------
 
 type Runtime = 'node' | 'deno';
 
@@ -277,8 +272,6 @@ const browserHeapMeasured = fields<{ usedBytes: number; embedderBytes: number; b
   browser: string,
 });
 
-// --- the calibration ---------------------------------------------------------------
-
 const calibrationDocument: readonly object[] = Array.from({ length: 20_000 }, (_, index) => ({ seq: index, kind: 'tool_result', at: 1_700_000_000_000 + index, text: `event number ${index}`, ok: index % 3 === 0 }));
 const calibrationBytes = new Uint8Array(8 * 1024 * 1024).fill(0x5a);
 
@@ -312,8 +305,6 @@ function machineDescription(): string {
   return `${processors.length} x ${processors[0]?.model ?? 'unknown processor'}, ${process.platform} ${process.arch}`;
 }
 
-// --- reporting -----------------------------------------------------------------------
-
 type Verdict = 'Within' | 'Exceeded' | 'NotMeasured';
 
 interface Line {
@@ -337,8 +328,6 @@ function notMeasured(budget: string, limit: string, reason: string): Line {
   return { budget, verdict: 'NotMeasured', measured: 'not measured', limit, notes: [reason] };
 }
 
-// --- each budget ---------------------------------------------------------------------
-
 async function bundleLines(): Promise<Line[]> {
   const core = await measureBundle(CORE_BUNDLE);
   const cloudflare = await measureCloudflareHost(process.env['FWA_PYODIDE_WHEEL_CACHE'] ?? `/opt/toolchains/pyodide-cache/v${PYODIDE_PINS.version}`);
@@ -347,6 +336,7 @@ async function bundleLines(): Promise<Line[]> {
   const browserAgent = gzipSync(browser.agent, { level: 9 }).length;
   const browserRealm = gzipSync(browser.realm, { level: 9 }).length;
   const browserHooks = gzipSync(browser.hooks, { level: 9 }).length;
+  const browserInstallers = gzipSync(browser.installers, { level: 9 }).length;
   return [
     measuredLine('Core bundle, browser (gzipped)', core.gzippedBytes, CORE_BUNDLE.budgetBytes, kb, [
       `${CORE_BUNDLE.name}; ${kb(core.minifiedBytes)} minified. The browser host carries the core inside its agent Worker's script and serves no file of the core alone: this is the core bundled by itself.`,
@@ -354,6 +344,7 @@ async function bundleLines(): Promise<Line[]> {
     measuredLine('Agent Worker script, browser host (gzipped)', browserAgent, AGENT_BUNDLE.budgetBytes, kb, [
       `The script the browser host's server builds for the agent's Worker; ${kb(browser.agent.length)} as served, which is not minified and not compressed by that server.`,
       `The hook Worker's script, which the agent's Worker starts to run program hooks (H3), is ${kb(browserHooks)} gzipped, ${kb(browser.hooks.length)} as served; 3.8 has no budget for it.`,
+      `The installers' script, which the agent's Worker loads on a session's first install, is ${kb(browserInstallers)} gzipped, ${kb(browser.installers.length)} as served; with it the Worker has loaded ${kb(browserAgent + browserInstallers)}.`,
     ]),
     measuredLine('Realm Worker script, browser host (gzipped)', browserRealm, REALM_SCRIPT_LIMIT_BYTES, kb, [
       `The script the browser host's server builds for the realm's Worker on the sandbox origin; ${kb(browser.realm.length)} as served, not minified. Pyodide and the packages it installs are fetched apart from it and are not in the figure.`,
@@ -596,8 +587,6 @@ function unmeasuredLines(): Line[] {
     notMeasured('Workspace isolate heap, including the running process', '112 MB', noCloudflare),
   ];
 }
-
-// --- the command ---------------------------------------------------------------------
 
 function print(lines: readonly Line[]): void {
   const mark: { readonly [K in Verdict]: string } = { Within: 'ok      ', Exceeded: 'EXCEEDED', NotMeasured: 'not measured' };

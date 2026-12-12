@@ -70,7 +70,7 @@ export const decisionsView: Codec<DecisionsView> = fields<DecisionsView>({
   settings: decisionSettings,
 });
 
-// --- a decision hook as a person writes it, in a form or on a command line --------------------
+// A decision hook as a person writes it, in a form or on a command line.
 
 /** How a decision is used, in one word: `shadow` records only; `act` follows the answer, going on undecided without one; `act-stop` stops the turn without one. */
 export const DECISION_MODE_WORDS: NonEmptyArray<string> = ['shadow', 'act', 'act-stop'];

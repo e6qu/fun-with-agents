@@ -1,7 +1,7 @@
 // `fwa sandbox`: making, starting, stopping and looking at named sandboxes
 // (section 28). A session is allocated to one with `--sandbox <name>
 // --sandboxes <directory>` on `run`, `chat` and `serve`; without them it has a
-// sandbox of its own, as it always had.
+// sandbox of its own.
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';

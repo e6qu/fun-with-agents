@@ -9,7 +9,6 @@
 
 /** An expression: `function (sandbox)` that returns `{ install, snapshot, restore }`. */
 export const GLOBALS: string = String.raw`function (sandbox) {
-  // --- DOMException, AbortController and AbortSignal -------------------------------------
 
   var CODES = { IndexSizeError: 1, InvalidCharacterError: 5, NotFoundError: 8, NotSupportedError: 9, InvalidStateError: 11, SyntaxError: 12, InvalidAccessError: 15, TimeoutError: 23, DataCloneError: 25, AbortError: 20 };
   function DOMException(message, options) {
@@ -70,8 +69,6 @@ export const GLOBALS: string = String.raw`function (sandbox) {
   }
   sandbox.newSignal = function () { makeAbort(); return new AbortController().signal; };
 
-  // --- structuredClone -----------------------------------------------------------------------
-
   function structuredClone(value, options) {
     if (options && options.transfer && options.transfer.length > 0) throw sandbox.notInSandbox('structuredClone with transfer', 'the sandbox has no other realm to transfer to');
     var seen = new Map();
@@ -113,8 +110,6 @@ export const GLOBALS: string = String.raw`function (sandbox) {
     return clone(value);
   }
 
-  // --- node:module ------------------------------------------------------------------------------
-
   sandbox.define('module', function (require, sandbox) {
     function Module() { throw sandbox.notInSandbox('new Module()', 'the test runner makes modules itself'); }
     var url = require('url');
@@ -132,8 +127,6 @@ export const GLOBALS: string = String.raw`function (sandbox) {
     Module.Module = Module;
     return Module;
   });
-
-  // --- installing them -------------------------------------------------------------------------
 
   var made = {};
   function lazy(name, make) {
