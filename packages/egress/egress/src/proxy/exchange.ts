@@ -7,14 +7,24 @@
 // token, or echo what was sent to it, and the reason a token could not be had
 // is shown to the agent.
 
-import { absurd, err, ok, toBase64, utf8Encode } from '@fwa/core';
-import type { HttpHeader, HttpMethod, HttpsUrl, MintedCredential, Result } from '@fwa/core';
+import { CHATGPT_PLAN_SCOPES, CHATGPT_RESOURCE, CHATGPT_TOKEN_URL, absurd, err, none, ok, some, toBase64, utf8Encode } from '@fwa/core';
+import type { HttpHeader, HttpMethod, HttpsUrl, MintedCredential, Option, Result } from '@fwa/core';
 import { formatHttpsUrl, isHeaderValue } from '../pure/index.ts';
 
 /** A token as the proxy holds it: its value, and when it stops working, in milliseconds since the epoch. */
 export interface MintedToken {
   readonly value: string;
   readonly expiresAt: number;
+}
+
+/**
+ * A token endpoint's answer, as the proxy uses it: the token, and the value
+ * that replaces the credential's input secret, when the answer gives one (a
+ * ChatGPT sign-in's refresh token is replaced each time it is used).
+ */
+export interface Exchanged {
+  readonly token: MintedToken;
+  readonly nextInput: Option<string>;
 }
 
 /**
@@ -98,6 +108,24 @@ export function exchangeRequest(credential: MintedCredential, input: string, ass
         countedBytes: utf8Encode(formatHttpsUrl(credential.tokenUrl)).length + utf8Encode(formBody(counted)).length,
       };
     }
+    case 'ChatGptSignIn': {
+      const counted: (readonly [string, string])[] = [
+        ['grant_type', 'refresh_token'],
+        ['client_id', credential.clientId],
+        ['resource', CHATGPT_RESOURCE],
+      ];
+      return {
+        method: 'POST',
+        url: CHATGPT_TOKEN_URL,
+        headers: [
+          { name: 'Content-Type', value: 'application/x-www-form-urlencoded' },
+          { name: 'Accept', value: 'application/json' },
+          { name: 'User-Agent', value: USER_AGENT },
+        ],
+        body: utf8Encode(formBody([...counted, ['refresh_token', input]])),
+        countedBytes: utf8Encode(formatHttpsUrl(CHATGPT_TOKEN_URL)).length + utf8Encode(formBody(counted)).length,
+      };
+    }
     default:
       return absurd(credential);
   }
@@ -156,8 +184,47 @@ function seconds(value: unknown): number | undefined {
   return typeof parsed === 'number' && Number.isSafeInteger(parsed) && parsed > 0 && parsed <= LONGEST_LIFETIME_S ? parsed : undefined;
 }
 
+/**
+ * The OAuth error codes with which a token endpoint says the refresh token
+ * will never be taken again: only signing in again helps.
+ */
+const SPENT_SIGN_IN_ERRORS: readonly string[] = ['invalid_grant', 'invalid_client', 'unauthorized_client', 'refresh_token_expired', 'refresh_token_reused', 'refresh_token_invalidated'];
+
+const SIGN_IN_AGAIN = 'sign in again with `fwa login chatgpt`';
+
+/** The ChatGPT sign-in's answer: an access token whose grant includes the plan scopes, and the refresh token that replaces the one sent. */
+function chatGptToken(status: number, body: Uint8Array, receivedAt: number): Result<Exchanged, string> {
+  if (status !== 200) {
+    const code = field(parsedJson(body), 'error');
+    const spent = typeof code === 'string' && SPENT_SIGN_IN_ERRORS.includes(code);
+    return err(`the token endpoint answered ${String(status)}${oauthErrorCode(body)}${spent ? `: the sign-in is no longer valid; ${SIGN_IN_AGAIN}` : ''}`);
+  }
+  const json = parsedJson(body);
+  const token = usableToken(field(json, 'access_token'));
+  if (!token.ok) return token;
+  const type = field(json, 'token_type');
+  if (typeof type !== 'string' || type.toLowerCase() !== 'bearer') return err('the answer\'s token_type is not Bearer');
+  const lifetime = seconds(field(json, 'expires_in'));
+  if (lifetime === undefined) return err(`the answer's expires_in is not a whole number of seconds from 1 to ${String(LONGEST_LIFETIME_S)}`);
+  const scope = field(json, 'scope');
+  if (typeof scope !== 'string') return err('the answer does not say which scopes were granted');
+  const granted = scope.split(' ');
+  const missing = CHATGPT_PLAN_SCOPES.filter((wanted) => !granted.includes(wanted));
+  if (missing.length > 0) {
+    return err(`the ChatGPT account has not allowed this application to use its plan (scope ${missing.join(' ')} not granted); turn on token sharing and ${SIGN_IN_AGAIN}`);
+  }
+  const refresh = field(json, 'refresh_token');
+  let nextInput: Option<string> = none;
+  if (refresh !== undefined) {
+    const replacing = usableToken(refresh);
+    if (!replacing.ok) return err(`the answer's refresh_token: ${replacing.error}`);
+    nextInput = some(replacing.value);
+  }
+  return ok({ token: { value: token.value, expiresAt: receivedAt + lifetime * 1000 }, nextInput });
+}
+
 /** The token in a token endpoint's answer, received at `receivedAt` (ms since the epoch), or why there is none. */
-export function exchangeToken(credential: MintedCredential, status: number, body: Uint8Array, receivedAt: number): Result<MintedToken, string> {
+export function exchangeToken(credential: MintedCredential, status: number, body: Uint8Array, receivedAt: number): Result<Exchanged, string> {
   switch (credential.kind) {
     case 'GitHubAppInstallation': {
       if (status !== 201) return err(`the token endpoint answered ${String(status)}: ${gitHubRefusal(status)}`);
@@ -168,7 +235,7 @@ export function exchangeToken(credential: MintedCredential, status: number, body
       const expiresAt = typeof expiresText === 'string' ? Date.parse(expiresText) : Number.NaN;
       if (!Number.isFinite(expiresAt)) return err('the answer does not say when the token expires');
       if (expiresAt <= receivedAt) return err('the token had expired when it arrived');
-      return ok({ value: token.value, expiresAt });
+      return ok({ token: { value: token.value, expiresAt }, nextInput: none });
     }
     case 'OAuthClientCredentials': {
       if (status !== 200) return err(`the token endpoint answered ${String(status)}${oauthErrorCode(body)}`);
@@ -176,11 +243,13 @@ export function exchangeToken(credential: MintedCredential, status: number, body
       const token = usableToken(field(json, 'access_token'));
       if (!token.ok) return token;
       const stated = field(json, 'expires_in');
-      if (stated === undefined) return ok({ value: token.value, expiresAt: receivedAt + credential.unstatedLifetimeMs });
+      if (stated === undefined) return ok({ token: { value: token.value, expiresAt: receivedAt + credential.unstatedLifetimeMs }, nextInput: none });
       const lifetime = seconds(stated);
       if (lifetime === undefined) return err(`the answer's expires_in is not a whole number of seconds from 1 to ${String(LONGEST_LIFETIME_S)}`);
-      return ok({ value: token.value, expiresAt: receivedAt + lifetime * 1000 });
+      return ok({ token: { value: token.value, expiresAt: receivedAt + lifetime * 1000 }, nextInput: none });
     }
+    case 'ChatGptSignIn':
+      return chatGptToken(status, body, receivedAt);
     default:
       return absurd(credential);
   }

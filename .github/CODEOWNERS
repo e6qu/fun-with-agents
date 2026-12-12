@@ -66,6 +66,8 @@
 /packages/hosts/host-node/src/cli/deno-environment.ts @e6qu
 /packages/hosts/host-node/src/cli/cli-egress.ts @e6qu
 /packages/hosts/host-node/src/egress/** @e6qu
+/packages/hosts/host-node/src/sign-in/** @e6qu
+/packages/hosts/host-node/src/cli/cli-login.ts @e6qu
 /packages/agent/tools/src/workspace/exec-tools.ts @e6qu
 /packages/agent/tools/src/workspace/memory-tools.ts @e6qu
 /packages/ui/ui-web/src/dom/main.ts @e6qu

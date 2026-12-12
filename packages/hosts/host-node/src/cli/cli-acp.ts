@@ -13,7 +13,8 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
-import { environmentSecrets, signalRedactor } from '@fwa/egress';
+import { signalRedactor } from '@fwa/egress';
+import { nodeSecretStore } from '../sign-in/sign-in-store.ts';
 import { sessionNameProblem } from './cli-main.ts';
 import { openStdioSession, serveLines, stdioOptions, writeLine } from './cli-stdio.ts';
 import { INTEROP_USAGE, parsedArguments } from './usage.ts';
@@ -57,15 +58,13 @@ export async function acpCommand(host: RuntimeHost, harness: HarnessLauncher, ar
   const configText = readFileSync(options.value.config, 'utf8');
   const config = parseSessionConfig(configText);
   mkdirSync(sessions, { recursive: true });
+  const secretStore = nodeSecretStore(config.secrets, process.env);
   const signals = openProcessSignals({
     settings: config.observability,
     base: sessions,
     role: 'acp',
     // The same redaction as a session's: a prompt's text can hold what a secret's value is (OB5).
-    redact: await signalRedactor(
-      config.secrets.names.map((source) => source.id),
-      environmentSecrets(config.secrets.names, process.env),
-    ),
+    redact: await signalRedactor(secretStore.ids, secretStore.secrets),
     also: stderrTelemetry((text) => process.stderr.write(text), options.value.trace),
     version: buildVersion(host),
     attributes: [['fwa.server.protocol', 'acp']],

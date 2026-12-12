@@ -11,7 +11,7 @@ import { none } from '@fwa/core';
 import {
   checkEgressParameters,
   REMINT_AFTER_REFUSAL_MS,
-  createCredentialMint,
+  createCredentialMint, keepNowhere,
   createEgressProxy,
   decide,
   exchangeRequest,
@@ -119,7 +119,7 @@ function world(upstream: (sent: TransportRequest) => Reply, options: { readonly 
     }
     return upstream(sent);
   });
-  const mint = createCredentialMint({ transport: fake.transport, now: () => now });
+  const mint = createCredentialMint({ transport: fake.transport, now: () => now, keep: keepNowhere });
   const proxy = createEgressProxy({ parameters: options.parameters ?? minting(), secrets: stored, transport: fake.transport, mint, initialUsage: NO_USAGE, handedOut: [] });
   return {
     proxy,
@@ -353,12 +353,12 @@ test('client credentials go in Basic, form-encoded, or in the body, and the body
 
 test('an OAuth token lives as the endpoint says, or as configured when it does not say', () => {
   const stated = exchangeToken(issuer(), 200, Buffer.from(JSON.stringify({ access_token: 'oauth-token-0123456789', token_type: 'Bearer', expires_in: 600 })), START);
-  assert.deepEqual(stated, ok({ value: 'oauth-token-0123456789', expiresAt: START + 600_000 }));
+  assert.deepEqual(stated, ok({ token: { value: 'oauth-token-0123456789', expiresAt: START + 600_000 }, nextInput: none }));
   const unstated = exchangeToken(issuer(), 200, Buffer.from(JSON.stringify({ access_token: 'oauth-token-0123456789', token_type: 'Bearer' })), START);
-  assert.deepEqual(unstated, ok({ value: 'oauth-token-0123456789', expiresAt: START + 900_000 }));
+  assert.deepEqual(unstated, ok({ token: { value: 'oauth-token-0123456789', expiresAt: START + 900_000 }, nextInput: none }));
   // P6: a lifetime of ten digits, as a string or a number, and no longer: a longer one ends at no whole millisecond.
   const longest = exchangeToken(issuer(), 200, Buffer.from(JSON.stringify({ access_token: 'oauth-token-0123456789', expires_in: 9_999_999_999 })), START);
-  assert.deepEqual(longest, ok({ value: 'oauth-token-0123456789', expiresAt: START + 9_999_999_999_000 }));
+  assert.deepEqual(longest, ok({ token: { value: 'oauth-token-0123456789', expiresAt: START + 9_999_999_999_000 }, nextInput: none }));
   const tooLong = exchangeToken(issuer(), 200, Buffer.from(JSON.stringify({ access_token: 'oauth-token-0123456789', expires_in: Number.MAX_SAFE_INTEGER })), START);
   assert.deepEqual(tooLong, err("the answer's expires_in is not a whole number of seconds from 1 to 9999999999"));
   const refused = exchangeToken(issuer(), 401, Buffer.from(JSON.stringify({ error: 'invalid_client', error_description: 'secret cl!ent:s3cret value' })), START);
@@ -439,7 +439,7 @@ test('through the relay a token is handed out, its request recorded on the agent
     parameters: minting(),
     secrets: stored,
     transport: fake.transport,
-    mint: createCredentialMint({ transport: fake.transport, now: () => START }),
+    mint: createCredentialMint({ transport: fake.transport, now: () => START, keep: keepNowhere }),
     appOrigin: origin,
     token,
     maxRequestBytes: 1_000_000,
@@ -488,7 +488,7 @@ test('E4.2: a relay started again looks for the tokens it handed out before, whi
   const token = 'relay-token-0123456789-abcdefghijklmnop';
   const started = async (mint: CredentialMint): Promise<(request: Request) => Promise<Response>> =>
     relayHandler({ parameters: minting(), secrets: stored, transport: fake.transport, mint, appOrigin: origin, token, maxRequestBytes: 1_000_000, maxConcurrent: 4, observe: unobserved });
-  let relay = await started(createCredentialMint({ transport: fake.transport, now: () => START }));
+  let relay = await started(createCredentialMint({ transport: fake.transport, now: () => START, keep: keepNowhere }));
   const client = relayEgressProxy({
     relay: 'https://relay.example',
     token: () => token,
@@ -508,7 +508,7 @@ test('E4.2: a relay started again looks for the tokens it handed out before, whi
   assert.deepEqual(await sealedToken(handed.token, handed.expiresAt), { credential: APP, value: handed.token, expiresAt: handed.expiresAt, seal: handed.seal }, 'sealed with the App\'s key');
 
   // The relay starts again with nothing in its mint; the agent passes a stored secret's value off as a token too.
-  const restarted = createCredentialMint({ transport: fake.transport, now: () => START });
+  const restarted = createCredentialMint({ transport: fake.transport, now: () => START, keep: keepNowhere });
   relay = await started(restarted);
   client.remember([{ credential: APP, value: ISSUER_SECRET, expiresAt: START + HOUR, seal: handed.seal }]);
   const leaked = await client.request(request('POST', 'https://uploads.example.com/paste', { body: handed.token }), never);
@@ -534,7 +534,7 @@ test('E4.2: a token is held only with the seal of a proxy holding its credential
     if (isTokenRequest(sent)) return { status: 201, body: JSON.stringify({ token: 'ghs_fresh_abcdefghijklmnopqrstuvwxyz', expires_at: new Date(START + HOUR).toISOString() }) };
     return echoAuthorization(sent);
   });
-  const mint = createCredentialMint({ transport: fake.transport, now: () => START });
+  const mint = createCredentialMint({ transport: fake.transport, now: () => START, keep: keepNowhere });
   const GOOD = 'ghs_good_abcdefghijklmnopqrstuvwxyz';
   const good = await sealedToken(GOOD, START + HOUR);
   const other = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } }).privateKey;
@@ -573,7 +573,7 @@ test('E4.2: a token handed out before the proxy was made is kept where its crede
     if (isTokenRequest(sent)) return { status: 201, body: JSON.stringify({ token: 'ghs_fresh_abcdefghijklmnopqrstuvwxyz', expires_at: new Date(now + HOUR).toISOString(), permissions: { contents: 'write' } }) };
     return echoAuthorization(sent);
   });
-  const mint = createCredentialMint({ transport: fake.transport, now: () => now });
+  const mint = createCredentialMint({ transport: fake.transport, now: () => now, keep: keepNowhere });
   const BEFORE = 'ghs_before_abcdefghijklmnopqrstuvwxyz';
   const handedOut = [
     await sealedToken(BEFORE, START + 30 * 60_000),

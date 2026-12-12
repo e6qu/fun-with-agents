@@ -4,7 +4,8 @@
 
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
-import { environmentSecrets, signalRedactor } from '@fwa/egress';
+import { signalRedactor } from '@fwa/egress';
+import { nodeSecretStore } from '../sign-in/sign-in-store.ts';
 import { ClientService, NoticeFanout, clientChannelHandler, clientHttpHandler } from '@fwa/runtime';
 import { openForCommandLine } from './cli-main.ts';
 import { policyHeader } from './cli-policy.ts';
@@ -88,14 +89,12 @@ async function serveHome(runtime: RuntimeHost, harness: HarnessLauncher, line: S
   const configText = readFileSync(line.config, 'utf8');
   const config = parseSessionConfig(configText);
   // The server's own signals, beside each session's: what failed while no session was being answered is logged here.
+  const secretStore = nodeSecretStore(config.secrets, process.env);
   const signals = openProcessSignals({
     settings: config.observability,
     base: line.directory,
     role: 'serve',
-    redact: await signalRedactor(
-      config.secrets.names.map((source) => source.id),
-      environmentSecrets(config.secrets.names, process.env),
-    ),
+    redact: await signalRedactor(secretStore.ids, secretStore.secrets),
     also: stderrTelemetry((text) => process.stderr.write(text), line.trace),
     version: buildVersion(runtime),
     attributes: [['fwa.server.protocol', 'client']],

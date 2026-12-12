@@ -178,6 +178,16 @@ test('18.4: the code that builds the proxy, hands it the environment and the tra
   for (const path of egress) assert.ok(protectedAmong(PROTECTED_PATHS, [path])[0]?.covers.includes('egress'), path);
 });
 
+test('24.4: the code that keeps a ChatGPT sign-in, and signs in, needs the owner as egress', () => {
+  const signIn = [
+    'packages/hosts/host-node/src/sign-in/sign-in-store.ts',
+    'packages/hosts/host-node/src/sign-in/chatgpt-protocol.ts',
+    'packages/hosts/host-node/src/cli/cli-login.ts',
+  ];
+  for (const path of signIn) assert.equal(agentOf(path), 'NeedsOwner', path);
+  for (const path of signIn) assert.ok(protectedAmong(PROTECTED_PATHS, [path])[0]?.covers.includes('egress'), path);
+});
+
 test('30.3: the code that starts the configured turn-end command on the host needs the owner, as containment', () => {
   const path = 'packages/hosts/host-node/src/cli/turn-end.ts';
   assert.equal(agentOf(path), 'NeedsOwner');

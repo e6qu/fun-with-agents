@@ -131,6 +131,9 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   // `fwa egress serve` (29.4): where it may listen, the token, the keys from the environment, its ledger and its hooks.
   { pattern: 'packages/hosts/host-node/src/cli/cli-egress.ts', covers: 'egress', agent: 'NeedsOwner' },
   { pattern: 'packages/hosts/host-node/src/egress/**', covers: 'egress', agent: 'NeedsOwner' },
+  // Sign in with ChatGPT (24.4): where a sign-in's refresh token is kept and how it is read, written and sent to OpenAI.
+  { pattern: 'packages/hosts/host-node/src/sign-in/**', covers: 'egress', agent: 'NeedsOwner' },
+  { pattern: 'packages/hosts/host-node/src/cli/cli-login.ts', covers: 'egress', agent: 'NeedsOwner' },
   // The exec and fetch tools: how a web_fetch request is built (its address, method, headers and body) before the egress gate.
   { pattern: 'packages/agent/tools/src/workspace/exec-tools.ts', covers: 'egress', agent: 'NeedsOwner' },
   // The memory tools: which path a note's name may become (one file directly in the memory directory).

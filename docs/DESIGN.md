@@ -3105,6 +3105,18 @@ and redacted as a secret is.
   grant (RFC 6749 4.4), with the client secret in HTTP Basic (form-encoded first, as
   2.3.1 says) or in the form, and the listed scopes. The token lives as `expires_in`
   says, or `unstatedLifetimeMs` when the endpoint does not say.
+- `ChatGptSignIn`: an OpenAI API token billed to a person's ChatGPT plan (OpenAI's Sign
+  in with ChatGPT for open-source and local applications, a preview since late 2026).
+  The person signs in once on the host (`fwa login chatgpt`, 24.4), which keeps the
+  refresh token it is given. The proxy asks `auth.openai.com` for an access token by
+  the refresh token grant (RFC 6749 6), for the resource `https://api.openai.com/v1`,
+  with the client ID OpenAI issued at sign-in and no client secret. A grant whose
+  scopes lack `resource.invoke` or `chatgpt.tokens.use.direct` is refused: the person
+  has not allowed the application to use the plan (token sharing). The endpoint
+  replaces the refresh token as it is used, so the proxy has the host keep the
+  replacement before it uses the token, and never sends a replaced refresh token
+  again; a host that cannot keep it refuses the request. The token is never handed
+  out, and each refresh token is looked for and redacted as a token is.
 - A token is had only for a request that would be sent with it, and the request is
   decided again once it is, with the token among the values scanned for and the
   budgets as they are then. Requests made at once share one request for a token. A
@@ -3193,10 +3205,30 @@ clock here that is behind the issuer's); a stored secret never is.
 |---|---|---|
 | Cloudflare | Secret bindings of a dedicated egress Worker | That Worker only; the agent reaches it by service binding |
 | Node, Deno | The environment of the process that runs the agent (`secrets.store: "Environment"`, the only store there) | That process; the sandbox process, its own or a named one, is started without them |
+| Node, a ChatGPT sign-in | A file of the user's alone (mode 0600, not a link, outside every session directory), named in `secrets.signIns`, that `fwa login chatgpt` writes and the proxy rewrites as it renews the sign-in | The process that runs the proxy; no agent's workspace holds it |
 | `fwa egress serve` | The environment of the proxy's process | The proxy; the agent it serves holds a token, not a key |
 | wasmtime | The variables of the Python host's environment named by `--secret` | The agent component, through its `secrets` import; the realm component does not import it |
 | Browser, `relay` | The relay server's environment | The relay; the browser holds nothing |
 | Browser, `local-key` | The app origin's private files (`secrets.store: "AppOriginStorage"`) | The app origin; the sandbox origin cannot see it |
+
+**A ChatGPT sign-in, as built.** `fwa login chatgpt --sign-in <file>` is an
+authorization code grant with PKCE (S256) and OpenID Connect at `auth.openai.com`, with
+no client secret. A first sign-in asks as the client `dynamic_agent_client`, with the
+application's name and a stable `ext_agent_host_id`; OpenAI registers the application as
+the person consents, and the callback names the client ID it issued, which later
+sign-ins from the same file ask as. The browser returns to a loopback listener on
+`http://127.0.0.1:<port>/auth/callback` (OpenAI takes no other host there), or the person
+pastes the address it ended at. The callback must carry the attempt's state, once; the
+ID token must be OpenAI's, for the issued client and the attempt's nonce, and is taken
+without checking its signature, since it came from the token endpoint over TLS (OpenID
+Connect Core 3.1.3.7). A sign-in whose grant lacks the plan's scopes is not kept. The
+file keeps the host ID, the client ID, who signed in and the refresh token, never an
+access token; the Node host refuses to start a session, relay or `egress serve` when a
+sign-in its configuration uses is missing, open to other users, issued another client
+ID than the credential names, or inside the session's directory. What the protocol is
+was read from OpenAI's documentation as other implementations follow it (Eclipse
+Theia's `@theia/ai-chatgpt` among them), and is tested against a scripted OpenAI; it was
+not tried against OpenAI itself. Only the Node host keeps a sign-in.
 
 **The relay, as built.** `fwa relay` is a command of the Node host, started with a file
 of the egress, secrets, browser, server and observability settings only

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The command line's entry on Node: `node packages/hosts/host-node/src/cli/cli.ts run|chat|log|serve|record|records|decisions|sandbox|relay|mcp|egress|rpc|acp|sessions ...`.
+// The command line's entry on Node: `node packages/hosts/host-node/src/cli/cli.ts run|chat|log|serve|record|records|decisions|sandbox|relay|mcp|egress|rpc|acp|sessions|login|logout ...`.
 
 // First: before any vendor SDK makes a client.
 import './vendor-environment.ts';
@@ -9,7 +9,7 @@ import { egressCommand } from './cli-egress.ts';
 import { mcpCommand } from './cli-mcp.ts';
 import { relay } from './cli-relay.ts';
 import { serve } from './cli-serve.ts';
-import { INTEROP_USAGE, RELAY_USAGE, SERVE_USAGE } from './usage.ts';
+import { INTEROP_USAGE, LOGIN_USAGE, RELAY_USAGE, SERVE_USAGE } from './usage.ts';
 import { nodeHost } from '../hosts/node-host.ts';
 
 function exitWith(running: Promise<number>): void {
@@ -37,6 +37,10 @@ if (process.argv[2] === 'mcp') {
 } else if (process.argv[2] === 'sessions') {
   // Lists and forks the sessions of a directory of sessions (30.6); it opens none of them.
   exitWith(import('./cli-sessions.ts').then(({ sessionsCommand }) => sessionsCommand(process.argv.slice(3))));
+} else if (process.argv[2] === 'login' || process.argv[2] === 'logout') {
+  // Signs in with ChatGPT, for the egress proxy to renew (24.4): it opens no session.
+  const command = process.argv[2];
+  exitWith(import('./cli-login.ts').then(({ loginCommand }) => loginCommand(command, process.argv.slice(3))));
 } else if (process.argv[2] === 'egress') {
   // The egress proxy alone, for another agent's model calls (29.4): it runs no session.
   exitWith(egressCommand(process.argv.slice(3)));
@@ -45,5 +49,5 @@ if (process.argv[2] === 'mcp') {
   exitWith(relay(process.argv.slice(3)));
 } else {
   // A `Local` evaluator's harness is a Node program: it runs on this same binary.
-  runCli(nodeHost(), { kind: 'Serves', usage: `${SERVE_USAGE}\n\n${RELAY_USAGE}\n\n${INTEROP_USAGE}`, serve }, { kind: 'Node', binary: process.execPath });
+  runCli(nodeHost(), { kind: 'Serves', usage: `${SERVE_USAGE}\n\n${RELAY_USAGE}\n\n${INTEROP_USAGE}\n\n${LOGIN_USAGE}`, serve }, { kind: 'Node', binary: process.execPath });
 }

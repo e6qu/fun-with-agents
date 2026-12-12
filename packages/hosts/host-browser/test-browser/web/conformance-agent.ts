@@ -14,7 +14,7 @@
 // as the session reaches it, through the frame on the sandbox origin.
 
 import { WorkspacePath, none } from '@fwa/core';
-import { ZERO_USAGE, createCredentialMint, createEgressProxy, environmentSecrets, fetchTransport, relayEgressProxy, relayHandler } from '@fwa/egress';
+import { ZERO_USAGE, createCredentialMint, keepNowhere, createEgressProxy, environmentSecrets, fetchTransport, relayEgressProxy, relayHandler } from '@fwa/egress';
 import { DEFAULT_EXAMPLE, HOSTED_DECISION_SERVICE, exampleConfig, exampleDecisionHooks } from '@fwa/evals';
 import { createHookRunner } from '@fwa/ext';
 import { HOOK_MEMORY_BYTES, QUICKJS_STACK_BYTES, parseSessionConfig } from '@fwa/host-node/assemble';
@@ -189,7 +189,7 @@ register(
       parameters: decisionsConfig.egress,
       secrets: environmentSecrets(decisionsConfig.secrets.names, decisionKeys),
       transport: fetchTransport(service),
-      mint: createCredentialMint({ transport: fetchTransport(service), now: Date.now }),
+      mint: createCredentialMint({ transport: fetchTransport(service), now: Date.now, keep: keepNowhere }),
       initialUsage: { session: ZERO_USAGE, perRole: [] }, handedOut: [],
     });
     const [configured] = decisionsConfig.decisions.services;
@@ -204,7 +204,7 @@ const directProxy = (world: EgressWorld): ReturnType<typeof createEgressProxy> =
     parameters: world.parameters,
     secrets: world.secrets,
     transport: fetchTransport(world.network),
-    mint: createCredentialMint({ transport: fetchTransport(world.network), now: Date.now }),
+    mint: createCredentialMint({ transport: fetchTransport(world.network), now: Date.now, keep: keepNowhere }),
     initialUsage: world.initialUsage,
     handedOut: [],
   });
@@ -218,7 +218,7 @@ register(
       parameters: world.parameters,
       secrets: world.secrets,
       transport: fetchTransport(world.network),
-      mint: createCredentialMint({ transport: fetchTransport(world.network), now: Date.now }),
+      mint: createCredentialMint({ transport: fetchTransport(world.network), now: Date.now, keep: keepNowhere }),
       appOrigin: RELAY_APP,
       token: RELAY_TOKEN,
       maxRequestBytes: 1_000_000,

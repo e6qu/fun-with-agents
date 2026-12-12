@@ -625,7 +625,8 @@
         "id": "model-key",
         "variable": "OPENAI_API_KEY"
       }
-    ]
+    ],
+    "signIns": []
   },
   "egressServe": {
     "missingOutputLimit": [

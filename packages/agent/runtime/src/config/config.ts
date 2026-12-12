@@ -93,6 +93,19 @@ export interface SecretSource {
   readonly variable: string;
 }
 
+/**
+ * A secret kept in a file the host writes as well as reads: a ChatGPT
+ * sign-in, which `fwa login chatgpt` makes and whose refresh token the egress
+ * proxy replaces as it renews the access token (24.4). Only the Node host
+ * keeps one; the file is the user's alone (mode 0600), outside every session
+ * directory and workspace.
+ */
+export interface SignInSource {
+  readonly id: SecretId;
+  /** An absolute path. */
+  readonly file: string;
+}
+
 /** Where secret values are kept (24.4). `AppOriginStorage` exists only in a browser with `local-key` model access. */
 export type SecretStoreKind = 'Environment' | 'AppOriginStorage';
 
@@ -378,7 +391,7 @@ export interface PolicySettings {
 /** The egress settings with their secret bindings (section 24): the proxy's rules, bindings and budgets, and where the secrets are read from. */
 export interface EgressSettings {
   readonly egress: EgressParameters;
-  readonly secrets: { readonly store: SecretStoreKind; readonly names: readonly SecretSource[] };
+  readonly secrets: { readonly store: SecretStoreKind; readonly names: readonly SecretSource[]; readonly signIns: readonly SignInSource[] };
 }
 
 /** `fwa egress serve` (29.3): for each role and route, what is done with another agent's model call that sets no output limit. */
@@ -681,6 +694,12 @@ const mintedCredential: Codec<MintedCredential> = tagged<MintedCredential, 'kind
     unstatedLifetimeMs: wire.count,
     handOut: credentialHandOut,
   },
+  ChatGptSignIn: {
+    id: wire.secretId,
+    clientId: string,
+    signIn: wire.secretId,
+    handOut: credentialHandOut,
+  },
 });
 
 const egressBudget: Codec<EgressBudget> = fields<EgressBudget>({ requests: wire.count, bytes: wire.count, spend: wire.microUsd });
@@ -841,7 +860,7 @@ const policyFields: FieldCodecs<PolicySettings> = {
 
 const egressFields: FieldCodecs<EgressSettings> = {
   egress: egressParameters,
-  secrets: fields({ store: oneOf(['Environment', 'AppOriginStorage']), names: list(fields<SecretSource>({ id: wire.secretId, variable: string })) }),
+  secrets: fields({ store: oneOf(['Environment', 'AppOriginStorage']), names: list(fields<SecretSource>({ id: wire.secretId, variable: string })), signIns: list(fields<SignInSource>({ id: wire.secretId, file: string })) }),
 };
 
 const missingOutputLimit: Codec<MissingOutputLimit> = tagged<MissingOutputLimit, 'kind'>('kind', { Refuse: {}, Insert: { tokens: wire.count } });
@@ -987,6 +1006,8 @@ function checkBrowserSettings(config: BrowserSettings & EgressSettings): readonl
     if (config.secrets.store !== 'Environment') problems.push('with model access "relay" the secrets are the relay\'s: secrets.store must be "Environment"');
   } else if (config.secrets.store !== 'AppOriginStorage') {
     problems.push('with model access "local-key" the keys are in the app origin: secrets.store must be "AppOriginStorage"');
+  } else if (config.secrets.signIns.length > 0) {
+    problems.push('with model access "local-key" there is no host to keep a sign-in: secrets.signIns must be empty');
   }
   return problems;
 }
@@ -1010,7 +1031,17 @@ export function describeConfigError(error: ConfigError): string {
  */
 function checkEgressSettings(settings: EgressSettings): readonly string[] {
   const problems: string[] = [];
-  const listed = (id: SecretId): boolean => settings.secrets.names.some((entry) => entry.id === id);
+  const named = (id: SecretId): boolean => settings.secrets.names.some((entry) => entry.id === id);
+  const signIn = (id: SecretId): boolean => settings.secrets.signIns.some((entry) => entry.id === id);
+  const listed = (id: SecretId): boolean => named(id) || signIn(id);
+  for (const [index, entry] of settings.secrets.signIns.entries()) {
+    if (named(entry.id) || settings.secrets.signIns.findIndex((other) => other.id === entry.id) !== index) problems.push(`secret "${entry.id}" is listed twice in the secret store`);
+    if (!entry.file.startsWith('/')) problems.push(`secrets.signIns: the file of "${entry.id}" must be an absolute path`);
+    // A sign-in's refresh token is replaced as it is used, so only the proxy, through the mint, may use it.
+    if (!settings.egress.credentials.some((credential) => credential.kind === 'ChatGptSignIn' && credential.signIn === entry.id)) {
+      problems.push(`secrets.signIns: "${entry.id}" is the sign-in of no ChatGptSignIn credential`);
+    }
+  }
   const minted = (id: SecretId): boolean => settings.egress.credentials.some((credential) => credential.id === id);
   for (const problem of checkEgressParameters(settings.egress)) problems.push(`egress: ${describeParameterProblem(problem)}`);
   for (const binding of settings.egress.bindings) {
@@ -1022,6 +1053,13 @@ function checkEgressSettings(settings: EgressSettings): readonly string[] {
     if (listed(credential.id)) problems.push(`egress credential "${credential.id}" has the id of a secret the store lists; a binding could not tell which it names`);
     for (const input of credentialInputs(credential)) {
       if (!listed(input)) problems.push(`egress credential "${credential.id}" is minted from secret "${input}", which the secret store does not list`);
+      else if ((credential.kind === 'ChatGptSignIn') !== signIn(input)) {
+        problems.push(
+          credential.kind === 'ChatGptSignIn'
+            ? `egress credential "${credential.id}" is a ChatGPT sign-in, so secret "${input}" must be one of secrets.signIns`
+            : `egress credential "${credential.id}" is minted from secret "${input}", which is a sign-in; only a ChatGptSignIn credential uses one`,
+        );
+      }
     }
   }
   return problems;
@@ -1495,7 +1533,7 @@ export function publicConfigJson(config: Config): string {
           return { ...hook, command: '[not shown]' };
       }
     }),
-    secrets: { store: config.secrets.store, names: config.secrets.names.map((entry) => ({ id: entry.id, variable: '[not shown]' })) },
+    secrets: { store: config.secrets.store, names: config.secrets.names.map((entry) => ({ id: entry.id, variable: '[not shown]' })), signIns: config.secrets.signIns },
   };
   return configCodec.encode(shown);
 }

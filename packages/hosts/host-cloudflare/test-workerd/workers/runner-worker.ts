@@ -12,7 +12,7 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import { none } from '@fwa/core';
-import { createCredentialMint, fetchTransport, relayEgressProxy, relayHandler } from '@fwa/egress';
+import { createCredentialMint, keepNowhere, fetchTransport, relayEgressProxy, relayHandler } from '@fwa/egress';
 import type { EgressProxy } from '@fwa/egress';
 import { sqlStore } from '@fwa/runtime';
 import { egressConformanceCases, runnerConformanceCases, storeConformanceCases } from '@fwa/runtime/conformance';
@@ -30,7 +30,7 @@ function cloudflareEgress(world: EgressWorld): EgressProxy {
     parameters: world.parameters,
     secrets: world.secrets,
     transport,
-    mint: createCredentialMint({ transport, now: Date.now }),
+    mint: createCredentialMint({ transport, now: Date.now, keep: keepNowhere }),
     appOrigin: EGRESS_CALLER_ORIGIN,
     token: EGRESS_TOKEN,
     maxRequestBytes: 1_000_000,

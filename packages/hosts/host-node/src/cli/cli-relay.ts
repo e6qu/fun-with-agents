@@ -10,7 +10,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
-import { createCredentialMint, environmentSecrets, fetchTransport, relayHandler, signalRedactor } from '@fwa/egress';
+import { createCredentialMint, fetchTransport, relayHandler, signalRedactor } from '@fwa/egress';
+import { checkSignIns, nodeSecretStore } from '../sign-in/sign-in-store.ts';
 import type { Telemetry } from '@fwa/ports';
 import { describeConfigError, parseRelaySettings, relayObserver } from '@fwa/runtime';
 import { buildVersion, openProcessSignals, sampleMemoryEvery, stderrTelemetry } from '../observability/process-signals.ts';
@@ -54,13 +55,15 @@ export async function startRelay(options: RelayStart): Promise<RunningServer> {
   if (config.browser.kind !== 'Browser' || config.browser.modelAccess.kind !== 'relay') {
     throw new Error('this configuration does not use a relay: browser.modelAccess.kind must be "relay"');
   }
-  const secrets = environmentSecrets(config.secrets.names, options.environment);
+  const secretStore = nodeSecretStore(config.secrets, options.environment);
+  checkSignIns(config.egress.credentials, config.secrets.signIns, []);
+  const secrets = secretStore.secrets;
   // The relay holds the secrets: its signals pass the same redaction as a session's (OB5).
   const signals = openProcessSignals({
     settings: config.observability,
     base: options.base,
     role: 'relay',
-    redact: await signalRedactor(config.secrets.names.map((source) => source.id), secrets),
+    redact: await signalRedactor(secretStore.ids, secrets),
     also: options.also,
     version: options.version,
     attributes: [],
@@ -72,7 +75,7 @@ export async function startRelay(options: RelayStart): Promise<RunningServer> {
     secrets,
     transport,
     // One mint for the relay: the calls it serves share the tokens it holds (24.3).
-    mint: createCredentialMint({ transport, now: options.now }),
+    mint: createCredentialMint({ transport, now: options.now, keep: secretStore.keep }),
     appOrigin: config.browser.appOrigin,
     token: options.token,
     maxRequestBytes: options.maxRequestBytes,

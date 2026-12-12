@@ -1199,7 +1199,8 @@
         "id": "decisions-key",
         "variable": "FWA_DECISIONS_KEY"
       }
-    ]
+    ],
+    "signIns": []
   },
   "egressServe": {
     "missingOutputLimit": [

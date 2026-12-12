@@ -179,9 +179,17 @@ const OAUTH: MintedCredential = {
   handOut: { kind: 'Never' },
 };
 
+const CHATGPT: MintedCredential = {
+  kind: 'ChatGptSignIn',
+  id: must(SecretId.parse('chatgpt')),
+  clientId: 'oaiapp_0123456789',
+  signIn: must(SecretId.parse('chatgpt-sign-in')),
+  handOut: { kind: 'Never' },
+};
+
 const RECEIVED_AT = 1_800_000_000_000;
 
-const TOKEN_WORDS = ['token', 'access_token', 'expires_at', 'expires_in', 'error', 'invalid_client', 'token_type', 'Bearer', '2027-01-01T00:00:00Z', '3600', 'ghs_0123456789abcdefghij'];
+const TOKEN_WORDS = ['refresh_token', 'scope', 'resource.invoke chatgpt.tokens.use.direct', 'resource.invoke', 'invalid_grant', 'token', 'access_token', 'expires_at', 'expires_in', 'error', 'invalid_client', 'token_type', 'Bearer', '2027-01-01T00:00:00Z', '3600', 'ghs_0123456789abcdefghij'];
 
 function tokenAnswer(random: Random, github: boolean): unknown {
   const token = random.weighted([[6, 'ghs_0123456789abcdefghij'], [1, 'short'], [1, 'a\r\nb0123456789abcdef'], [1, 'é'.repeat(20)]]);
@@ -190,7 +198,9 @@ function tokenAnswer(random: Random, github: boolean): unknown {
     [1, () => random.pick(['2020-01-01T00:00:00Z', '+275760-09-13T00:00:00.000Z', '0', 'x', '3600', '9999999999'])],
     [2, () => random.pick([0, -1, 1.5, 2 ** 53, 2 ** 53 - 1, 1e308, 9_999_999_999, Number.MAX_SAFE_INTEGER])],
   ])();
-  return github ? { token, expires_at: expiry, permissions: {} } : { access_token: token, token_type: 'Bearer', expires_in: expiry, error: random.chance(0.2) ? random.pick(['invalid_client', 'Bad Code', 'x'.repeat(80)]) : undefined };
+  if (github) return { token, expires_at: expiry, permissions: {} };
+  const scope = random.chance(0.5) ? { scope: random.pick(['openid offline_access resource.invoke chatgpt.tokens.use.direct', 'openid', 'resource.invoke', '']), refresh_token: random.chance(0.8) ? token : random.pick(['', 'short', 7]) } : {};
+  return { access_token: token, token_type: 'Bearer', expires_in: expiry, error: random.chance(0.2) ? random.pick(['invalid_client', 'invalid_grant', 'Bad Code', 'x'.repeat(80)]) : undefined, ...scope };
 }
 
 /**
@@ -202,7 +212,8 @@ const exchange: Target = {
   name: 'egress.exchange',
   about: "a token endpoint's answer to the proxy",
   generate: (random) => {
-    const github = random.chance(0.5);
+    const kind = random.pick(['github', 'oauth', 'chatgpt'] as const);
+    const github = kind === 'github';
     const status = random.weighted([[8, github ? 201 : 200], [1, random.pick([200, 201, 401, 403, 404, 422, 500])]]);
     const answer = tokenAnswer(random, github);
     const body = random.weighted<() => string>([
@@ -211,18 +222,21 @@ const exchange: Target = {
       [2, () => mutateText(random, JSON.stringify(answer), TOKEN_WORDS.map((word) => JSON.stringify(word)))],
       [1, () => JSON.stringify(randomJson(random, 3)) ?? 'null'],
     ])();
-    return `${github ? 'github' : 'oauth'} ${status}\n${body}`;
+    return `${kind} ${status}\n${body}`;
   },
   check: (input) => {
     const text = textInput(input);
-    const match = /^(github|oauth) (\d{1,3})\n/.exec(text);
+    const match = /^(github|oauth|chatgpt) (\d{1,3})\n/.exec(text);
     if (match === null) return;
-    const answered = exchangeToken(match[1] === 'github' ? GITHUB : OAUTH, Number(match[2]), encoder.encode(text.slice(match[0].length)), RECEIVED_AT);
+    const answered = exchangeToken(match[1] === 'github' ? GITHUB : match[1] === 'chatgpt' ? CHATGPT : OAUTH, Number(match[2]), encoder.encode(text.slice(match[0].length)), RECEIVED_AT);
     if (!answered.ok) {
       holds(typeof answered.error === 'string', () => `a refusal that is not a reason: ${String(answered.error)}`);
       return;
     }
-    const token = answered.value;
+    const token = answered.value.token;
+    const next = answered.value.nextInput;
+    holds(match[1] === 'chatgpt' || next.kind === 'None', () => 'a credential whose input is never replaced was given a replacement');
+    if (next.kind === 'Some') holds(next.value.length >= MIN_MINTED_TOKEN_LENGTH && isHeaderValue(next.value), () => `a replacement that cannot be looked for: ${JSON.stringify(next.value)}`);
     holds(token.value.length >= MIN_MINTED_TOKEN_LENGTH && isHeaderValue(token.value), () => `a token that cannot be carried or looked for: ${JSON.stringify(token.value)}`);
     holds(Number.isSafeInteger(token.expiresAt) && token.expiresAt > RECEIVED_AT, () => `a token that expires at ${token.expiresAt}, received at ${RECEIVED_AT}`);
   },

@@ -273,6 +273,36 @@ records each request for one. A GitHub App installation token for one repository
 `clientSecret`, `clientAuthentication` (`Basic` or `Body`), `scopes` and `unstatedLifetimeMs`. No rule
 may let a role reach a credential's token endpoint, and no binding may name what it is minted from.
 
+### OpenAI models on a ChatGPT plan
+
+With a ChatGPT plan that allows it, the OpenAI models can be paid for by the plan in place of an API
+key (OpenAI's Sign in with ChatGPT, [DESIGN 24.3](DESIGN.md#243-secrets-e4-to-e7)). Sign in once, on
+the machine that runs the session:
+
+```bash
+node packages/hosts/host-node/src/cli/cli.ts login chatgpt --sign-in ~/.config/fwa/chatgpt-sign-in.json
+```
+
+It prints an address to open in a browser. Sign in to ChatGPT there and allow the application to use
+your plan (token sharing); the browser returns to `http://127.0.0.1:1455/auth/callback`, or, when it
+runs on another machine, paste the address it ends at into the terminal (`--port` moves the
+listener). The sign-in is kept in the file, mode 600; keep it outside every session directory. The
+command prints the client ID OpenAI issued. Put it, and the file, in the configuration, as
+`examples/config.chatgpt.json` does:
+
+```json
+"credentials": [{ "kind": "ChatGptSignIn", "id": "chatgpt", "clientId": "<the client ID>",
+                  "signIn": "chatgpt-sign-in", "handOut": { "kind": "Never" } }]
+"signIns": [{ "id": "chatgpt-sign-in", "file": "/home/you/.config/fwa/chatgpt-sign-in.json" }]
+```
+
+The binding for `api.openai.com` names `chatgpt` where it would name the API key. The egress proxy
+renews the access token from the sign-in, about hourly, and rewrites the file with the refresh token
+OpenAI replaces it with. A session whose sign-in is missing or was issued another client ID does
+not start, and says why. `logout chatgpt --sign-in <file>` revokes the sign-in at OpenAI when
+OpenAI's discovery document names where, and removes the file. What the session spends is still
+counted at the model's API prices, against the budgets; the plan's own limits are OpenAI's to apply.
+
 A program that must hold the token itself gets it when the credential says
 `"handOut": { "kind": "ToRoles", "roles": ["implementer"] }` and the role has the `credential_token`
 tool. The token lives at most an hour; a stored secret is never handed out. The agent may then send

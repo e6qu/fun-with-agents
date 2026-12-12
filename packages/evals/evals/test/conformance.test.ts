@@ -15,7 +15,7 @@ import process from 'node:process';
 import { after, test } from 'node:test';
 import { WorkspacePath, none, some } from '@fwa/core';
 import { generatePrelude } from '@fwa/codemode';
-import { ZERO_USAGE, createCredentialMint, createEgressProxy, environmentSecrets, fetchTransport, relayEgressProxy, relayHandler } from '@fwa/egress';
+import { ZERO_USAGE, createCredentialMint, keepNowhere, createEgressProxy, environmentSecrets, fetchTransport, relayEgressProxy, relayHandler } from '@fwa/egress';
 import type { EgressProxy } from '@fwa/egress';
 import { createHookRunner } from '@fwa/ext';
 import { openNodeSqlStore } from '@fwa/facts/node';
@@ -158,7 +158,7 @@ run(
       parameters: decisionsConfig.egress,
       secrets: environmentSecrets(decisionsConfig.secrets.names, decisionKeys),
       transport: fetchTransport(service),
-      mint: createCredentialMint({ transport: fetchTransport(service), now: Date.now }),
+      mint: createCredentialMint({ transport: fetchTransport(service), now: Date.now, keep: keepNowhere }),
       initialUsage: { session: ZERO_USAGE, perRole: [] }, handedOut: [],
     });
     const [configured] = decisionsConfig.decisions.services;
@@ -174,7 +174,7 @@ const directProxy = (world: EgressWorld): ReturnType<typeof createEgressProxy> =
     parameters: world.parameters,
     secrets: world.secrets,
     transport: fetchTransport(world.network),
-    mint: createCredentialMint({ transport: fetchTransport(world.network), now: Date.now }),
+    mint: createCredentialMint({ transport: fetchTransport(world.network), now: Date.now, keep: keepNowhere }),
     initialUsage: world.initialUsage,
     handedOut: [],
   });
@@ -189,7 +189,7 @@ run(
       parameters: world.parameters,
       secrets: world.secrets,
       transport: fetchTransport(world.network),
-      mint: createCredentialMint({ transport: fetchTransport(world.network), now: Date.now }),
+      mint: createCredentialMint({ transport: fetchTransport(world.network), now: Date.now, keep: keepNowhere }),
       appOrigin: RELAY_APP,
       token: RELAY_TOKEN,
       maxRequestBytes: 1_000_000,

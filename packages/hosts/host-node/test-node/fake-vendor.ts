@@ -5,11 +5,47 @@
 // not, as the vendor would; each streams when the call asks for it. The
 // answer's text says the key back, so that a test can see it is redacted.
 // Each call is announced on standard error. Nothing else is reached.
+//
+// OpenAI's sign-in endpoint is here too, for a ChatGPT sign-in (24.4): with
+// FWA_FAKE_CHATGPT_CLIENT and FWA_FAKE_CHATGPT_REFRESH set, it renews the
+// sign-in that holds that refresh token, replacing it each time as OpenAI
+// does, and the Responses API takes the access token it gave last; it gives a
+// first sign-in's tokens for a code `code-<nonce>`, so that the ID token
+// names the nonce the sign-in sent.
 
 import process from 'node:process';
 
 const ANTHROPIC_KEY = process.env['FWA_FAKE_ANTHROPIC_KEY'];
 const OPENAI_KEY = process.env['FWA_FAKE_OPENAI_KEY'];
+const CHATGPT_CLIENT = process.env['FWA_FAKE_CHATGPT_CLIENT'];
+const PLAN_SCOPE = 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct';
+let chatgptRefresh = process.env['FWA_FAKE_CHATGPT_REFRESH'];
+let chatgptAccess: string | undefined;
+let chatgptIssued = 0;
+
+/** OpenAI's token endpoint for a ChatGPT sign-in: a refresh token grant, or a first sign-in's code. */
+function chatgptToken(form: URLSearchParams): Response {
+  const refused = (error: string): Response => new Response(JSON.stringify({ error }), { status: 400, headers: { 'content-type': 'application/json' } });
+  if (CHATGPT_CLIENT === undefined || form.get('client_id') !== CHATGPT_CLIENT) return refused('invalid_client');
+  if (form.get('resource') !== 'https://api.openai.com/v1') return refused('invalid_target');
+  const grant = form.get('grant_type');
+  const code = form.get('code') ?? '';
+  let idToken: string | undefined;
+  if (grant === 'refresh_token') {
+    if (chatgptRefresh === undefined || form.get('refresh_token') !== chatgptRefresh) return refused('invalid_grant');
+  } else if (grant === 'authorization_code' && code.startsWith('code-') && (form.get('code_verifier') ?? '').length >= 43) {
+    const part = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString('base64url');
+    idToken = `${part({ alg: 'RS256' })}.${part({ iss: 'https://auth.openai.com', aud: CHATGPT_CLIENT, sub: 'user-fake', email: 'person@example.com', nonce: code.slice('code-'.length), exp: Math.floor(Date.now() / 1000) + 3600 })}.signature`;
+  } else {
+    return refused('unsupported_grant_type');
+  }
+  chatgptIssued += 1;
+  chatgptAccess = `at_fake_${String(chatgptIssued)}_0123456789abcdef`;
+  chatgptRefresh = `rt_fake_${String(chatgptIssued)}_0123456789abcdef`;
+  process.stderr.write(`# fake vendor: chatgpt sign-in ${grant === 'refresh_token' ? 'renewed' : 'made'}\n`);
+  const answer = { access_token: chatgptAccess, token_type: 'Bearer', expires_in: 3600, scope: PLAN_SCOPE, refresh_token: chatgptRefresh, ...(idToken === undefined ? {} : { id_token: idToken }) };
+  return new Response(JSON.stringify(answer), { status: 200, headers: { 'content-type': 'application/json' } });
+}
 
 function sse(events: readonly { readonly type: string; readonly [field: string]: unknown }[]): string {
   return events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('');
@@ -171,6 +207,7 @@ function openaiCall(stream: boolean, name: string, namespace: string | undefined
 globalThis.fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
   const request = new Request(input, init);
   const url = new URL(request.url);
+  if (url.host === 'auth.openai.com' && url.pathname === '/api/accounts/oauth/token') return chatgptToken(new URLSearchParams(await request.text()));
   const body: unknown = JSON.parse(await request.text());
   const stream = typeof body === 'object' && body !== null && 'stream' in body && body.stream === true;
   const model = typeof body === 'object' && body !== null && 'model' in body && typeof body.model === 'string' ? body.model : '';
@@ -183,8 +220,9 @@ globalThis.fetch = async (input: string | URL | Request, init?: RequestInit): Pr
   }
   if (url.host === 'api.openai.com' && url.pathname === '/v1/responses') {
     const key = request.headers.get('authorization');
-    process.stderr.write(`# fake vendor: openai ${key === `Bearer ${OPENAI_KEY}` ? 'with the key' : 'without the key'}\n`);
-    if (key !== `Bearer ${OPENAI_KEY}`) return new Response('{"error":{"message":"Incorrect API key provided"}}', { status: 401 });
+    const signedIn = chatgptAccess !== undefined && key === `Bearer ${chatgptAccess}`;
+    process.stderr.write(`# fake vendor: openai ${signedIn ? 'with the sign-in\'s token' : key === `Bearer ${OPENAI_KEY}` ? 'with the key' : 'without the key'}\n`);
+    if (key !== `Bearer ${OPENAI_KEY}` && !signedIn) return new Response('{"error":{"message":"Incorrect API key provided"}}', { status: 401 });
     return openai(stream, openaiSaid(body, key));
   }
   throw new Error(`the fake network has nothing at ${url.href}`);

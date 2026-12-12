@@ -68,6 +68,12 @@ New chunks written for a one-line edit in mid-file:
   recorded as `Exchange` requests and, where configured, handed out with `credential_token`
   (`egress/test/credentials.test.ts`). A session opened again still keeps the tokens it handed out
   from other destinations and redacts them (`evals/test/handed-out.test.ts`).
+- **Sign in with ChatGPT (24.3, 24.4)**: `fwa login chatgpt` signs in by OpenAI's authorization code
+  flow with PKCE and keeps the refresh token in a file of the user's; a `ChatGptSignIn` credential
+  has the proxy renew the OpenAI access token from it, refuse a grant without the plan's scopes, and
+  keep the refresh token that replaces it (`egress/test/chatgpt-sign-in.test.ts`,
+  `host-node/test-node/cli-chatgpt.test.ts`, `host-node/test/chatgpt-protocol.test.ts`,
+  `evals/test/chatgpt-config.test.ts`). Node host only.
 - **Claude and OpenAI** through their official SDKs.
 - **`fwa policy --config <file>` (30.7, Y2)**, a pure function (`runtime/src/config/policy-report.ts`);
   `chat` and `serve` print its summary. Every denial names its rule or missing grant
@@ -173,7 +179,8 @@ Parts that cannot yet be used alone:
 ### Examples and keys
 
 - `examples/` is written by `scripts/write-examples.ts` from the tests' builder. The model in
-  `config.openai.json` (`gpt-5.2`) has never been called.
+  `config.openai.json` (`gpt-5.2`) has never been called. `config.chatgpt.json` is the same paid
+  for by a ChatGPT plan; its client ID is a placeholder for the one `fwa login chatgpt` prints.
 - No suite needs a key: tests use a scripted model or a stand-in vendor. What needs one is
   [deferred](#milestones).
 
@@ -517,9 +524,18 @@ How installs resolve, from the Pyodide lock and a package index, and editable in
 ### Egress and the proxy
 
 - **A missing bound secret is a typed denial** (`SecretUnavailable`), not retried.
-- **Minted credentials are GitHub App installations and OAuth client credentials only.** No
-  refresh-token grant (it needs a person once, and a stored token that lives on), no request
+- **Minted credentials are GitHub App installations, OAuth client credentials and a ChatGPT
+  sign-in.** The only refresh-token grant is the ChatGPT sign-in's, whose refresh token a person
+  makes once with `fwa login chatgpt` and the Node host keeps in a file it rewrites. No request
   signing (AWS SigV4 and the like), and no token attached as a query parameter.
+- **The ChatGPT sign-in has not been tried against OpenAI.** OpenAI's documentation of it
+  (developers.openai.com/siwc) could not be reached from where it was built; the protocol was read
+  from implementations that follow it (Eclipse Theia's `@theia/ai-chatgpt`, AgentScope's QwenPaw,
+  Builder.io's agent-native), which agree on the endpoints, the bootstrap client ID, the scopes and
+  the `resource` parameter. It is tested against a scripted OpenAI. Whether the preview restricts
+  the Responses API requests the OpenAI adapter makes (encrypted reasoning, `store: false`) is not
+  known. The ID token's signature is not checked (it comes from the token endpoint over TLS).
+  Spend is counted at API prices against the budgets, though the plan pays.
 - **Tokens are tested against a fake GitHub and token endpoint**, not the real ones: the JSON Web
   Token is checked with the key's public half, and the request shapes against GitHub's and RFC
   6749's documentation.

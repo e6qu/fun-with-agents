@@ -2,7 +2,7 @@
 // parsed elsewhere; these are the assumptions the proxy's code rests on, and a
 // proxy is not created from parameters that break one.
 
-import { HANDED_OUT_MAX_LIFETIME_MS, absurd, credentialInputs, credentialTokenEndpoint } from '@fwa/core';
+import { CHATGPT_BOOTSTRAP_CLIENT_ID, HANDED_OUT_MAX_LIFETIME_MS, absurd, credentialInputs, credentialTokenEndpoint } from '@fwa/core';
 import type { BindingScope, EgressParameters, HostName, MintedCredential, RoleName, RulePath, SecretBinding, SecretId } from '@fwa/core';
 import { roleBudget } from './budget.ts';
 import { CONNECTION_HEADERS, isHeaderName, isHeaderValue, sameHeaderName } from './headers.ts';
@@ -64,11 +64,13 @@ const GITHUB_NAME = /^[A-Za-z0-9._-]+$/;
 const GITHUB_PERMISSION = /^[a-z_]+$/;
 const DECIMAL_ID = /^[1-9][0-9]*$/;
 const OAUTH_SCOPE = /^[\x21\x23-\x5b\x5d-\x7e]+$/;
+/** A client ID OpenAI issues: what other implementations of the sign-in accept as one. */
+const CLIENT_ID = /^[A-Za-z0-9._-]{1,256}$/;
 
 /** What is wrong with one credential's own settings. */
 function credentialProblems(credential: MintedCredential): readonly string[] {
   const problems: string[] = [];
-  const lifetime = credential.kind === 'GitHubAppInstallation' ? HANDED_OUT_MAX_LIFETIME_MS : credential.unstatedLifetimeMs;
+  const lifetime = credential.kind === 'OAuthClientCredentials' ? credential.unstatedLifetimeMs : HANDED_OUT_MAX_LIFETIME_MS;
   switch (credential.kind) {
     case 'GitHubAppInstallation': {
       if (credential.appId.trim() !== credential.appId || credential.appId === '' || !isHeaderValue(credential.appId)) problems.push('appId must be the App\'s ID or client ID, with no spaces');
@@ -90,6 +92,12 @@ function credentialProblems(credential: MintedCredential): readonly string[] {
         if (!OAUTH_SCOPE.test(scope)) problems.push(`"${scope}" is not an OAuth scope token`);
       }
       if (credential.unstatedLifetimeMs < 1_000) problems.push('unstatedLifetimeMs must be at least a second');
+      break;
+    }
+    case 'ChatGptSignIn': {
+      if (!CLIENT_ID.test(credential.clientId) || credential.clientId === CHATGPT_BOOTSTRAP_CLIENT_ID) problems.push('clientId must be the client ID `fwa login chatgpt` printed');
+      // The token spends the person's plan: it stays in the proxy, where the rules and budgets bound what it is used for.
+      if (credential.handOut.kind !== 'Never') problems.push('a ChatGPT sign-in\'s token is never handed out: handOut must be Never');
       break;
     }
     default:
