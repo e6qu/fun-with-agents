@@ -711,7 +711,6 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
       if (draft.plan !== undefined) draft.plan = { ...draft.plan, workflow: some(event.workflow), released: [...draft.plan.released, ...event.tasks] };
       return;
     case 'spawn': {
-      // The card that asked for the child is named by it, now that it has an id.
       // The line that asked for the child links to it, now that it has an id; a child with no such line is said on its own.
       const call = event.what === 'Agent' ? 'Spawn' : 'SpawnWorkflow';
       const asking = draft.items.findLastIndex((item) => item.kind === 'Tool' && item.call === call && item.agent === '' && item.status !== 'Failed');

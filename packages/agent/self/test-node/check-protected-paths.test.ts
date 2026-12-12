@@ -13,7 +13,6 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const SCRIPT = resolve(root, 'scripts/check-protected-paths.ts');
-// Made up.
 const TOKEN = 'ci-token-for-tests-41d7';
 
 interface ListedFile {

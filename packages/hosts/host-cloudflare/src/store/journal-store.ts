@@ -97,7 +97,7 @@ export function openJournaledStore(storage: DurableStorage): JournaledStore {
     sql.exec(`INSERT INTO ${JOURNAL} (statement) VALUES (?)`, statement).toArray();
   };
 
-  /** The undo record that the next journal row will be, as SQL evaluated inside a trigger. */
+  /** The `seq` the next journal row will have, as SQL evaluated inside a trigger. */
   const NEXT_SEQ = `(SELECT coalesce(max(seq), 0) + 1 FROM ${JOURNAL})`;
 
   /** Makes the shadow table and the three triggers that journal every change to `table`. */

@@ -38,8 +38,6 @@ export const NODE_FS: string = String.raw`function (require, sandbox) {
     return simple;
   }
 
-  // --- stats and entries -----------------------------------------------------------
-
   function Stats(info) {
     var type = info.kind === 'Directory' ? 0o040000 : 0o100000;
     this.dev = 0; this.ino = 0; this.mode = type | info.mode; this.nlink = 1; this.uid = 0; this.gid = 0; this.rdev = 0;
@@ -75,8 +73,6 @@ export const NODE_FS: string = String.raw`function (require, sandbox) {
     var listed = host('list', [at], 'scandir', at).entries;
     return listed.slice().sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; });
   }
-
-  // --- the synchronous functions -------------------------------------------------------
 
   var fs = {};
   fs.readFileSync = function (file, options) {
@@ -276,8 +272,6 @@ export const NODE_FS: string = String.raw`function (require, sandbox) {
   Object.keys(UNAVAILABLE).forEach(function (name) {
     fs[name + 'Sync'] = sandbox.unavailable('fs.' + name + 'Sync', UNAVAILABLE[name]);
   });
-
-  // --- callbacks and promises, over the synchronous functions ------------------------------
 
   var promises = {};
   Object.keys(fs).forEach(function (name) {

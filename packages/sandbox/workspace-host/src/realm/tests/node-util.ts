@@ -47,8 +47,6 @@ export const NODE_UTIL: string = String.raw`function (require, sandbox) {
     types['is' + name] = function (v) { return typeof globalThis[name] === 'function' && v instanceof globalThis[name]; };
   });
 
-  // --- inspect ------------------------------------------------------------------------
-
   var IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
   function quote(text) {
     var q = text.indexOf("'") < 0 ? "'" : text.indexOf('"') < 0 ? '"' : text.indexOf('\u0060') < 0 ? '\u0060' : "'";
@@ -244,8 +242,6 @@ export const NODE_UTIL: string = String.raw`function (require, sandbox) {
   inspect.colors = {};
   inspect.styles = {};
 
-  // --- format ---------------------------------------------------------------------------
-
   function formatWithOptions(options, first) {
     var args = Array.prototype.slice.call(arguments, 1);
     var out = '';
@@ -289,8 +285,6 @@ export const NODE_UTIL: string = String.raw`function (require, sandbox) {
     return out;
   }
   function format() { return formatWithOptions.apply(null, [{}].concat(Array.prototype.slice.call(arguments))); }
-
-  // --- functions --------------------------------------------------------------------------
 
   function promisify(original) {
     if (typeof original !== 'function') throw sandbox.typeError('ERR_INVALID_ARG_TYPE', 'The "original" argument must be of type function. Received ' + sandbox.describeType(original));

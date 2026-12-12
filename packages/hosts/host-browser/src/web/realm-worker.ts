@@ -175,7 +175,7 @@ async function main(init: RealmInit, appOrigin: string, kept: Option<Kept>, dire
   const workspaceMount = wire.workspacePath.read(init.workspaceMount, 'workspaceMount');
   if (!sitePackages.ok || !workspaceMount.ok) throw new Error('options: the mount paths are not workspace paths');
 
-  // The realm writes no signals (31): what SQLite prints goes to this Worker's console, as it did.
+  // The realm writes no signals (31): what SQLite prints goes to this Worker's console.
   const sqliteLog = { info: (text: string) => console.log(`[sqlite] ${text}`), warn: (text: string) => console.warn(`[sqlite] ${text}`) };
   const memory = opaque ? await openSqliteInMemory({ wasm: init.sqliteWasm, log: sqliteLog, image: kept.kind === 'Some' ? kept.value.stored : none }) : undefined;
   const db = memory !== undefined ? memory.db : (await openSqlitePool({ wasm: init.sqliteWasm, name: 'fwa-workspace', files: 4, log: sqliteLog })).open('workspace.sqlite');

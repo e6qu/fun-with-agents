@@ -140,8 +140,6 @@ function base64UrlJson(part: string | undefined): unknown {
   return JSON.parse(Buffer.from(part ?? '', 'base64url').toString('utf8'));
 }
 
-// ---- scopes ----------------------------------------------------------------
-
 test('a binding with a scope covers only the methods and paths it names', () => {
   const bindings = [appBinding];
   assert.equal(selectBinding(bindings, CODER, 'GET', url('https://api.github.com/repos/acme/app/issues')).kind, 'Some');
@@ -176,8 +174,6 @@ test('two bindings of one host and role are ambiguous only where their scopes me
   assert.ok(unnormal.some((problem) => problem.kind === 'ScopePathNotNormalised'));
 });
 
-// ---- parameter checks ------------------------------------------------------
-
 test('credentials that could not be minted, or that an agent could mint itself, are refused', () => {
   const kinds = (overrides: Partial<EgressParameters>): readonly string[] => checkEgressParameters(minting(overrides)).map((problem) => problem.kind);
   assert.deepEqual(kinds({}), []);
@@ -193,8 +189,6 @@ test('credentials that could not be minted, or that an agent could mint itself, 
   assert.ok(kinds({ bindings: [appBinding, modelBinding] }).includes('UnusedCredential'));
   assert.ok(kinds({ credentials: [{ ...gitHubApp, handOut: { kind: 'ToRoles', roles: [CODER, REVIEWER] } }, issuer()] }).includes('HandedOutUnbound'));
 });
-
-// ---- outbound scanning (E6) -------------------------------------------------
 
 test('a secret written in hexadecimal is found, in either case', () => {
   const hex = Buffer.from('sk-model-0123456789abcdefABCDEF').toString('hex');
@@ -222,8 +216,6 @@ test('a handed-out token may go to the model and where its bindings take it, and
   assert.equal(mayCarry(minting({ credentials: [{ ...gitHubApp, handOut: { kind: 'Never' } }, issuer()] }), model, APP), false);
   assert.equal(mayCarry(p, model, secretId('model-key')), false);
 });
-
-// ---- GitHub App installation tokens ----------------------------------------
 
 test('a GitHub App key in PKCS #1 is wrapped as PKCS #8 for WebCrypto', async () => {
   const wrapped = pkcs8Of(APP_KEY);
@@ -346,8 +338,6 @@ test('a token in a response that says it has expired, or that is too short to lo
   assert.ok(!broken.ok);
 });
 
-// ---- OAuth client credentials ----------------------------------------------
-
 test('client credentials go in Basic, form-encoded, or in the body, and the body form is counted without the secret', () => {
   const basic = exchangeRequest(issuer(), ISSUER_SECRET, '');
   const authorization = header(basic.headers, 'authorization') ?? '';
@@ -382,8 +372,6 @@ test('a request covered by an OAuth credential carries its token', async () => {
   assert.equal(w.sent[0]?.url, 'https://auth.example.com/oauth/token');
   assert.equal(header(w.sent[1]?.headers ?? [], 'authorization'), 'Bearer oauth-token-0123456789');
 });
-
-// ---- hand-out (24.3) ---------------------------------------------------------
 
 test('a minted token is handed out to the roles the configuration names, and nothing else is', async () => {
   const w = world(echoAuthorization);
@@ -421,8 +409,6 @@ test('a token that lives longer than an hour is not handed out', async () => {
   assert.equal((await skewed.proxy.handOut({ caller, role: CODER, credential: APP }, never)).kind, 'HandedOut');
 });
 
-// ---- partial responses (E7) ------------------------------------------------
-
 test('a range is not asked for with a secret, and a partial response to a request that carried one is refused', async () => {
   const w = world(() => ({ status: 206, body: 'ghs_min' }));
   const outcome = await w.proxy.request(request('GET', 'https://api.github.com/repos/acme/app/x', { headers: [{ name: 'Range', value: 'bytes=0-6' }, { name: 'If-Range', value: '"etag"' }] }), never);
@@ -436,8 +422,6 @@ test('a range is not asked for with a secret, and a partial response to a reques
   assert.ok(ranged.kind === 'Responded' && ranged.response.status === 206);
   assert.equal(header(plain.sent[0]?.headers ?? [], 'range'), 'bytes=0-3');
 });
-
-// ---- the relay (24.4) ------------------------------------------------------
 
 test('through the relay a token is handed out, its request recorded on the agent\'s side, and shared with later calls', async () => {
   const unobserved: RelayObserver = { now: () => 0, refused: () => undefined, record: () => undefined };

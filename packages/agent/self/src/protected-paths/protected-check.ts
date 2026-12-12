@@ -5,7 +5,7 @@
 // A pull request the agent's own account opened may change only what the agent
 // may write (the agent-writable list, less the protected paths): anything else
 // fails it. Anyone else's pull request that touches a protected path is
-// labelled and needs the owner, as before.
+// labelled and needs the owner.
 
 import type { ProtectedEntry } from './protected-paths.ts';
 import type { WritableEntry } from './agent-writable.ts';

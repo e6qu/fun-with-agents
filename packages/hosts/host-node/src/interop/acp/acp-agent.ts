@@ -30,7 +30,6 @@ import { argumentsJson, payloadText } from '../payload-json.ts';
 import type { Json } from '../payload-json.ts';
 import type { NodeSession } from '../../session/open-session.ts';
 
-/** The ACP protocol version this agent speaks. */
 export const ACP_PROTOCOL_VERSION = 1;
 
 /** The methods this agent does not take, each with why: the message of the "method not found" answer. */

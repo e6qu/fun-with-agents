@@ -139,7 +139,7 @@ test('21.4: a close reason of characters outside the BMP is cut between code poi
 
 test('21.4: a message in more fragments than the server takes ends the connection at once, however small the fragments (second review, W1)', () => {
   // Zero-length continuation frames cost six bytes each on the wire and add nothing
-  // to the size the limit counts. Before the limit on fragments, 80 000 of them
+  // to the size the limit counts. Without the limit on fragments, 80 000 of them
   // (480 KB, sent before Hello) held the event loop for over 20 seconds, since each
   // fragment copied the list of those before it.
   const empty = clientFrame(0x0, new Uint8Array(0), { fin: false });

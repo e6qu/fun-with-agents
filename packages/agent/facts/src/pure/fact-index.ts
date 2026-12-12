@@ -43,8 +43,6 @@ export interface FactIndex extends FactById {
   search(terms: SearchTerms, scope: FactScope): Iterable<Fact>;
 }
 
-// --- text search ----------------------------------------------------------------
-
 /** One lower-case word of letters and digits. */
 export type SearchTerm = Brand<string, 'SearchTerm'>;
 
@@ -116,8 +114,6 @@ export function nodeMatches(node: GraphNode, terms: SearchTerms): boolean {
   return terms.every((term) => words.some((word) => word.startsWith(term)));
 }
 
-// --- an index over an array -------------------------------------------------------
-
 function* select(facts: readonly Fact[], scope: FactScope, keep: (fact: Fact) => boolean): Iterable<Fact> {
   for (const fact of facts) {
     if (inScope(fact, scope) && keep(fact)) yield fact;
@@ -156,8 +152,6 @@ export function arrayFactIndex(facts: readonly Fact[]): FactIndex {
       select(facts, scope, (fact) => nodeMatches(fact.triple.subject, terms) || nodeMatches(fact.triple.object, terms)),
   };
 }
-
-// --- several indexes read as one ----------------------------------------------------
 
 function* chain(parts: readonly (() => Iterable<Fact>)[]): Iterable<Fact> {
   const seen = new Set<FactId>();

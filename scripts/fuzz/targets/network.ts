@@ -10,8 +10,6 @@ import type { Target } from '../harness.ts';
 import { mutateJson, mutateText, nestText, randomJson, randomText } from '../mutate.ts';
 import type { Random } from '../random.ts';
 
-// --- URLs and redirects ---------------------------------------------------------------------
-
 const URL_PIECES = ['https://', 'HTTPS://', 'http://', '//', '/', '..', '.', '%2e', '%2E', '%2f', '%5c', '%3B', ';', '?', '#', '@', ':443', ':80', '%41', '%7e', '%00', '%', '%zz', 'api.example.com', 'example.com', '127.0.0.1', '0x7f.1', '[::1]', 'a', 'b', '~', '!', "'", '(', ')', '*', '+', ',', '=', '&', '$'];
 
 function urlText(random: Random): string {
@@ -76,8 +74,6 @@ const urls: Target = {
     }
   },
 };
-
-// --- MCP --------------------------------------------------------------------------------------
 
 const MCP_WORDS = ['jsonrpc', '2.0', 'id', 'result', 'error', 'code', 'message', 'data', 'tools', 'name', 'description', 'inputSchema', 'outputSchema', 'properties', 'type', 'string', 'integer', 'boolean', 'x-mcp-header', 'content', 'text', 'isError', 'structuredContent', 'resultType', 'complete', 'input_required', 'nextCursor', 'supportedVersions', 'protocolVersion', '2026-07-28', '2025-06-18', 'supported'];
 

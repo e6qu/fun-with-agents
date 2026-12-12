@@ -1,12 +1,5 @@
-// The reader's shells in the bottom panel of the web client as `fwa serve`
-// sends it (design 32.5, D58, D59), driven in Chromium (or the engine FWA_BROWSER names) against a real server:
-// Ctrl+` opens the panel on a shell and gives the focus back when it closes;
-// two shells keep their own directories and variables; Up steps back through
-// a shell's commands; Ctrl+C stops a command the shell cannot hear; a shell is
-// renamed and closed; a reload shows each shell's history again; a shell runs
-// while the agent works, and nothing typed in it reaches the model; a shell
-// opened while the conversation moves is the one shown. With
-// "userShell" off, the panel says why.
+// The reader's shells in the bottom panel of the web client as `fwa serve` sends it (design 32.5, D58, D59),
+// driven in Chromium (or the engine FWA_BROWSER names) against a real server.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';

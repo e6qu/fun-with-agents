@@ -99,7 +99,6 @@ export async function session(directory: string, config: string, messages: reado
   return { stops, events, timings };
 }
 
-/** The text of each tool result in the log, in order. */
 export function toolResults(events: SessionRun['events']): string[] {
   return events.flatMap((event) => {
     if (event.kind !== 'tool_result') return [];

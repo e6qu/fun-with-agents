@@ -59,8 +59,6 @@ export function objectId(type: ObjectType, content: Uint8Array): ObjectId {
   return objectIdOfBytes(hasher.digest());
 }
 
-// --- trees -----------------------------------------------------------------------
-
 /**
  * What a tree entry is. `Link` is a symbolic link, whose blob holds the target;
  * `Submodule` names a commit of another repository, which is not in this one.
@@ -177,8 +175,6 @@ export function encodeTree(entries: readonly TreeEntry[]): Uint8Array {
   }
   return concatBytes(parts);
 }
-
-// --- commits ---------------------------------------------------------------------
 
 export interface Identity {
   readonly name: string;

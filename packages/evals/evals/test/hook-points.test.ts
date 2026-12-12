@@ -76,8 +76,6 @@ function hookVerdicts(events: readonly AgentEvent[], hook: string): HookVerdictE
   return events.flatMap((event) => (event.kind === 'hook_verdict' && event.hook.hook === hook ? [event] : []));
 }
 
-// --- the new points --------------------------------------------------------------------------
-
 const NO_KEYS = program(
   'no-keys',
   ['UserPromptSubmit'],
@@ -196,8 +194,6 @@ test('26.4: an AfterCompaction hook runs once the new epoch has started, and wha
   }
 });
 
-// --- matchers --------------------------------------------------------------------------------
-
 test('26.4: a hook matches tools by exact name or glob, roles and hosts, and the core checks the match', async () => {
   const deny = "return { kind: 'Deny', reason: 'matched' };";
   const hooks = [
@@ -240,8 +236,6 @@ test('26.4: a hook matches tools by exact name or glob, roles and hosts, and the
     await opened.workspace.terminate();
   }
 });
-
-// --- rewriting a call --------------------------------------------------------------------------
 
 /** Moves a note into /workspace/notes/, or to where `target` says. */
 function mover(target: string): object {
@@ -353,8 +347,6 @@ test('D51, H7: a crash around a rewrite gives the same rewritten call after the 
     }
   }
 });
-
-// --- command hooks ------------------------------------------------------------------------------
 
 test('D52: a command hook runs in the realm as the agent: exit 0 allows and what it prints is context, exit 2 denies with its stderr, another status is a failed hook (H4)', async () => {
   const writes = { ...ANY_FILTER, tools: { kind: 'Only', values: ['write_file'] } };

@@ -44,8 +44,7 @@ export interface WebClientStart {
   readonly tokenSource: string;
 }
 
-// --- the token (kept for the tab, never in the address once read) ------------------------------------
-
+/** The token is kept for the tab, and taken out of the address once read. */
 function takeToken(): string | undefined {
   const fragment = new URLSearchParams(location.hash.startsWith('#') ? location.hash.slice(1) : '');
   const given = fragment.get('token');

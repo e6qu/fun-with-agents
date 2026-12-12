@@ -36,8 +36,6 @@ export function among<T>(codecs: FieldCodecs<T>): Codec<T> {
   };
 }
 
-// --- what the host answers --------------------------------------------------------------
-
 export interface CommitAnswer {
   readonly sha: string;
   readonly tree: { readonly sha: string };
@@ -70,8 +68,6 @@ export interface HostError {
 
 /** What the host sends with a status that is not a success. */
 export const hostError: Codec<HostError> = deferred(() => among<HostError>({ message: string }));
-
-// --- what is sent to the host -------------------------------------------------------------
 
 export interface BlobRequest {
   readonly content: string;
@@ -147,8 +143,7 @@ export interface PullRequestRequest {
 
 export const pullRequestRequest: Codec<PullRequestRequest> = deferred(() => fields<PullRequestRequest>({ title: string, head: string, base: string, body: string }));
 
-// --- redaction of JSON on its way out (X6) ---------------------------------------------------
-
+// JSON is redacted on its way out (X6).
 function redactValue(value: unknown, redact: (text: string) => string): unknown {
   if (typeof value === 'string') return redact(value);
   if (Array.isArray(value)) return value.map((item: unknown) => redactValue(item, redact));

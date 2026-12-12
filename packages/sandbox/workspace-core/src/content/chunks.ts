@@ -7,8 +7,7 @@
 //
 // Every file's chunks are exactly what `chunkLengths` makes of its content:
 // the content hash is computed from the chunk digests, so two files with the
-// same bytes must have the same chunks. These functions decide where chunks
-// go; the imperative shell loads, stores and releases them.
+// same bytes must have the same chunks.
 
 import { err, hashBytes, none, ok, some } from '@fwa/core';
 import type { Option, Result, Sha256 } from '@fwa/core';
@@ -130,7 +129,7 @@ function hexDigit(code: number): number {
   return code <= 57 ? code - 48 : code - 87;
 }
 
-/** The raw digest of a hash. `Sha256` is 64 lower-case hex digits by construction. */
+/** `Sha256` is 64 lower-case hex digits by construction. */
 export function digestBytes(hash: Sha256): Uint8Array {
   const out = new Uint8Array(32);
   for (let i = 0; i < 32; i++) {
@@ -179,10 +178,7 @@ export interface ChunkRow {
   readonly hash: Sha256;
 }
 
-// Reading a byte range.
-
 export interface ReadSegment {
-  /** The chunk the bytes come from. */
   readonly row: ChunkRow;
   /** Where in the chunk the wanted bytes start. */
   readonly chunkOffset: number;
@@ -207,8 +203,6 @@ export function planRead(rows: readonly ChunkRow[], offset: number, length: numb
   }
   return segments;
 }
-
-// Replacing a whole file.
 
 export interface ReplacePlan {
   readonly size: number;
@@ -243,8 +237,6 @@ export function planReplace(chunking: Chunking, existing: readonly ChunkRow[], c
   const drop = existing.filter((row) => !unchanged.has(row.start));
   return { size: content.length, hash: contentHash(hashes), put, drop };
 }
-
-// Re-chunking after writes in place.
 
 /** A run of bytes, `[start, end)`. */
 export interface Span {

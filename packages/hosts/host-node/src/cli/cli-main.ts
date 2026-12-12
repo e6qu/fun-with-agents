@@ -1,5 +1,4 @@
-// The command line (M5 lists the CLI; this is its first form): run one prompt,
-// chat, print a session's log, keep and list records about the agent itself
+// The command line (M5): run one prompt, chat, print a session's log, keep and list records about the agent itself
 // (18.1), or report what its decision models were asked (27.6). It is one
 // client of the session, like any other.
 //
@@ -451,7 +450,6 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
   return { kind: 'Line', line: { ...base, command, rest, files, output: values.events === undefined ? 'Prose' : 'JsonLines' } };
 }
 
-/** All of standard input, as text. */
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);

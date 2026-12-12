@@ -17,7 +17,6 @@ import { compileQuickJsNow } from '@fwa/wasm-tools';
 import { readHookWorkerStart } from '../messages/messages.ts';
 import { workerScope } from './worker-api.ts';
 
-/** Serves hooks in this Worker. */
 export function startHookWorker(): void {
   const self = workerScope();
   let program: Option<HookProgramOptions> = none;

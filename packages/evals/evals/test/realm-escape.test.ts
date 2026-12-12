@@ -57,7 +57,7 @@ test('M7: a program that leaves its interpreter cannot call a tool its tools obj
     opened.session.send('Run the program.', 'Next');
     await settled(opened);
     const calls = log(opened).flatMap((event) => (event.kind === 'host_call' ? [event.invocation] : []));
-    // Before the fix the call was parsed as git_fetch and run under the lead's grants.
+    // A call the program's `tools` object does not offer is not parsed as that tool, so it never runs under the lead's grants.
     for (const invocation of calls) assert.equal(invocation.kind, 'Invalid', JSON.stringify(invocation));
     assert.deepEqual(requests.filter((url) => url.includes(HOST)), [], 'nothing was sent to the repository');
   } finally {

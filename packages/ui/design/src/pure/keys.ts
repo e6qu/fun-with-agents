@@ -20,8 +20,6 @@ export function rovingIndex(count: number, current: number, key: string, orienta
   return undefined;
 }
 
-// --- trees -------------------------------------------------------------------------------------------------
-
 /** One visible row of a tree, in the order shown. */
 export interface TreeRow {
   readonly id: string;
@@ -86,8 +84,6 @@ export function treeKey(rows: readonly TreeRow[], current: string, key: string):
   }
   return NOTHING;
 }
-
-// --- graphs ------------------------------------------------------------------------------------------------
 
 /** An item of a graph, by the centre of its box. */
 export interface Placed {

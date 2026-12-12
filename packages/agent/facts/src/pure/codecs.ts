@@ -254,8 +254,6 @@ export const searchTermsCodec: Codec<SearchTerms> = {
   encode: (value) => JSON.stringify(value.join(' ')),
 };
 
-// --- the log ----------------------------------------------------------------------
-
 /** An event of the project-memory log (D32), as its row body. */
 export const factEventCodec: Codec<FactEvent> = tagged<FactEvent, 'kind'>('kind', {
   fact_asserted: {
@@ -272,8 +270,6 @@ export const factEventCodec: Codec<FactEvent> = tagged<FactEvent, 'kind'>('kind'
   fact_retracted: { seq: eventSeqCodec, at: millisCodec, fact: factIdCodec, reason: reasonTextCodec, author: authorCodec },
   predicate_registered: { seq: eventSeqCodec, at: millisCodec, predicate: predicateCodec, author: authorCodec },
 });
-
-// --- errors -----------------------------------------------------------------------
 
 export const tripleErrorCodec: Codec<TripleError> = tagged<TripleError, 'kind'>('kind', {
   UnknownPredicate: { predicate: predicateNameCodec },
@@ -312,10 +308,6 @@ export const logFaultCodec: Codec<LogFault> = tagged<LogFault, 'kind'>('kind', {
   OutOfOrder: { seq: eventSeqCodec, expected: eventSeqCodec },
 });
 
-// ==== the tools (22.4) ===============================================================
-
-// --- facts.assert -----------------------------------------------------------------
-
 export const factDraftCodec: Codec<FactDraft> = fields<FactDraft>(
   { subject: nodeCodec, predicate: predicateNameCodec, object: nodeCodec, origin: agentOriginCodec, atContent: optional(sha256Codec) },
   {
@@ -340,8 +332,6 @@ export const assertOutcomeCodec: Codec<AssertOutcome> = tagged<AssertOutcome, 'k
 // What a tool gives back (the `...OutputCodec`s) is built at its first call, not when the session opens (3.8).
 export const assertOutputCodec: Codec<AssertOutput> = deferred(() => fields<AssertOutput>({ results: list(assertOutcomeCodec) }));
 
-// --- indexer output (22.7) -----------------------------------------------------------
-
 export const tripleDraftCodec: Codec<TripleDraft> = fields<TripleDraft>({
   subject: nodeCodec,
   predicate: predicateNameCodec,
@@ -354,8 +344,6 @@ export const indexedFactsCodec: Codec<IndexedFacts> = fields<IndexedFacts>({
   contentHash: sha256Codec,
   triples: nonEmptyList(tripleDraftCodec),
 });
-
-// --- facts.retract and facts.verify ---------------------------------------------------
 
 export const retractInputCodec: Codec<RetractInput> = fields<RetractInput>(
   { fact: factIdCodec, reason: reasonTextCodec },
@@ -370,8 +358,6 @@ export const verifyInputCodec: Codec<VerifyInput> = fields<VerifyInput>(
 );
 
 export const verifyOutputCodec: Codec<VerifyOutput> = fields<VerifyOutput>({ fact: factCodec });
-
-// --- facts.query ----------------------------------------------------------------------
 
 /** A term of a pattern: a variable as the text `?name`, or a node. */
 export const termCodec: Codec<Term> = {
@@ -441,8 +427,6 @@ export const queryOutputCodec: Codec<QueryOutput> = deferred(() =>
   }),
 );
 
-// --- facts.neighbours -------------------------------------------------------------------
-
 export const neighboursInputCodec: Codec<NeighboursInput> = fields<NeighboursInput>(
   { node: nodeCodec, depth: positiveIntCodec, include: factScopeCodec, cursor: optional(queryCursorCodec) },
   { node: 'The node to look around.', depth: 'How many steps away to look.', include: includeDoc, cursor: cursorDoc },
@@ -454,8 +438,6 @@ export const neighboursOutputCodec: Codec<NeighboursOutput> = deferred(() =>
     Truncated: { facts: list(factCodec), cursor: queryCursorCodec },
   }),
 );
-
-// --- facts.path -------------------------------------------------------------------------
 
 export const pathInputCodec: Codec<PathInput> = fields<PathInput>(
   { from: nodeCodec, to: nodeCodec, predicates: nonEmptyList(predicateNameCodec), include: factScopeCodec },
@@ -474,8 +456,6 @@ export const pathOutputCodec: Codec<PathOutput> = deferred(() =>
     NotWithinDepth: { depth: positiveIntCodec },
   }),
 );
-
-// --- facts.map --------------------------------------------------------------------------
 
 export const mapInputCodec: Codec<MapInput> = fields<MapInput>(
   { root: nodeCodec, predicates: nonEmptyList(predicateNameCodec), depth: positiveIntCodec, include: factScopeCodec },
@@ -512,8 +492,6 @@ export const mapOutputCodec: Codec<MapOutput> = deferred(() =>
   }),
 );
 
-// --- facts.search -----------------------------------------------------------------------
-
 export const searchInputCodec: Codec<SearchInput> = fields<SearchInput>(
   { text: searchTermsCodec, include: factScopeCodec, cursor: optional(queryCursorCodec) },
   { text: 'Words to find in concept labels and literals. Every word must begin a word of the match.', include: includeDoc, cursor: cursorDoc },
@@ -529,8 +507,6 @@ export const searchOutputCodec: Codec<SearchOutput> = deferred(() =>
     Truncated: { hits: list(searchHitCodec), cursor: queryCursorCodec },
   }),
 );
-
-// --- facts.vocabulary and facts.register ---------------------------------------------------
 
 export const vocabularyInputCodec: Codec<VocabularyInput> = fields<VocabularyInput>({});
 

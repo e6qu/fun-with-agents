@@ -66,8 +66,6 @@ export interface Fact {
   readonly validity: Validity;
 }
 
-// --- errors -------------------------------------------------------------------
-
 /** Why a subject, predicate and object are not a triple (F2). */
 export type TripleError =
   | { readonly kind: 'UnknownPredicate'; readonly predicate: PredicateName }
@@ -109,8 +107,6 @@ export type FactError =
   /** The predicate belongs to a read-only system graph (F8). */
   | { readonly kind: 'ReadOnlyPredicate'; readonly predicate: PredicateName; readonly graph: SystemGraphName };
 
-// --- parsing a triple -----------------------------------------------------------
-
 /**
  * The one way to make a `Triple` from a subject, predicate and object: an
  * unregistered predicate, or one that does not connect these node kinds, is a
@@ -133,8 +129,6 @@ export function checkTriple(
   }
   return ok({ subject, predicate, object });
 }
-
-// --- which facts a reader sees ----------------------------------------------------
 
 /**
  * Which facts a read returns. `Current` is facts that are neither retracted
@@ -168,8 +162,6 @@ export function inScope(fact: Fact, scope: FactScope): boolean {
       return absurd(scope);
   }
 }
-
-// --- the life of a fact -------------------------------------------------------------
 
 export function initialValidity(basis: ValidityBasis, at: Millis): Validity {
   switch (basis.kind) {

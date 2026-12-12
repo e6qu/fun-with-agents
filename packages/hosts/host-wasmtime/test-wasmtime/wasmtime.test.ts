@@ -228,7 +228,7 @@ test('P5, E4 to E7 on wasmtime: a secret named with --secret reaches the egress 
   assert.deepEqual(run.stops, ['Completed']);
   // The realm has no environment: the variable is empty there.
   assert.match(toolResults(run.events)[1] ?? '', /\[\]/);
-  // The proxy was given the secret: it no longer refuses for want of it, and the request went to the transport.
+  // The proxy was given the secret: it does not refuse for want of it, and the request went to the transport.
   assert.deepEqual(run.events.filter((event) => event.kind === 'policy_denied').length, 0, JSON.stringify(run.events.filter((event) => event.kind === 'policy_denied')));
   const records = run.events.filter((event) => event.kind === 'egress_request').map((event) => JSON.stringify(event['record']));
   assert.equal(records.length, 1);

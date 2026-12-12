@@ -145,7 +145,6 @@ function crc32Update(crc: number, bytes: Uint8Array): number {
   return c >>> 0;
 }
 
-/** The size of the pieces a stored entry is handed out in. */
 const STORED_PIECE_BYTES = 256 * 1024;
 
 /**

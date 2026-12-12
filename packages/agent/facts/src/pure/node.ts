@@ -43,7 +43,6 @@ export type LiteralValue =
 export type GraphNode =
   /** A named idea the agent creates. Its label is its identity. */
   | { readonly kind: 'Concept'; readonly label: ConceptLabel }
-  /** A workspace path. */
   | { readonly kind: 'File'; readonly path: WorkspacePath }
   /** A named definition in code, within one file content (D34). */
   | { readonly kind: 'Symbol'; readonly name: SymbolName; readonly contentHash: Sha256 }

@@ -3,13 +3,11 @@
 // the protected location, from the two result logs, and only the verdict
 // leaves: two summaries of metrics and the reasons for a rejection (X12).
 // Neither names a held-out task, and neither gives a number measured on one
-// (W3 of docs/SECURITY-REVIEW.md, owner's decision of 2026-12-01): those numbers
-// come from the session log the candidate's own code wrote, so a candidate could
-// encode a held-out prompt in them. For each held-out metric the agent learns
-// only whether it stayed within its threshold or regressed; people read the
-// numbers in the result logs. The harness now measures tokens, money and time
-// itself (17.2), but a candidate still chooses what its runs send, and so
-// still steers those numbers: they stay out of the verdict.
+// (W3 of docs/SECURITY-REVIEW.md, owner's decision of 2026-12-01): a candidate
+// steers those numbers, by what its runs send and by the session log its own
+// code writes, so it could encode a held-out prompt in them. For each held-out
+// metric the agent learns only whether it stayed within its threshold or
+// regressed; people read the numbers in the result logs.
 
 import type { NonEmptyArray } from '@fwa/core';
 import type { EvaluationSummary, EvaluationVerdict, HeldOutStatus, Metric as SummaryMetric } from '@fwa/self';

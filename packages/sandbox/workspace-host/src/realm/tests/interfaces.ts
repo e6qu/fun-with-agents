@@ -15,8 +15,6 @@ export const INTERFACES: string = String.raw`function (sandbox, mocks) {
   var util = sandbox.builtin('util');
   function show(value) { return util.inspect(value, { depth: 1, breakLength: Infinity }); }
 
-  // --- .each: the rows of a table, and a test's name for each -----------------------------
-
   function rowsOf(table, values) {
     if (Array.isArray(table) && Array.isArray(table.raw)) {
       // A tagged template: a header row "a | b", then the values, row by row.
@@ -62,8 +60,6 @@ export const INTERFACES: string = String.raw`function (sandbox, mocks) {
       return util.format(directive, value);
     });
   }
-
-  // --- the functions of one runner's interface --------------------------------------------
 
   function makeInterface(flavor) {
     // (name, fn, timeout), (name, fn, options), or vitest's (name, options, fn).
@@ -164,8 +160,6 @@ export const INTERFACES: string = String.raw`function (sandbox, mocks) {
       suiteSetup: hook('before'), suiteTeardown: hook('after'), setup: hook('beforeEach'), teardown: hook('afterEach'),
     };
   }
-
-  // --- jest and vi ----------------------------------------------------------------------------
 
   var NO_MODULE_MOCKS = 'the sandbox does not replace modules; pass the dependency in, or spy on its methods with spyOn';
   var NO_FAKE_TIMERS = 'fake timers are not yet in the sandbox; its clock is virtual already, so a test that waits a minute takes no time';

@@ -13,8 +13,6 @@
 import { absurd, WorkspacePath } from '@fwa/core';
 import type { EntryInfo, FsError, Option, SyncFs, SyncFsResult } from '@fwa/core';
 
-// --- Emscripten's side, as far as this backend uses it -----------------------
-
 export interface EmscriptenNode {
   readonly id: number;
   name: string;
@@ -145,8 +143,6 @@ export interface HeapAccess {
   readonly bytes: () => Uint8Array;
 }
 
-// --- errno -------------------------------------------------------------------
-
 /** Emscripten's errno values (wasi-libc numbering), for the errors this backend raises. */
 export const ERRNO = {
   EINVAL: 28,
@@ -207,8 +203,6 @@ export function errnoOf(error: FsError): number {
       return absurd(error);
   }
 }
-
-// --- the backend -------------------------------------------------------------
 
 const S_IFREG = 0o100000;
 const S_IFDIR = 0o040000;

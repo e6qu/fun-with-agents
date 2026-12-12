@@ -262,7 +262,6 @@ function summary(s: Summary): string {
   return lines.join('\n');
 }
 
-/** Runs `npm_install` on `input`. */
 export async function runNpmInstall(input: InstallInput, host: NpmHost, call: CallContext): Promise<ToolRunOutcome> {
   const settings = host.npm.settings;
   if (settings.kind === 'Off') return denied({ kind: 'NotSupported', feature: 'npm_install with no npm registry in the configuration' });

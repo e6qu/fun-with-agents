@@ -32,8 +32,6 @@ import { answersTo, checkNames, exchange, malformed, parsed, replyOf, sameModel,
 import { decisionState } from './wire.ts';
 import type { WireAnswer } from './wire.ts';
 
-// --- what is sent ------------------------------------------------------------------------
-
 type ChoiceValue = { readonly kind: 'Text'; readonly text: string } | { readonly kind: 'Truth'; readonly truth: boolean };
 
 const choiceValue: Codec<ChoiceValue> = {
@@ -123,8 +121,6 @@ function toOpenAI(named: NamedQuestion): OpenAIQuestion {
   if (question.kind === 'YesNo') return { type: 'predicate', name: named.name, instructions: predicateInstructions(question) };
   return { type: 'choice', name: named.name, instructions: question.instructions, choices: question.options.map((option) => ({ value: { kind: 'Text', text: option.name }, description: option.description })) };
 }
-
-// --- what comes back ---------------------------------------------------------------------
 
 interface ValueProbability {
   readonly value: ChoiceValue;

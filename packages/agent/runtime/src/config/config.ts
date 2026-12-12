@@ -471,7 +471,6 @@ export interface ExtensionSettings {
   readonly extensions: ExtensionsConfig;
 }
 
-/** How `chat` tells the user a turn has ended (30.3): not at all, with the terminal's bell, or by running a command of the host's. */
 /** A package index `install` takes pure-Python wheels from (S10), or none. */
 export type PackageIndex =
   | { readonly kind: 'None' }
@@ -487,6 +486,7 @@ export interface PythonWheels {
   readonly index: PackageIndex;
 }
 
+/** How `chat` tells the user a turn has ended (30.3): not at all, with the terminal's bell, or by running a command of the host's. */
 export type TurnEndNotice = { readonly kind: 'None' } | { readonly kind: 'Bell' } | { readonly kind: 'Command'; readonly argv: NonEmptyArray<string> };
 
 /** The model-facing tools of 30.3: images, the type checker, the agent's own diff, and the notice at the end of a turn. */
@@ -745,7 +745,6 @@ export interface InjectedQuery {
 
 const recordSettings = fields<RecordSettings>({ maxAutomatic: wire.count });
 
-/** A whole number no smaller than `least`. */
 function atLeast(least: number): Codec<number> {
   return refine(
     integer,
@@ -1121,10 +1120,6 @@ function checkDelegatedEgress(config: Config): readonly string[] {
   return problems;
 }
 
-/**
- * Checks that cannot be expressed by the shape alone. `manifest` is the host's
- * own tool list (P7); the tools of MCP servers are named by the configuration itself.
- */
 /** The project's protected paths (30.1): usable patterns, roles that exist, and a hidden file hidden from every role. */
 function checkProtectedPaths(config: Config): readonly string[] {
   const problems: string[] = [];
@@ -1177,6 +1172,10 @@ export function instructionPaths(config: Config): readonly WorkspacePath[] {
   return [...config.projectInstructions, ...walked.value];
 }
 
+/**
+ * Checks that cannot be expressed by the shape alone. `manifest` is the host's
+ * own tool list (P7); the tools of MCP servers are named by the configuration itself.
+ */
 function crossCheck(config: Config, manifest: readonly ToolDescriptor[]): readonly string[] {
   const problems: string[] = [];
   const remote = config.extensions.mcp.servers.flatMap((server) => server.tools.map((tool) => tool.name));
@@ -1522,7 +1521,6 @@ function countOf(value: number): Count {
   throw new Error(`not a count: ${value}`);
 }
 
-/** The part of the configuration one agent's core is given, as data (25.2). */
 function judgeRole(config: Config): RoleDefinition {
   const found = config.roles.find((role) => role.name === config.acceptanceJudge.role);
   // `parseConfig` refuses a configuration whose judge is not in the catalogue.
@@ -1530,6 +1528,7 @@ function judgeRole(config: Config): RoleDefinition {
   return found;
 }
 
+/** The part of the configuration one agent's core is given, as data (25.2). */
 export function agentParameters(config: Config, manifest: readonly ToolDescriptor[], placement: AgentPlacement): AgentParameters {
   return {
     identity: placement.identity,

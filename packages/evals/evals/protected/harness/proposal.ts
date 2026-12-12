@@ -72,8 +72,6 @@ export function verdictCommand(args: readonly string[], command: CommandHost): n
   return 0;
 }
 
-// --- one proposal, on this machine ----------------------------------------------------------
-
 /** The git object id of a file's content, as the repository host names it. */
 export function blobId(content: Uint8Array): string {
   return createHash('sha1').update(`blob ${content.length}\u0000`).update(content).digest('hex');

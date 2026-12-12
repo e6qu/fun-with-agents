@@ -86,7 +86,7 @@ test('self_traces returns at most the spans asked for and refuses a limit outsid
     const results = toolResults(scripted.requests[2]!.items).slice(2);
     const spans = JSON.parse(results[0]!.slice('Ok: '.length));
     assert.equal(spans.length, 1);
-    // A limit of zero once read as slice(-0) and returned every span.
+    // Zero is refused, not read as slice(-0), which would return every span.
     assert.equal(results[1], 'Error: limit must be between 1 and 200');
     assert.equal(results[2], 'Error: limit must be between 1 and 200');
     assert.equal(results[3], 'Error: limit must be between 1 and 200');

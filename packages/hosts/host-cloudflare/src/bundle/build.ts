@@ -45,15 +45,12 @@ export const AGENT_FLAGS: readonly string[] = ['no_nodejs_compat'];
 /** And so does the egress Worker. */
 export const EGRESS_FLAGS: readonly string[] = ['no_nodejs_compat'];
 
-/** The directory in `out` that holds the static assets. */
 const ASSETS = 'assets';
 
 export interface BuildOptions {
-  /** Where the built Workers are written. */
   readonly out: string;
   /** The agent's Worker's entry module: the shipped one, or a test's with a scripted model. */
   readonly agentEntry: string;
-  /** The compatibility flags of the agent's Worker. */
   readonly agentFlags: readonly string[];
   /** The compiled Python packages built in, by name. Their wheels are read from `wheels`. */
   readonly pythonPackages: readonly string[];
@@ -167,7 +164,6 @@ export async function buildHost(options: BuildOptions): Promise<BuiltHost> {
   const amaro = amaroForWorkers();
   const { libraries, bundled } = await packageLibraries(options.pythonPackages, options.wheels, new TextDecoder().decode(lock), interpreter);
 
-  // The workspace Worker.
   const binaries: WorkerModule[] = [
     write('quickjs.wasm', 'wasm', quickjs),
     write('pyodide.asm.wasm', 'wasm', interpreter),

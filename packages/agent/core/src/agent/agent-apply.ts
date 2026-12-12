@@ -98,8 +98,6 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
   };
 }
 
-// --- slots ------------------------------------------------------------------
-
 export function topSlots(state: AgentState): readonly Slot[] {
   return state.phase.kind === 'AwaitingTools' ? state.phase.slots : [];
 }
@@ -143,8 +141,6 @@ function outcomeOf(stage: SlotStage): SlotOutcome {
   if (stage.kind === 'Done' || stage.kind === 'AfterHooks') return stage.outcome;
   throw new Error(`slot has no outcome in stage ${stage.kind}`);
 }
-
-// --- loop bookkeeping ----------------------------------------------------------
 
 function isPolling(parameters: AgentParameters, invocation: ToolInvocation): boolean {
   const descriptor = parameters.tools.find((tool) => tool.name === invocation.tool);
@@ -271,8 +267,6 @@ const noneUnseen: AgentState['unseen'] = { kind: 'None' };
 function noteUnseen(state: AgentState, seq: EventSeq): AgentState['unseen'] {
   return state.unseen.kind === 'None' ? { kind: 'Since', seq } : state.unseen;
 }
-
-// --- apply ------------------------------------------------------------------------
 
 /** A reservation changed by `delta`, never below nothing. */
 function addTokens(value: TokenCount, delta: number): TokenCount {

@@ -3,9 +3,8 @@
 // answers from /self, and comes back from the ways a browser ends things: the
 // realm's Worker terminated, the page reloaded, the agent's Worker failing.
 //
-// Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. The model is scripted and the network beyond
-// the relay is a function of this file; everything else is the host as it is
-// served.
+// Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. The model is scripted and the network
+// beyond the relay is a function of this file; everything else is the host as it is served.
 
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';

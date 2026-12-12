@@ -39,8 +39,6 @@ import type { ThreadSwitch } from './threads.ts';
 import { wasm } from './wasm-api.ts';
 import type { WasmMemory } from './wasm-api.ts';
 
-// --- public types ------------------------------------------------------------
-
 export type PythonLimits = Pick<ProcessLimits, 'wallMs' | 'memoryBytes' | 'outputBytes'>;
 
 export type PythonLimitName = 'Time' | 'Memory' | 'Output';
@@ -118,8 +116,6 @@ export { WORKSPACE_MOUNT };
 /** Emscripten's `/proc`, which is not made of ordinary files. */
 const SPECIAL_FILES = '/proc';
 
-// --- output ------------------------------------------------------------------
-
 interface Output {
   readonly stdout: (bytes: Uint8Array) => number;
   readonly stderr: (bytes: Uint8Array) => number;
@@ -149,8 +145,6 @@ function createOutput(capBytes: number, overflowed: () => void): Output {
     collected: () => ({ stdout: concatBytes(stdout), stderr: concatBytes(stderr) }),
   };
 }
-
-// --- the Python side ---------------------------------------------------------
 
 const PROGRAM_NAME = '<python>';
 
@@ -268,8 +262,6 @@ function startCallsInMicrotasks(interpreter: Interpreter): Option<string> {
   Reflect.set(api, 'scheduleCallback', immediate);
   return { kind: 'None' };
 }
-
-// --- starting the interpreter --------------------------------------------------
 
 const WASM_PAGE_BYTES = 65536;
 const SIGINT = 2;
@@ -596,8 +588,6 @@ async function startInterpreter(options: PythonRunOptions, output: Output, watch
   }
   return { ok: true, value: { interpreter, memory: exported.value, libraries } };
 }
-
-// --- running -------------------------------------------------------------------
 
 function pythonDirectory(cwd: WorkspacePath): string {
   return cwd === '/' ? WORKSPACE_MOUNT : `${WORKSPACE_MOUNT}${cwd}`;

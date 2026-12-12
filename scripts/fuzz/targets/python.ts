@@ -24,8 +24,6 @@ import type { Random } from '../random.ts';
 
 const encoder = new TextEncoder();
 
-// --- the zip reader -----------------------------------------------------------------------
-
 const NAME_PIECES = ['pkg', 'pkg/', '/', '..', '.', 'a.py', '__init__.py', 'pkg-1.0.dist-info/', 'METADATA', 'RECORD', '\\', 'é', ' ', ''];
 
 function entryName(random: Random): string {
@@ -142,8 +140,6 @@ const zipRoundTrip: Target = {
     }
   },
 };
-
-// --- what a wheel and an index say ----------------------------------------------------------
 
 const ENVIRONMENT: MarkerEnvironment = {
   python_version: '3.13',

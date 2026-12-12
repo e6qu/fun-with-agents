@@ -51,7 +51,6 @@ class SessionSocket {
   private receiver: Receiver | undefined;
   /** The connection being opened, or open: forgotten when it ends, so that the next call opens another. */
   private connection: Promise<WebSocket> | undefined;
-  /** The socket that is open now, if one is. */
   private open: WebSocket | undefined;
 
   constructor(name: string, token: string, refused: (detail: string) => void) {

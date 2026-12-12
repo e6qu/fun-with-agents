@@ -64,7 +64,7 @@ function run(port: string, cases: readonly ConformanceCase[]): void {
   for (const { name, run: body } of cases) test(`${name} [${port} on ${runtime}]`, { timeout: 180_000 }, body);
 }
 
-// --- the stores: SQLite files, as a session keeps them ------------------------------------
+// The stores: SQLite files, as a session keeps them.
 
 // Signal files, written as OTLP/JSON and read back through their codec: each case has a directory of its own.
 const signalDirectories = scratch('signals');
@@ -111,8 +111,6 @@ run(
     return { store: openFacts(file), reopen: () => openFacts(file) };
   }),
 );
-
-// --- the small ports -----------------------------------------------------------------------
 
 run('nodeTimers', timersConformanceCases(nodeTimers));
 
@@ -220,7 +218,7 @@ run(
 run('anthropicProvider', modelProviderConformanceCases(anthropicProvider(), ANTHROPIC_PLACEHOLDER));
 run('openaiProvider', modelProviderConformanceCases(openaiProvider(), OPENAI_PLACEHOLDER));
 
-// --- the workspace realm: a confined process of this runtime --------------------------------
+// The workspace realm: a confined process of this runtime.
 
 const realms: NodeWorkspace[] = [];
 after(async () => {

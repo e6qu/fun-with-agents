@@ -10,7 +10,7 @@
 // process opened as the realm opens its database, so that what each holds is
 // its own:
 //
-// - search: List, Glob and Grep over a cold cache, timed, as before.
+// - search: List, Glob and Grep over a cold cache, timed.
 // - session: turns as an agent's session makes them. Each turn opens a
 //   snapshot with retention, as a turn does, lists the workspace, reads every
 //   file, greps it three ways, edits 200 files, writes 20 more, has a program
@@ -127,8 +127,6 @@ function smallName(size: Size, i: number): WorkspacePath {
   return path(`${directoryOf(size, i)}/file-${String(i).padStart(5, '0')}.${i % 10 === 0 ? 'md' : 'ts'}`);
 }
 
-// ----------------------------------------------------------------- populate
-
 const WORDS = [
   'const', 'function', 'return', 'import', 'export', 'value', 'result', 'request', 'layer', 'chunk',
   'entry', 'path', 'store', 'cache', 'agent', 'tool', 'event', 'effect', 'policy', 'budget',
@@ -198,8 +196,6 @@ function populate(size: Size, file: string): void {
   row('peak RSS of the populating process', mib(process.resourceUsage().maxRSS * 1024));
   process.stdout.write(`ROOT ${root}\n`);
 }
-
-// ------------------------------------------------------------------- search
 
 function grepRequest(target: LayerId, pattern: string, glob: string, caseSensitive: boolean, maxMatches: number): FsRequest {
   return {
@@ -295,8 +291,6 @@ function search(file: string, rootText: string): void {
   row('heap reserved by V8: start -> end', `${mib(baseline.heapTotal)} -> ${mib(end.heapTotal)}`);
   row('array buffers awaiting collection at the end', mib(Math.max(0, beforeCollection.arrayBuffers - end.arrayBuffers)));
 }
-
-// ------------------------------------------------------------------ session
 
 /** What the process holds at one moment. */
 interface Memory {
@@ -457,8 +451,6 @@ function session(size: Size, file: string, rootText: string, collectEachTurn: bo
   row('  database file at the end', mib(statSync(file).size + statSync(`${file}-wal`).size));
 }
 
-// ------------------------------------------------------------------ helpers
-
 function collector(): () => void {
   const collect = globalThis.gc;
   if (collect === undefined) throw new Error('this phase needs --expose-gc');
@@ -471,8 +463,6 @@ function settle(collect: () => void): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
   collect();
 }
-
-// --------------------------------------------------------------------- main
 
 /** This script again, in a process of its own, on the runtime running it, with collection exposed. */
 function runPhase(args: readonly string[]): string {

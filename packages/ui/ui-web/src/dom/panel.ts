@@ -150,7 +150,6 @@ export class Panel {
     return this.app.getAttribute('data-panel') !== 'closed';
   }
 
-  /** Runs not seen yet. */
   unseen(): number {
     return this.groups.reduce((sum, group) => sum + group.runs.filter((run) => !this.seen.has(run.key)).length, 0);
   }
@@ -325,8 +324,6 @@ export class Panel {
     this.problem.textContent = text;
   }
 
-  // --- drawing ---
-
   private orderedGroups(): readonly RunGroup[] {
     return [...this.groups.filter((group) => this.pinned.has(group.key)), ...this.groups.filter((group) => !this.pinned.has(group.key))];
   }
@@ -383,8 +380,6 @@ export class Panel {
     }
     for (const terminal of open) this.drawShell(terminal);
   }
-
-  // --- the reader's shells ---
 
   private shellOf(terminal: UserTerminal): Shell {
     const had = this.shells.get(terminal.terminal);

@@ -218,7 +218,7 @@ function readDoubleQuoted(cursor: Cursor, mode: 'Quoted' | 'HereDocument'): Word
   }
 }
 
-/** Reads one word. `None` when the cursor is not on a word. */
+/** Undefined when the cursor is not on a word. */
 function readWord(cursor: Cursor): Word | undefined {
   const parts: WordPart[] = [];
   let bare = '';
@@ -330,7 +330,6 @@ function readHereDocument(cursor: Cursor, at: number): Word {
   return { parts: readDoubleQuoted({ text: body, at: 0, depth: cursor.depth, line: cursor.line }, 'HereDocument') };
 }
 
-/** Reads a redirection if the cursor is on one. */
 function readRedirect(cursor: Cursor): Redirect | undefined {
   const at = cursor.at;
   let fd = '';

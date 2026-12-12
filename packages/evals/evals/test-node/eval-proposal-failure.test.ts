@@ -3,8 +3,7 @@
 // why can come of the candidate's own code, and name a held-out task. Here
 // the candidate's replay driver removes the directory its requests are in, so
 // that the harness's next write there fails with the path of a request file,
-// which is named for the held-out case it is for. That path used to be the
-// verdict's message.
+// which is named for the held-out case it is for.
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

@@ -114,7 +114,6 @@ class CappedSink implements Sink {
 
 const NULL_SINK: Sink = { write: () => undefined };
 
-/** What a command is given. */
 export interface CommandContext {
   readonly name: string;
   readonly args: readonly string[];
@@ -127,9 +126,7 @@ export interface CommandContext {
 /** A built-in command: returns its exit status. */
 export type CommandRun = (context: CommandContext) => number;
 
-/** What a WASI tool is given when the shell runs it. */
 export interface ToolRun {
-  /** The command name and its arguments. */
   readonly argv: readonly string[];
   /** The shell's variables as they stand, with `PWD` the directory the command runs in. */
   readonly env: readonly (readonly [string, string])[];
@@ -284,8 +281,6 @@ export class Shell {
     return 127;
   }
 
-  // --- expansion -------------------------------------------------------------------
-
   /** A word as one string: no splitting, no file-name matching. */
   expandToText(word: Word, err: Sink): string {
     let text = '';
@@ -427,8 +422,6 @@ export class Shell {
       if (entry.kind === 'Directory' && globCanDescend(glob, next)) this.walkGlob(glob, next, entry.path, `${spelled}/`, hidden, out);
     }
   }
-
-  // --- execution -------------------------------------------------------------------
 
   runScript(script: Script, stdin: Uint8Array, out: Sink, err: Sink): void {
     for (const step of script.steps) {

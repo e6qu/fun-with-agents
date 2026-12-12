@@ -97,8 +97,6 @@ function failureOf(reply: Result<DecisionReply, DecisionFailure>): DecisionFailu
   return reply.error;
 }
 
-// --- configuration ---------------------------------------------------------------------------
-
 test('27.2: every kind of service is configured, each at its own endpoint, and a service at the agents\' host is allowed with a key of its own (DM3)', () => {
   const config = parseSessionConfig(configText());
   assert.ok(config.decisions.kind === 'On');
@@ -156,8 +154,6 @@ test('27.2: a zero-shot classifier\'s model is a model path, and a hook asking i
   });
   assert.throws(() => parseSessionConfig(sameMeaning), /question\.yes and question\.no are the same text, and the zero-shot classifier "nli"/);
 });
-
-// --- OpenAI's Decisions API ------------------------------------------------------------------
 
 test('27.2: OpenAI\'s Decisions API is asked a yes/no question as a predicate whose instructions say what yes and no mean, and the yes is its probability', async () => {
   const asked = subject('luna', (seen) => ({
@@ -218,8 +214,6 @@ test('27.2: OpenAI\'s Decisions API answers a choice with each option\'s probabi
   assert.equal(failureOf(await noProbability.ask(YES_NO)).kind, 'Malformed');
 });
 
-// --- a zero-shot classifier ------------------------------------------------------------------
-
 test('27.2: a zero-shot classifier scores the state against the two meanings, and the score of the yes meaning is the yes', async () => {
   const asked = subject('nli', (seen) => {
     const labels = (seen.body['parameters'] as { candidate_labels: string[] }).candidate_labels;
@@ -259,8 +253,6 @@ test('27.2: labels that are the same text are told apart by their names', () => 
     ['false', 'no: Same.'],
   ]);
 });
-
-// --- a language model with an output schema ------------------------------------------------
 
 test('27.2: a language model is told what a decision model does and given a schema of one probability a yes/no question and one an option', () => {
   const both = [...YES_NO.questions, ...CHOICE.questions];
@@ -372,8 +364,6 @@ test('27.2: OpenAI\'s Responses format is spoken too: the schema in text.format,
   const incomplete = await ask({ status: 'incomplete', model: 'gpt-6-luna', output: [], usage: { input_tokens: 1, output_tokens: 1 } });
   assert.equal(failureOf(incomplete).kind, 'Malformed');
 });
-
-// --- the evaluation harness's stand-in --------------------------------------------------------
 
 test('27.3, W3: the scripted run\'s stand-in answers in each service\'s format, through its adapter, and the relay counts what each answer says it used', async () => {
   const judge: DecisionRequest = { state: { task: 'x' }, questions: [{ name: 'judge', question: { kind: 'YesNo', ...JUDGE_QUESTION } }], cacheKey: none };

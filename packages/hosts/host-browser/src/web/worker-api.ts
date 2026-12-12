@@ -96,7 +96,6 @@ function isChannelConstructor(value: unknown): value is new () => Channel {
   return typeof value === 'function';
 }
 
-/** A new message channel. */
 export function messageChannel(): Channel {
   const constructor: unknown = Reflect.get(globalThis, 'MessageChannel');
   if (isChannelConstructor(constructor)) return new constructor();

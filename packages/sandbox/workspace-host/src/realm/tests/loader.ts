@@ -27,7 +27,7 @@ export const LOADER: string = String.raw`function (sandbox) {
   var CONDITIONS = { import: ['node', 'import', 'module-sync', 'default'], require: ['node', 'require', 'module-sync', 'default'] };
   var hasOwn = function (object, key) { return Object.prototype.hasOwnProperty.call(object, key); };
 
-  // --- the workspace, as the loader sees it: listings and package.json files, kept until a test writes ---
+  // the workspace, as the loader sees it: listings and package.json files, kept until a test writes
 
   var listings = {};
   var packages = {};
@@ -83,8 +83,6 @@ export const LOADER: string = String.raw`function (sandbox) {
   function notFound(path, why) {
     return sandbox.coded(Error, 'MODULE_NOT_FOUND', 'cannot import ' + path + ': ' + why);
   }
-
-  // --- resolution ------------------------------------------------------------------------
 
   function asFile(path) {
     if (kindOf(path) === 'File') return path;
@@ -274,8 +272,6 @@ export const LOADER: string = String.raw`function (sandbox) {
     throw sandbox.coded(Error, 'MODULE_NOT_FOUND', 'cannot import "' + specifier + '" from ' + from + ': there is no node_modules/' + bare.name + ' in ' + pathModule.dirname(from) + ' or any directory above it');
   }
 
-  // --- turning a file into a module --------------------------------------------------------
-
   var compiled = {};
   var ESM_SYNTAX = /(^|[^.\w$])(import\s*[({*'"]|import\s+[\w$]|export\s*[{*]|export\s+[\w$]|import\.meta)/;
 
@@ -346,8 +342,6 @@ export const LOADER: string = String.raw`function (sandbox) {
     compiled[path] = result;
     return result;
   }
-
-  // --- a set of modules, fresh for each test file ------------------------------------------
 
   function newLoader(root) {
     var records = {};

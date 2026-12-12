@@ -6,8 +6,6 @@ import type { Child } from '../dom/dom.ts';
 import { button, iconButton } from './button.ts';
 import type { ButtonVariant } from './button.ts';
 
-// --- the dialog --------------------------------------------------------------------------------------------
-
 export interface DialogAction {
   readonly label: string;
   /** What the dialog's promise gives when this action closes it. */
@@ -83,8 +81,6 @@ export function openDialog(options: DialogOptions): Promise<string | undefined> 
   });
 }
 
-// --- the announcer -----------------------------------------------------------------------------------------
-
 /**
  * Two live regions, polite and assertive, that say a short text once. The
  * text is set after the region is emptied, so that the same words said twice
@@ -109,8 +105,6 @@ export class Announcer {
     }, 50);
   }
 }
-
-// --- toasts ------------------------------------------------------------------------------------------------
 
 export interface ToastOptions {
   readonly text: string;

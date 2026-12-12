@@ -40,8 +40,6 @@ function deflate(random: Random, data: Uint8Array): Uint8Array {
   ])();
 }
 
-// --- deltas -----------------------------------------------------------------------
-
 function sizeHeader(value: number): number[] {
   const out: number[] = [];
   let rest = value;
@@ -172,8 +170,6 @@ const delta: Target = {
   },
 };
 
-// --- zlib -----------------------------------------------------------------------------
-
 /** `inflateZlib` agrees with node's zlib: what one inflates, so does the other, to the same bytes. */
 const zlib: Target = {
   name: 'git.zlib',
@@ -212,8 +208,6 @@ const zlib: Target = {
     }
   },
 };
-
-// --- packs ------------------------------------------------------------------------------
 
 const TYPE_CODE: { readonly [T in ObjectType]: number } = { commit: 1, tree: 2, blob: 3, tag: 4 };
 
@@ -350,8 +344,6 @@ const pack: Target = {
     }
   },
 };
-
-// --- trees, commits and pkt-lines ------------------------------------------------------------
 
 /** Any tree object reads to entries or a `TreeError`; entries read write back to a tree that reads the same. */
 const tree: Target = {

@@ -218,7 +218,7 @@ test('F7: injected results follow the conversation, and the cache breakpoint is 
   assert.deepEqual(before.content.at(-1)!.cache_control, { type: 'ephemeral' }, 'the conversation before them is what is cached');
   assert.equal(messages.flatMap((message) => message.content).filter((block) => block.cache_control !== undefined).length, 1);
 
-  // Without injected results the automatic breakpoint follows the conversation, as before.
+  // Without injected results the automatic breakpoint follows the conversation.
   const plain: Seen[] = [];
   await anthropicProvider().call(request, context(fakeFetch(() => sse(reply), plain), [], []));
   assert.deepEqual(plain[0]!.body['cache_control'], { type: 'ephemeral' });

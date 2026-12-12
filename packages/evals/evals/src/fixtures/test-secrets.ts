@@ -1,7 +1,7 @@
 // The secret values of test sessions in the self-improvement modes and of
-// sessions that ask a decision service. They are
-// made up; a test looks for them in logs, model requests and outgoing bodies to
-// show that none of them leaves the proxy (E3, X6, X7).
+// sessions that ask a decision service. They are made up; a test looks for
+// them in logs, model requests and outgoing bodies to show that none of them
+// leaves the proxy (E3, X6, X7).
 
 export const TEST_SECRETS = {
   ANTHROPIC_API_KEY: 'sk-ant-test-0000',

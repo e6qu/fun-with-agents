@@ -12,8 +12,6 @@ import { showKeys } from './button.ts';
 import { tooltip } from './tooltip.ts';
 import type { Tooltip } from './tooltip.ts';
 
-// --- the state dot -----------------------------------------------------------------------------------------
-
 /** The states a row can be in: running, done, failed, waiting, and quiet (stopped or idle). */
 export type StateKind = 'run' | 'ok' | 'fail' | 'wait' | 'idle';
 
@@ -31,8 +29,6 @@ export function stateDot(kind: StateKind, said: string = STATE_WORDS[kind]): HTM
   return dot;
 }
 
-// --- the count badge ---------------------------------------------------------------------------------------
-
 /**
  * A small count on a control, such as unseen runs. Hidden at zero; the control's name says the count.
  * The style sheet draws the number (`attr(data-count)`), so that it is not taken for part of the
@@ -49,8 +45,6 @@ export function setCount(badge: HTMLElement, count: number): void {
   badge.setAttribute('data-count', count > 99 ? '99+' : String(count));
   badge.hidden = count <= 0;
 }
-
-// --- the activity strip ------------------------------------------------------------------------------------
 
 export interface StripItem {
   readonly id: string;
@@ -93,8 +87,6 @@ export function activityStrip(options: {
   return { element, buttons };
 }
 
-// --- the side bar ------------------------------------------------------------------------------------------
-
 /**
  * A side bar: a complementary landmark named after what it shows, with that
  * one word as its title, tools beside the title, and a body.
@@ -108,8 +100,6 @@ export function sideBar(options: { readonly title: string; readonly tools?: read
     ...options.body,
   );
 }
-
-// --- the collapsible section -------------------------------------------------------------------------------
 
 export interface CollapsibleSection {
   readonly element: HTMLElement;
@@ -143,8 +133,6 @@ export function collapsibleSection(options: { readonly title: string; readonly o
   return { element, body, setMeta: (text) => { meta.textContent = text; }, setOpen };
 }
 
-// --- the status bar ----------------------------------------------------------------------------------------
-
 /** The status bar: a contentinfo landmark with items on the left and on the right. */
 export function statusBar(left: readonly HTMLElement[], right: readonly HTMLElement[], attributes: Attributes = {}): HTMLElement {
   return el('footer', { class: 'fwa-statusbar', ...attributes }, ...left, el('span', { class: 'fwa-statusbar-gap' }), ...right);
@@ -158,8 +146,6 @@ export function statusItem(content: readonly Child[], options: { readonly onClic
   made.addEventListener('click', () => onClick());
   return made;
 }
-
-// --- the context ring --------------------------------------------------------------------------------------
 
 export interface ContextRing {
   readonly element: HTMLElement;

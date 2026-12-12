@@ -147,7 +147,7 @@ export async function serveHome(
   };
 }
 
-// --- a WebSocket client over a plain socket ------------------------------------------------------------
+// A WebSocket client over a plain socket.
 
 /** What the server sent, frame by frame. */
 export type ServerFrame =
@@ -292,7 +292,7 @@ export function channelReply(frame: ServerFrame): client.ChannelReply {
   return parsed.value;
 }
 
-// --- the channel through the runtime's own WebSocket client ------------------------------------------
+// The channel through the runtime's own WebSocket client.
 
 /** A channel opened as a browser opens one, with every reply kept until a test takes it. */
 export interface Channel {

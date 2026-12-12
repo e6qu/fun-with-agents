@@ -152,7 +152,6 @@ export interface AssembleOptions {
    * carries the trace on (OB2).
    */
   readonly egress: (recovered: RecoveredEgress, traces: TraceBook) => EgressProxy;
-  /** What this host runs of the build (P7). */
   readonly profile: HostProfile;
   /**
    * How this host runs the configuration's program hooks (H3): where it has
@@ -315,12 +314,10 @@ async function agentSide(options: AssembleOptions, identity: Identity, programHo
 
   const hooks: Hooks =
     options.programHooks.kind === 'Some'
-      ? // A decision hook has no program: the session asks the decision service for it (27.4).
-        options.programHooks.value(programHooks)
+      ? options.programHooks.value(programHooks)
       : // There are no program hooks (the caller checked), so nothing names one.
         { run: async (hook) => unknownHook(hook) };
 
-  // D31: the fact graph lives on the agent side, in its own database, never in the sandbox.
   const positive = (value: number, what: string): PositiveInt => {
     if (PositiveInt.is(value)) return value;
     throw new Error(`${what} must be a whole number of at least 1`);

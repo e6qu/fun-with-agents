@@ -31,7 +31,6 @@ function isRecord(value: unknown): value is { readonly [key: string]: unknown } 
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Reads back a reasoning item this adapter stored. */
 function reasoningItem(content: Payload): ResponseInputItem | undefined {
   let raw: unknown;
   try {

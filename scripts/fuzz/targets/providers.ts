@@ -130,8 +130,6 @@ async function checkStream(name: string, provider: ModelProvider, request: Model
   for (const count of [usage.input, usage.output, usage.cacheRead, usage.cacheWrite]) holds(TokenCount.is(count), () => `${name}: a usage that is not a token count: ${JSON.stringify(usage)}`);
 }
 
-// --- server-sent events -------------------------------------------------------------------
-
 const SSE_TOKENS = ['data:', 'data: ', 'event:', 'event: ', 'id: 1', 'retry: 10', ': ping', '\n', '\r', '\r\n', '\n\n', '\r\n\r\n', 'data: [DONE]', '{', '}', '"', ','];
 
 /** One event as a server writes it, in one of the spellings the format allows. */
@@ -174,8 +172,6 @@ export function generateStream(random: Random, events: readonly unknown[], words
     [1, () => encoder.encode(randomText(random, random.size(20, 400)))],
   ])();
 }
-
-// --- Anthropic ----------------------------------------------------------------------------
 
 export const ANTHROPIC_WORDS = [
   'message_start', 'message_delta', 'message_stop', 'content_block_start', 'content_block_delta', 'content_block_stop', 'ping', 'error',
@@ -233,8 +229,6 @@ const anthropic: Target = {
   generate: (random) => generateStream(random, anthropicTurn(random), ANTHROPIC_WORDS),
   check: (input) => checkStream('provider.anthropic', anthropicProvider(), requestFor('anthropic'), bytesInput(input)),
 };
-
-// --- OpenAI -------------------------------------------------------------------------------
 
 export const OPENAI_WORDS = [
   'response.created', 'response.in_progress', 'response.output_item.added', 'response.output_item.done', 'response.content_part.added', 'response.content_part.done',

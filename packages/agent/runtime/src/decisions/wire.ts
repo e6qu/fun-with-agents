@@ -30,8 +30,6 @@ export function entries<T>(item: Codec<T>): Codec<Entries<T>> {
   };
 }
 
-// --- what is sent ------------------------------------------------------------------------
-
 function isStateValue(input: unknown, depth: number): input is StateValue {
   if (depth > 64) return false;
   if (typeof input === 'string' || typeof input === 'boolean') return true;
@@ -65,8 +63,6 @@ export interface WireRequest {
 const wireQuestion: Codec<WireQuestion> = fields<WireQuestion>({ type: oneOf(['noul', 'choice']), instructions: string, criteria: entries(string) });
 
 export const wireRequest: Codec<WireRequest> = fields<WireRequest>({ model: string, state: decisionState, questions: entries(wireQuestion) });
-
-// --- what comes back ---------------------------------------------------------------------
 
 /**
  * One answer. Only the probabilities are read. A choice answer's `choice` and

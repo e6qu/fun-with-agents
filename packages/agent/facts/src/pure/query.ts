@@ -25,8 +25,6 @@ export interface QueryLimits {
   readonly maxResults: PositiveInt;
 }
 
-// --- paging ---------------------------------------------------------------------
-
 interface Paged<T> {
   readonly items: readonly T[];
   readonly next: Option<QueryCursor>;
@@ -47,8 +45,6 @@ function takePage<T>(items: Iterable<T>, cursor: Option<QueryCursor>, limit: Pos
   }
   return { items: page, next: none };
 }
-
-// --- patterns ---------------------------------------------------------------------
 
 export type Term =
   | { readonly kind: 'Variable'; readonly name: VariableName }
@@ -198,8 +194,6 @@ export function query(vocabulary: Vocabulary, index: FactIndex, input: QueryInpu
   );
 }
 
-// --- walking ----------------------------------------------------------------------
-
 /** Which way a fact was followed: from its subject to its object, or back. */
 export type Direction = 'Outgoing' | 'Incoming';
 
@@ -235,8 +229,6 @@ function checkPredicates(vocabulary: Vocabulary, predicates: NonEmptyArray<Predi
   }
   return ok({ kind: 'Only', predicates });
 }
-
-// --- neighbours ---------------------------------------------------------------------
 
 export interface NeighboursInput {
   readonly node: GraphNode;
@@ -282,8 +274,6 @@ export function neighbours(index: FactIndex, input: NeighboursInput, limits: Que
       : { kind: 'Complete', facts: page.items },
   );
 }
-
-// --- path ---------------------------------------------------------------------------
 
 export interface PathInput {
   readonly from: GraphNode;
@@ -348,8 +338,6 @@ export function path(vocabulary: Vocabulary, index: FactIndex, input: PathInput,
   }
   return ok(frontier.length === 0 ? { kind: 'NoConnection' } : { kind: 'NotWithinDepth', depth: limits.maxDepth });
 }
-
-// --- map ----------------------------------------------------------------------------
 
 export interface MapInput {
   readonly root: GraphNode;
@@ -480,8 +468,6 @@ export function map(vocabulary: Vocabulary, index: FactIndex, input: MapInput, l
       return absurd(growth);
   }
 }
-
-// --- search -------------------------------------------------------------------------
 
 export interface SearchInput {
   /** Every term must begin a word of a concept's label or of a literal. */

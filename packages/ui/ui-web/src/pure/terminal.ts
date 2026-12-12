@@ -115,7 +115,7 @@ export function splitRunOutput(output: string): { readonly out: string; readonly
   return { out, err };
 }
 
-// --- runs grouped by command (DESIGN 32.5): one Runs tab per command line --------------------------
+// Runs are grouped by command (32.5): one Runs tab per command line.
 
 /** The longest a Runs tab's label is. */
 const LABEL_LENGTH = 24;
@@ -144,7 +144,7 @@ export interface RunGroup {
   readonly runs: readonly TerminalRun[];
 }
 
-/** The runs grouped by command line, the group first run most recently first (a JetBrains run configuration). */
+/** The runs grouped by command line, the group whose first run is the most recent first (a JetBrains run configuration). */
 export function groupRuns(runs: readonly TerminalRun[]): readonly RunGroup[] {
   const groups = new Map<string, { readonly command: string; readonly label: string; readonly runs: TerminalRun[] }>();
   for (const run of runs) {

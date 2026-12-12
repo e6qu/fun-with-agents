@@ -40,8 +40,6 @@ export interface EvaluationPort {
   readonly read: (ticket: string, caller: EvaluationCaller) => Promise<EvaluationOutcome>;
 }
 
-// --- the candidate as a local evaluation is handed it ----------------------------------------
-
 /** One file of the candidate that differs from the unchanged agent. */
 export type CandidateFile =
   /** Its content is in the changes directory at `files/<path>`, and `blob` is its git object id on the repository host. */

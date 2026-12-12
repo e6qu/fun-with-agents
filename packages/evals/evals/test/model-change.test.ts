@@ -167,8 +167,6 @@ test('9.3, F2: over a client channel, Models lists the choices and ChangeModel t
   }
 });
 
-// --- a change of provider (9.3) ---------------------------------------------------------------
-
 /** The OpenAI model only these tests name, with prices of its own, so the switch's pricing shows. */
 const OPENAI = 'gpt-test-model';
 const OPENAI_PRICING = { inputPerMillion: 7_000_000, outputPerMillion: 11_000_000, cacheReadPerMillion: 0, cacheWritePerMillion: 0 };

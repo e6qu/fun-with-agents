@@ -220,7 +220,7 @@ export function blockerOf(failure: Failure, modules: readonly string[]): Blocker
   }
   // The runner follows Node's resolution, so a file it cannot find is one the checkout does not have: the build writes it.
   if (/cannot import \/.*\/(lib|dist|build)\/[^ ]+: |package\.json main \/[^ ]* is not there|cannot import \/[^ ]*: it is not there(?!, or not readable)/.test(message)) return 'NeedsBuildStep';
-  // Before the runner followed Node's resolution, a missing extension or index said only that the file was not there.
+  // Results gathered before the runner followed Node's resolution say only that a missing extension or index was not there.
   if (/cannot import \/[^ ]*: it is not a file|cannot import \/[^ ]*(\/[^./ ]+|\.json|\.js): it is not there, or not readable/.test(message)) return 'ModuleResolution';
   if (RUNNER_GLOBALS.test(message)) return 'OtherTestRunner';
   if (NODE_GLOBALS.test(message)) return 'NodeGlobal';

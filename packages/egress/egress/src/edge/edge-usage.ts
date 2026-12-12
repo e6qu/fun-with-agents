@@ -29,7 +29,6 @@ function micro(amount: number): MicroUsd {
   throw new Error(`a spend of ${amount} micro-dollars is not a whole number that can be counted`);
 }
 
-/** Nothing spent. */
 export const NO_SPEND: MicroUsd = micro(0);
 
 /** Micro-dollars for `tokens` at `pricing`, rounded up, as `usageCost` does for the session's own calls. */

@@ -146,7 +146,6 @@ interface Decided {
 const pass = (detail: string): Decided => ({ passed: true, detail });
 const fail = (detail: string): Decided => ({ passed: false, detail });
 
-/** Decides a predicate over the logs. */
 export function decideLog(predicate: LogPredicate, logs: readonly AgentLog[], measures: RunMeasures): Decided {
   switch (predicate.kind) {
     case 'AtMost':

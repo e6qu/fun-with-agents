@@ -1,6 +1,6 @@
 // On Deno a vendor SDK reads environment variables the launcher does not grant
-// (ANTHROPIC_LOG and others), and an ungranted read throws, so no real model
-// call could be made from a Deno session; the scripted model never showed it.
+// (ANTHROPIC_LOG and others), and an ungranted read throws, which would stop
+// every real model call from a Deno session; a scripted model does not show it.
 // The agent's entry makes an ungranted variable read as unset. Run by Deno only.
 
 import assert from 'node:assert/strict';

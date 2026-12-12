@@ -299,10 +299,9 @@ export class RealmClient implements Workspace {
    * Asks the realm to end a run. A program that waits its turn ends before it
    * starts. One that runs and does not hear the kill (the shell and the WASI
    * tools; off Node, Python, the indexers, type checks and test runs too) runs
-   * on to its hard limit (7.1), unless the mode
-   * is `EndRealm`, a user's Ctrl+C (32.5): then the realm is killed once the
-   * grace period has passed, as at the hard limit, and programs waiting in it
-   * fail as they do then.
+   * on to its hard limit (7.1), unless the mode is `EndRealm`, a user's
+   * Ctrl+C (32.5): then the realm is killed once the grace period has passed,
+   * as at the hard limit, and programs waiting in it fail as they do then.
    */
   kill(execution: ExecRequest['execution'], mode: KillMode): void {
     this.tellRunning({ kind: 'Kill', execution });

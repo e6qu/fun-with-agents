@@ -41,7 +41,7 @@ function insert(tokens: number): MissingOutputLimit {
   return { kind: 'Insert', tokens: count.value };
 }
 
-/** A call without an output limit is refused on both routes, as the proxy did before the setting existed. */
+/** A call without an output limit is refused on both routes. */
 const REFUSE_BOTH: RoleOutputLimits = { role: CODER, anthropic: REFUSE, openai: REFUSE };
 
 interface Edge {
@@ -184,7 +184,7 @@ test('29.4: a streamed OpenAI call is charged from its response.completed event'
 });
 
 test('29.4: a streamed answer is read in time linear in its size, however many pieces a line comes in', () => {
-  // Found by fuzzing (P6): the whole line so far was searched again for its end at each piece, so a line of 1 MB in pieces of 64 bytes took four seconds.
+  // Found by fuzzing (P6): searching the whole line so far again for its end at each piece made a line of 1 MB in pieces of 64 bytes take four seconds.
   const meter = new UsageMeter('openai', true);
   const encoder = new TextEncoder();
   const line = encoder.encode(`data: {"type":"response.output_text.delta","delta":"${'a'.repeat(4_000_000)}"}\n\n`);

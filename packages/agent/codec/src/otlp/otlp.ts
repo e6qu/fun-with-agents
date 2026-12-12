@@ -146,8 +146,6 @@ interface Resource {
 
 const resource: Codec<Resource> = deferred(() => fields<Resource>({ attributes }));
 
-// --- logs ---------------------------------------------------------------------------------------
-
 const SEVERITY: { readonly [L in LogLevel]: number } = { debug: 5, info: 9, warn: 13, error: 17 };
 
 interface LogRecord {
@@ -195,8 +193,6 @@ const logsRequest: Codec<LogsRequest> = deferred(() =>
     resourceLogs: list(fields<ResourceLogs>({ resource, scopeLogs: list(fields<ScopeLogs>({ scope, logRecords: list(logRecord) })) })),
   }),
 );
-
-// --- traces -------------------------------------------------------------------------------------
 
 const SPAN_KIND: { readonly [K in SpanKind]: number } = { Internal: 1, Server: 2, Client: 3 };
 const SPAN_KINDS: NonEmptyArray<SpanKind> = ['Internal', 'Server', 'Client'];
@@ -253,8 +249,6 @@ const tracesRequest: Codec<TracesRequest> = deferred(() =>
     resourceSpans: list(fields<ResourceSpans>({ resource, scopeSpans: list(fields<ScopeSpans>({ scope, spans: list(otlpSpan) })) })),
   }),
 );
-
-// --- metrics ------------------------------------------------------------------------------------
 
 /** OTLP's AggregationTemporality: every point here is a delta, what changed since the one before. */
 const DELTA = 1;
@@ -394,8 +388,6 @@ const metricsRequest: Codec<MetricsRequest> = deferred(() =>
     resourceMetrics: list(fields<ResourceMetrics>({ resource, scopeMetrics: list(fields<ScopeMetrics>({ scope, metrics: list(otlpMetric) })) })),
   }),
 );
-
-// --- between signals and export requests ---------------------------------------------------------
 
 /** Who wrote a line: the process's resource attributes and the build's version, which is every scope's. */
 export interface SignalSource {
@@ -593,8 +585,6 @@ export function readOtlpLine(text: string): Result<{ readonly source: SignalSour
 }
 
 const SIGNAL_KINDS: NonEmptyArray<SignalKind> = ['Log', 'Span', 'Metric'];
-
-// --- the same signals, flat ----------------------------------------------------------------------
 
 const metricPoint: Codec<MetricPoint> = tagged<MetricPoint, 'kind'>('kind', {
   Counter: { value: number },

@@ -113,8 +113,6 @@ export class Project {
     this.host = host;
   }
 
-  // --- moves ---------------------------------------------------------------------------
-
   /** Whether a move was recorded and not finished: the session finishes it before its main agent takes a message. */
   unfinished(): boolean {
     return this.intent().kind !== 'None';
@@ -222,8 +220,6 @@ export class Project {
     }
   }
 
-  // --- reading ---------------------------------------------------------------------------
-
   /** The turns of the main agent, each with what it changed (30.4). */
   async turns(): Promise<readonly TurnView[]> {
     const records = this.turnRecords();
@@ -320,8 +316,6 @@ export class Project {
     });
     return done.ok ? ok(out) : done;
   }
-
-  // --- the steps of a move -------------------------------------------------------------------
 
   private intent(): MoveIntent {
     const stored = this.host.store.getValue(MOVE_KEY);
@@ -473,8 +467,6 @@ export class Project {
     });
   }
 
-  // --- turns ---------------------------------------------------------------------------
-
   private turnRecords(): readonly TurnRecord[] {
     return listTurns(this.host.events());
   }
@@ -533,8 +525,6 @@ export class Project {
     }
     return detail;
   }
-
-  // --- paths ---------------------------------------------------------------------------
 
   private relative(path: WorkspacePath): string | undefined {
     const base = this.host.workingDirectory;

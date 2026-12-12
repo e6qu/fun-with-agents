@@ -14,7 +14,6 @@ import { sqliteTransactions } from '@fwa/runtime';
 import type { SqlConnection, SqlStoreValue } from '@fwa/runtime';
 import type { BlockStore, SqlRow, SqlValue, Statement, TransactionEnd } from '@fwa/workspace-host';
 
-/** A database the host opened for this component. */
 export interface HostDatabase {
   readonly name: string;
   readonly handle: number;

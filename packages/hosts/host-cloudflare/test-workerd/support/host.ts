@@ -73,7 +73,6 @@ export interface Upstream {
  */
 export const SLOW_URL = `${WHEEL_BASE}slow.txt`;
 
-/** A server on this machine in place of the internet. It knows the wheel server and nothing else. */
 /** A reply as the Messages API streams it (server-sent events), naming the model asked for. */
 function vendorStream(model: string, reply: VendorReply, index: number): string {
   const blocks =
@@ -98,6 +97,7 @@ function vendorStream(model: string, reply: VendorReply, index: number): string 
   return events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('');
 }
 
+/** A server on this machine in place of the internet. It knows the wheel server and nothing else. */
 async function startUpstream(): Promise<Upstream> {
   const asked: string[] = [];
   const credentials: string[] = [];

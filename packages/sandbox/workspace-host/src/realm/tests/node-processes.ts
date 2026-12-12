@@ -6,7 +6,6 @@
 const NO_PROCESSES = 'the sandbox has no processes';
 const NO_THREADS = 'the sandbox has no threads';
 
-/** node:child_process. */
 export const NODE_CHILD_PROCESS: string = String.raw`function (require, sandbox) {
   var exports = {};
   ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork'].forEach(function (name) {

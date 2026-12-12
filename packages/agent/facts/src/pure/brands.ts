@@ -61,7 +61,6 @@ export const SymbolName = textBrand(
 export type RecordId = Brand<string, 'RecordId'>;
 export const RecordId = textBrand('RecordId', pattern(/^[A-Za-z0-9][A-Za-z0-9_.:#-]{0,255}$/), 'a record id');
 
-/** The text of a `Literal` node. */
 export type LiteralText = Brand<string, 'LiteralText'>;
 export const LiteralText = textBrand('LiteralText', (text) => text.length <= 4096, 'at most 4096 characters');
 

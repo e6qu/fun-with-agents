@@ -143,7 +143,6 @@ function spansIn(directory: string): readonly Extract<Signal, { kind: 'Span' }>[
   return readSignalDirectory(directory, query).flatMap((signal) => (signal.kind === 'Span' ? [signal] : []));
 }
 
-/** Whether any file in a directory holds a text. */
 function anyFileHolds(directory: string, text: string): boolean {
   return readdirSync(directory).some((file) => readFileSync(join(directory, file), 'utf8').includes(text));
 }

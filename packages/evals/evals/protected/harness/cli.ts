@@ -26,7 +26,6 @@ import { loadSuite, repositorySuite } from './suite.ts';
 /** What the entry point of a runtime gives the commands. */
 export interface CommandHost {
   readonly host: RuntimeHost;
-  /** Starts a module on this runtime. */
   readonly launch: Launcher;
   /** The repository this harness is part of. */
   readonly repository: string;

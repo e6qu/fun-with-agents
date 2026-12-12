@@ -105,8 +105,6 @@ export type McpEra =
   | { readonly kind: 'Modern'; readonly version: string }
   | { readonly kind: 'Legacy'; readonly version: string; readonly session: Option<string> };
 
-// --- what the client sends -----------------------------------------------------------
-
 export interface ClientIdentity {
   readonly name: string;
   readonly version: string;
@@ -190,8 +188,6 @@ export function callToolRequest(id: number, name: string, argumentsJson: string,
   const body = request(id, 'tools/call', era, client, [`"name":${JSON.stringify(name)}`, `"arguments":${argumentsJson}`]);
   return { method: 'tools/call', name: some(name), params: era.kind === 'Modern' ? params : [], body };
 }
-
-// --- what the server answers ---------------------------------------------------------
 
 type Bag = { readonly [key: string]: unknown };
 

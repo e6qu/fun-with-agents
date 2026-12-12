@@ -127,7 +127,6 @@ interface DriverEnd {
   readonly stderr: string;
 }
 
-/** Where the parts of an evaluation are kept under its work directory. */
 function layout(workDirectory: string): { readonly requests: string; readonly sessions: string; readonly graded: string } {
   return { requests: join(workDirectory, 'requests'), sessions: join(workDirectory, 'sessions'), graded: join(workDirectory, 'graded') };
 }

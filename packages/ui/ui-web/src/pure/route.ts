@@ -39,7 +39,7 @@ function viewNamed(word: string): CentreViewName | undefined {
   return CENTRE_VIEWS.find((name) => name.toLowerCase() === word.toLowerCase());
 }
 
-/** The earlier page's `#c=…&v=…`: its Graph, Logs, Traces and Metrics are centre tabs now; its other views open the chat. */
+/** The earlier page's `#c=…&v=…`: its Graph, Logs, Traces and Metrics open as centre tabs; its other views open the chat. */
 function parseLegacy(body: string): Route {
   let conversation: string | undefined;
   let centre: Centre = CHAT;

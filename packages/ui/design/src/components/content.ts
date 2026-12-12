@@ -30,8 +30,6 @@ export function diffBlock(path: string, lines: readonly DiffLine[]): HTMLElement
   return box;
 }
 
-// --- the terminal ------------------------------------------------------------------------------------------
-
 export interface TerminalRun {
   /** Stays the same for the same run, so that a redraw changes only what changed. */
   readonly key: string;
@@ -42,7 +40,6 @@ export interface TerminalRun {
   readonly output: string;
   readonly end: string;
   readonly tone: 'success' | 'danger' | 'warning' | 'neutral';
-  /** Further classes on the run's element. */
   readonly className?: string;
 }
 
@@ -82,7 +79,6 @@ export class TerminalSurface {
     if (options.live === false) this.element.setAttribute('aria-live', 'off');
   }
 
-  /** Names the log again, as when what it shows is renamed. */
   relabel(label: string): void {
     this.element.setAttribute('aria-label', label);
   }

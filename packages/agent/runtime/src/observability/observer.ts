@@ -69,7 +69,6 @@ export function newTraceId(): TraceId {
   }
 }
 
-/** A new random span id. */
 export function newSpanId(): SpanId {
   for (;;) {
     const id = hex(8);
@@ -165,8 +164,6 @@ export function correlation(ids: {
   if (ids.realmRun !== undefined) out.push([CORRELATION.realmRun, ids.realmRun]);
   return out;
 }
-
-// --- what passes --------------------------------------------------------------------------------
 
 /** Replaces every secret value in a text with its marker. */
 export type Redact = (text: string) => string;

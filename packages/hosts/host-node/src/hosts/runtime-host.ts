@@ -13,7 +13,6 @@ export interface RuntimeHost {
   readonly name: 'node' | 'deno';
   /** The runtime's own binary. The realm runs on the same one as the agent. */
   readonly binary: string;
-  /** The realm's entry module for this runtime. */
   readonly realmModule: string;
   /**
    * The runtime's arguments that confine a process to what the realm may do

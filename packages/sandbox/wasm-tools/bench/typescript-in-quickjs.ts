@@ -27,10 +27,6 @@ import { fileURLToPath } from 'node:url';
 import { QuickJs, compileQuickJs, quickJsVersion } from '../src/index.ts';
 import type { EvalOutcome, HostCallReply, QuickJsHost, WasmModule } from '../src/index.ts';
 
-// ---------------------------------------------------------------------------
-// Arguments
-// ---------------------------------------------------------------------------
-
 function numberArgument(name: string, fallback: number): number {
   const prefix = `--${name}=`;
   const given = process.argv.slice(2).find((argument) => argument.startsWith(prefix));
@@ -53,9 +49,7 @@ const deadlineMs = numberArgument('deadline-s', 300) * 1000;
 /** Which measurements to run: any of the letters a, b, c, d. */
 const only = textArgument('only', 'abcd');
 
-// ---------------------------------------------------------------------------
 // The files the guest may read: a read-only view of a few real directories
-// ---------------------------------------------------------------------------
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../../..');
@@ -153,10 +147,6 @@ function listTypeScriptFiles(virtualDirectory: string): string[] {
     .sort();
 }
 
-// ---------------------------------------------------------------------------
-// Host side of the sandbox
-// ---------------------------------------------------------------------------
-
 interface Counters {
   hostCalls: number;
   bytesToGuest: number;
@@ -209,9 +199,7 @@ function makeHost(counters: Counters): QuickJsHost {
   };
 }
 
-// ---------------------------------------------------------------------------
 // Guest side: what an indexer or a type-check tool would run in the sandbox
-// ---------------------------------------------------------------------------
 
 const guestDriver = String.raw`
 "use strict";
@@ -341,10 +329,6 @@ const repositoryOptions = {
   skipLibCheck: true,
   types: [],
 };
-
-// ---------------------------------------------------------------------------
-// Measuring
-// ---------------------------------------------------------------------------
 
 function megabytes(bytes: number): string {
   return `${(bytes / MIB).toFixed(1)} MiB`;

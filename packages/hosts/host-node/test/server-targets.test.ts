@@ -1,7 +1,7 @@
 // Requests no URL can be made of, sent to the session's server over a raw
 // socket (design 21.4, A2): the server answers 400 without a token and keeps
 // serving. A target or Host that `new URL` refuses, or a method that `Request`
-// refuses, once threw inside node:http's listener and ended the process.
+// refuses, thrown inside node:http's listener, would end the process.
 
 import assert from 'node:assert/strict';
 import { connect } from 'node:net';

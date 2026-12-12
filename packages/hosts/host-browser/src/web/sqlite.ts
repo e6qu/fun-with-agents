@@ -8,9 +8,10 @@
 //
 // A database is a file in the pool, and opening fails if the pool cannot be
 // had (S3). When the browser will store no more for the origin, a write fails
-// with that said plainly (`STORAGE_FULL`), not as SQLite's "disk I/O error". The one exception is a realm in an opaque origin, which has no
-// storage at all (`openSqliteInMemory`): only a configuration that names the
-// sandbox origin "null" makes one.
+// with that said plainly (`STORAGE_FULL`), not as SQLite's "disk I/O error".
+// The one exception is a realm in an opaque origin, which has no storage at
+// all (`openSqliteInMemory`): only a configuration that names the sandbox
+// origin "null" makes one.
 
 import sqlite3InitModule from '@sqlite.org/sqlite-wasm';
 import type { Database, PreparedStatement, Sqlite3Static } from '@sqlite.org/sqlite-wasm';
@@ -27,7 +28,6 @@ const HANDLE_WAIT_MS = 6000;
 const HANDLE_RETRY_MS = 100;
 
 export interface SqlitePoolOptions {
-  /** The SQLite WebAssembly binary. */
   readonly wasm: ArrayBuffer;
   /** The pool's name. It is also its directory in the origin's private file system. */
   readonly name: string;
@@ -127,7 +127,6 @@ function plainly(cause: unknown): unknown {
   return new Error(`${STORAGE_FULL} (SQLite: ${cause instanceof Error ? cause.message : String(cause)})`, { cause });
 }
 
-/** Whether a call into SQLite is under way in this Worker. */
 let inSqlite = false;
 
 /**

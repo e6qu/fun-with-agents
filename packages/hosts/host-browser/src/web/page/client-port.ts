@@ -34,7 +34,6 @@ export class PortApi implements ClientApi {
     this.sent = sent;
   }
 
-  /** One reply from the agent. */
   deliver(id: number, reply: ClientReply): void {
     this.handlers.get(id)?.(reply);
   }

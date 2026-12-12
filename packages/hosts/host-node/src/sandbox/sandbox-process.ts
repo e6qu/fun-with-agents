@@ -90,8 +90,7 @@ type RealmState =
 
 /**
  * What the process's log file (`sandbox.log`) shows of its signals: each log
- * line, as it was shown before signals were written. A start that fails shows
- * the end of that file.
+ * line. A start that fails shows the end of that file.
  */
 function logFile(write: (text: string) => void): Telemetry {
   return {
@@ -184,8 +183,6 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
     if (value.kind === 'None') throw new Error('the sandbox has no working tree yet');
     return value.value;
   };
-
-  // ---------------------------------------------------------------- the realm
 
   const forward = (realm: Realm, held: Held, kind: Pending['kind'], extra: { readonly wallMs: number; readonly execution: Option<string>; readonly to: Option<LayerId> }): number => {
     const realmId = nextRealmId++;
@@ -380,8 +377,6 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
       throw cause;
     }
   };
-
-  // ------------------------------------------------------------- the sessions
 
   /** Puts a session's id in front of a program id or a key, so that no two sessions' can be the same. */
   const own = (member: Member, id: string): Option<EffectId> => {
@@ -644,7 +639,6 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
   if (joined().length === 0) startIdle();
 }
 
-/** Whether something answers on this socket. */
 export function answers(socket: string): Promise<boolean> {
   return new Promise((resolve) => {
     const probe = connect(socket);

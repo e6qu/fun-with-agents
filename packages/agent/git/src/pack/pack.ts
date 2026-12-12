@@ -428,8 +428,6 @@ export function indexPack(pack: Uint8Array, limits: PackLimits): Result<PackInde
   return ok({ objects, kept, deltas, read });
 }
 
-// --- writing ---------------------------------------------------------------------
-
 export interface PackBuilder {
   /** Adds an object, stored whole. `content` is not copied and must not change afterwards. */
   readonly add: (type: ObjectType, content: Uint8Array) => void;

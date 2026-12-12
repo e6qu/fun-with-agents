@@ -73,8 +73,6 @@ export interface Requirement {
   readonly text: string;
 }
 
-// --- tokens --------------------------------------------------------------------------------------------------
-
 type Token =
   | { readonly kind: 'Word'; readonly text: string }
   | { readonly kind: 'Text'; readonly text: string }
@@ -122,8 +120,6 @@ function tokenize(text: string): Result<Token[], string> {
   }
   return ok(tokens);
 }
-
-// --- markers -------------------------------------------------------------------------------------------------
 
 class MarkerParser {
   readonly #tokens: readonly Token[];
@@ -291,8 +287,6 @@ export function applies(requirement: Requirement, environment: MarkerEnvironment
   }
   return ok('No');
 }
-
-// --- requirements --------------------------------------------------------------------------------------------
 
 const REQUIREMENT = /^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(?:\[([^\]]*)\])?\s*(.*)$/s;
 

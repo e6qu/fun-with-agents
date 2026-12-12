@@ -233,7 +233,7 @@ test('X7: a configuration whose rules would let the repository host be asked for
   assert.match(said((config) => (config.selfImprovement.repository.branchPrefix = 'main')), /branchPrefix must be made of/);
 });
 
-// --- what is not in the source (X9, X7) ------------------------------------------------------
+// What is not in the source (X9, X7).
 
 const packages = fileURLToPath(new URL('../../../', import.meta.url));
 

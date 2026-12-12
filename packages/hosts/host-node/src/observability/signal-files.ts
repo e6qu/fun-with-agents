@@ -10,17 +10,18 @@
 // OpenTelemetry Collector's `otlp_json_file` receiver can read the files as
 // they are. A line is appended whole with one synchronous write, so a reader
 // sees every signal emitted before it read; no file is held open, so a
-// process that opens many sessions holds no descriptor for any of them. Nothing here opens a connection:
-// shipping signals anywhere is the Collector's job (OB4).
+// process that opens many sessions holds no descriptor for any of them.
+// Nothing here opens a connection: shipping signals anywhere is the
+// Collector's job (OB4).
 //
 // When an append takes a file past `maxFileBytes`, the file is renamed to the
 // next numbered file of its kind (`<role>-<pid>-<started>.logs.1.jsonl`, then
 // `.2`, and so on) and an empty one is made in its place at once, as
 // logrotate's `create` does: a Collector that listed the file just before the
 // rename then opens the new one, rather than finding nothing and logging an
-// error. A rename moves whole lines, so no line is lost or split. Past `maxFiles` numbered files of a kind,
-// the oldest are deleted. A reader reads a process's numbered files in order,
-// then the one being written.
+// error. A rename moves whole lines, so no line is lost or split. Past
+// `maxFiles` numbered files of a kind, the oldest are deleted. A reader reads
+// a process's numbered files in order, then the one being written.
 
 import { Buffer } from 'node:buffer';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
@@ -60,7 +61,6 @@ function signalFileName(name: string): SignalFileName | undefined {
   return { name, process: stem, kind, rotated: number === undefined ? Number.POSITIVE_INFINITY : Number(number) };
 }
 
-/** The name of a process's rotated file of a kind. */
 export function rotatedSignalFile(prefix: string, kind: SignalKind, rotated: number): string {
   return `${prefix}.${SIGNAL_FILE_PART[kind]}.${rotated}.jsonl`;
 }

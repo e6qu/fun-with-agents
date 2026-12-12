@@ -55,10 +55,6 @@ static int trouble(const char *path) {
   return TROUBLE;
 }
 
-// ---------------------------------------------------------------------------
-// Files and lines
-// ---------------------------------------------------------------------------
-
 struct line {
   const char *text;
   size_t length; // with the newline, when there is one
@@ -126,9 +122,7 @@ static void unload(struct file *f) {
   memset(f, 0, sizeof *f);
 }
 
-// ---------------------------------------------------------------------------
 // Which lines changed
-// ---------------------------------------------------------------------------
 //
 // 1. The lines both files begin with, and those both end with, are left out,
 //    but for `context` lines of each (the "part" of each file compared), so
@@ -522,10 +516,6 @@ static long find_changes(const struct file *a, const struct file *b, long contex
   return count;
 }
 
-// ---------------------------------------------------------------------------
-// Output
-// ---------------------------------------------------------------------------
-
 static void print_line(const char *prefix, const struct line *l) {
   fputs(prefix, stdout);
   fwrite(l->text, 1, l->length, stdout);
@@ -589,10 +579,6 @@ static void print_normal(const struct file *a, const struct file *b, const struc
     for (long k = 0; k < c->inserted; k++) print_line("> ", &b->lines[c->line1 + k]);
   }
 }
-
-// ---------------------------------------------------------------------------
-// Comparing files and directories
-// ---------------------------------------------------------------------------
 
 static int is_binary(const struct file *f) {
   return f->size > 0 && memchr(f->data, 0, f->size < BINARY_PROBE ? f->size : BINARY_PROBE) != NULL;
@@ -801,10 +787,6 @@ static int compare_operands(const char *path0, const char *path1) {
   if (directory0 || directory1) return compare_directories(path0, path1, absent[0], absent[1]);
   return compare_files(path0, path1, absent[0], absent[1], 0);
 }
-
-// ---------------------------------------------------------------------------
-// Arguments
-// ---------------------------------------------------------------------------
 
 static _Noreturn void usage(const char *problem, const char *what) {
   if (problem != NULL) fprintf(stderr, "diff: %s%s\n", problem, what);

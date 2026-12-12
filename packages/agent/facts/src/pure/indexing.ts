@@ -20,8 +20,6 @@ import { nodeKey } from './node.ts';
 import type { GraphNode } from './node.ts';
 import type { IndexedFacts, TripleDraft } from './tools.ts';
 
-// --- the indexers ------------------------------------------------------------------
-
 export interface Indexer {
   readonly language: IndexedLanguage;
   readonly name: IndexerName;
@@ -30,7 +28,6 @@ export interface Indexer {
    * changing can change the facts, so either makes a new version (D34).
    */
   readonly version: IndexerVersion;
-  /** The file name endings this indexer reads. */
   readonly extensions: NonEmptyArray<string>;
 }
 
@@ -72,7 +69,6 @@ export function indexerFor(language: IndexedLanguage): Indexer {
   }
 }
 
-/** Whether the indexer reads files with this name. */
 export function indexerReads(which: Indexer, path: WorkspacePath): boolean {
   const name = WorkspacePath.base(path);
   return which.extensions.some((extension) => name.length > extension.length && name.endsWith(extension));
@@ -90,8 +86,6 @@ export function isTestFile(language: IndexedLanguage, path: WorkspacePath): bool
       return absurd(language);
   }
 }
-
-// --- what an indexer says about one file ---------------------------------------------
 
 /** What an import names: a path relative to the importing file's directory, or a module by its name. */
 export type ImportTarget =
@@ -145,8 +139,6 @@ export const indexerOutputCodec: Codec<IndexerOutput> = deferred(() =>
   }),
 );
 
-// --- what the realm reports for one run ------------------------------------------------
-
 /** What became of one file the run was asked to read. */
 export type FileReading =
   /** `output` is the indexer's own text about the content with this hash; it is parsed with `indexerOutputCodec`. */
@@ -190,8 +182,6 @@ export const indexReportCodec: Codec<IndexReport> = deferred(() =>
     ),
   }),
 );
-
-// --- from an indexer's words to facts ----------------------------------------------------
 
 function predicate(name: string): PredicateName {
   if (PredicateName.is(name)) return name;
@@ -333,8 +323,6 @@ export function readingsFor(asked: readonly WorkspacePath[], report: IndexReport
   }
   return ok(report.files);
 }
-
-// --- facts.index ---------------------------------------------------------------------
 
 export type IndexSelection =
   | { readonly kind: 'Paths'; readonly paths: NonEmptyArray<WorkspacePath> }

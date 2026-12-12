@@ -116,7 +116,7 @@ test('29.3, I3: a call the MCP SDK client gives up on, by its signal or by its t
   await client.close();
 
   // Each cancellation stopped the turn its call ran in, as a user's stop does. The first comes while the turn's
-  // snapshot is still being taken, which once left the session on the sealed layer and refused every later write.
+  // snapshot is still being taken: that must not leave the session on the sealed layer, refusing every later write.
   const written = log(directory);
   assert.equal(written.match(/stopped: UserStopped/g)?.length, 2, written);
 });

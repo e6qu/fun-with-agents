@@ -16,8 +16,6 @@ import { ANTHROPIC_WORDS, OPENAI_WORDS, anthropicTurn, cut, generateStream, open
 
 const encoder = new TextEncoder();
 
-// --- the edge's usage meter ---------------------------------------------------------------
-
 /** The first byte of an input says whose answer it is, and whether it is streamed. */
 const KINDS: readonly (readonly [EdgeProvider, boolean])[] = [['anthropic', true], ['openai', true], ['anthropic', false], ['openai', false]];
 
@@ -80,8 +78,6 @@ const usage: Target = {
     holds(same(tokens, { input: recorded.input, output: recorded.output, cacheRead: recorded.cacheRead, cacheWrite: recorded.cacheWrite }), () => `the edge charges ${JSON.stringify(tokens)}, the session records ${JSON.stringify(recorded)}`);
   },
 };
-
-// --- redaction ----------------------------------------------------------------------------
 
 const SECRET_PIECES = ['s3cr3t', 'tok', 'tok_', 'en', 'a', 'aa', ' ', '+', '/', '=', '%', '"', '\\', 'é', '🔑', '\n', '\0', '[REDACTED:', ']'];
 
@@ -153,8 +149,6 @@ const redact: Target = {
     holds(same(streamed, whole.bytes) && redactions === whole.redactions, () => `redacted in pieces (${redactions}): ${JSON.stringify(new TextDecoder().decode(streamed))}; whole (${whole.redactions}): ${JSON.stringify(new TextDecoder().decode(whole.bytes))}`);
   },
 };
-
-// --- a token endpoint's answer --------------------------------------------------------------
 
 function must<T>(parsed: Result<T, unknown>): T {
   if (!parsed.ok) throw new Error('a fixed value of the fuzz target does not parse');

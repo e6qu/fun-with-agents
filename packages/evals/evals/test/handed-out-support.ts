@@ -1,6 +1,4 @@
-// The configuration and the stand-in network of the hand-out tests (24.3,
-// E4.2): a GitHub App's installation token bound for the lead and handed out
-// to it with `credential_token`, and a paste site the lead may reach.
+// The configuration and the stand-in network of the hand-out tests (24.3, E4.2).
 
 import { generateKeyPairSync } from 'node:crypto';
 import { DEFAULT_EXAMPLE, exampleConfig } from '../src/index.ts';

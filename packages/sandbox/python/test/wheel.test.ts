@@ -187,7 +187,7 @@ test('the official numpy wheel unpacks to exactly the files its RECORD lists', a
 
 test('an entry that inflates past the size its directory records is refused before more than that size is handed out (second review, W5)', async () => {
   // 64 MiB of zeros deflate to about 64 KiB. The verdict of a CI evaluation is read with this reader from a
-  // downloaded archive, and only the size the directory states was checked before the whole entry was inflated.
+  // downloaded archive, whose directory may understate an entry's size.
   const archive = buildZip([{ name: 'verdict.json', content: new Uint8Array(64 * 1024 * 1024), method: 'Deflated' }]);
   const directoryAt = archive.length - 22 - (46 + 'verdict.json'.length);
   new DataView(archive.buffer).setUint32(directoryAt + 24, 1000, true);

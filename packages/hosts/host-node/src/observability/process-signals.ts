@@ -85,8 +85,7 @@ export function sampleMemoryEvery(host: Observer): () => void {
 
 /**
  * What the command line also shows on standard error: with `--trace`, every
- * signal as a line of JSON; otherwise warnings and errors, one line each, as
- * the diagnostics these signals replace were shown.
+ * signal as a line of JSON; otherwise warnings and errors, one line each.
  */
 export function stderrTelemetry(write: (text: string) => void, everything: boolean): Telemetry {
   return {

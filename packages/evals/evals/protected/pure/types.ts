@@ -223,7 +223,6 @@ export interface ResultRecord {
   readonly run: Count;
   /** How many runs of each task the evaluation was configured to make. */
   readonly runs: Count;
-  /** The evaluation run's spending budget. */
   readonly budget: MicroUsd;
   readonly outcome: Outcome;
   /** The agent's model usage, counted by the harness where the model answered: at its relay, or by its scripted model (W3). */
@@ -275,7 +274,6 @@ export interface RecordedEvent {
 export interface RegressionCase {
   readonly id: string;
   readonly title: string;
-  /** The commit that fixed the bug. */
   readonly fixedIn: string;
   readonly bug: BugRecord;
   /** The stored spec of the actor the log belongs to. */

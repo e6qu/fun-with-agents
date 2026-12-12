@@ -55,7 +55,6 @@ const entryCodec: Codec<LedgerEntry> = tagged<LedgerEntry, 'kind'>('kind', {
   Stopped: { reason: string },
 });
 
-/** The file in the directory; its name says what it is to someone who looks. */
 export const LEDGER_FILE = 'egress-ledger.jsonl';
 
 interface CallTally {

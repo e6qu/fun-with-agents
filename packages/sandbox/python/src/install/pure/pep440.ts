@@ -132,8 +132,6 @@ function baseOf(version: Version): Version {
   return { ...version, pre: undefined, post: undefined, dev: undefined, local: [] };
 }
 
-// --- specifiers ---------------------------------------------------------------------------------------------
-
 export type Operator = '~=' | '==' | '!=' | '<=' | '>=' | '<' | '>' | '===';
 
 export type Specifier =

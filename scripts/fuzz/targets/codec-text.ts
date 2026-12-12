@@ -11,8 +11,6 @@ import type { Random } from '../random.ts';
 import { dictionaryText, shapeWords } from '../shapes.ts';
 import { validValue } from './codecs.ts';
 
-// --- the upgrades ---------------------------------------------------------------
-
 const STORED: { readonly [kind: string]: { readonly codec: Codec<unknown>; readonly upgrade: (text: string, version: number) => string } } = {
   event: { codec: wire.agentEvent as Codec<unknown>, upgrade: wire.upgradedEventText },
   effect: { codec: wire.effect as Codec<unknown>, upgrade: wire.upgradedEffectText },
@@ -65,8 +63,6 @@ const upgrades: Target = {
     holds(upgraded.ok && same(upgraded.value, current.value), () => `${kind}: current text changed in the upgrades: ${encoded.slice(0, 300)}`);
   },
 };
-
-// --- JSON Schema ------------------------------------------------------------------
 
 const SCHEMA_WORDS = ['type', 'string', 'number', 'integer', 'boolean', 'array', 'object', 'null', 'items', 'properties', 'required', 'anyOf', 'oneOf', 'enum', 'const', 'description', 'additionalProperties', '__proto__', 'constructor'];
 
@@ -167,8 +163,6 @@ const jsonSchema: Target = {
   },
 };
 
-// --- front matter -------------------------------------------------------------------
-
 function frontMatterText(random: Random): string {
   const lines: string[] = [random.weighted([[8, '---'], [1, '--- '], [1, '﻿---']])];
   const scalarText = (): string => random.weighted<() => string>([
@@ -223,8 +217,6 @@ const frontMatter: Target = {
     holds(new Set(keys).size === keys.length, () => `a key is written twice: ${keys.join(', ')}`);
   },
 };
-
-// --- OTLP lines -------------------------------------------------------------------
 
 const SIGNAL_KINDS: readonly SignalKind[] = ['Log', 'Span', 'Metric'];
 

@@ -4,7 +4,7 @@
 // period has passed, as at the hard limit. The realm that comes after holds
 // the agent to the same paths and protections as before: ending a realm early
 // opens nothing. The agent's kills (`Ask`) leave such a program to its hard
-// limit, as before. Python is not of those on Node: the realm reads its input
+// limit. Python is not of those on Node: the realm reads its input
 // from the interpreter's interrupt check, so a kill stops a running program.
 
 import assert from 'node:assert/strict';

@@ -66,9 +66,10 @@ export const TARGET_TOUCH = 44;
  * The controls in `scope` smaller than `least` CSS pixels each way that no
  * exception of WCAG 2.5.8 covers, each said as `tag#id "text" WxH`. Controls
  * not drawn are left out, and so are those the exceptions cover: a link, or a
- * button drawn as one, inside a sentence (inline), or a link in a list item of prose (`.fwa-prose`); and a target whose circle
- * of `least` pixels, centred on it, touches no other target and no other
- * small target's circle (spacing).
+ * button drawn as one, inside a sentence (inline), or a link in a list item
+ * of prose (`.fwa-prose`); and a target whose circle of `least` pixels,
+ * centred on it, touches no other target and no other small target's circle
+ * (spacing).
  */
 export async function smallTargets(page: Page, scope: string, least: number): Promise<readonly string[]> {
   return page.evaluate(

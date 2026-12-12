@@ -128,8 +128,6 @@ export function limits(maxPatterns: number, maxDepth: number, maxResults: number
 
 export const noCursor: Option<QueryCursor> = none;
 
-// --- a project memory with no storage: decide over the fold of an array -----------------------
-
 /** The log of a project memory held in an array. Each command is decided against the fold of the log so far. */
 export class PureMemory {
   readonly log: FactEvent[] = [];
@@ -154,8 +152,6 @@ export class PureMemory {
     return { ok: true, value: decision.value.reply };
   }
 }
-
-// --- a project memory on a temporary database file ---------------------------------------------
 
 export function caller(event: number, at: number, write: Caller['write'] = 'CanWrite'): Caller {
   return { agent: actor('main'), conversation: actor('main'), event: seq(event), at: millis(at), write };

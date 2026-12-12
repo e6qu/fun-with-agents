@@ -42,7 +42,6 @@ export function targetOf(text: string): Metric {
   return target;
 }
 
-/** A configuration's text, parsed. */
 export function parsedConfig(text: string): Config {
   const parsed = parseConfig(text, nodeToolRegistry().descriptors);
   if (!parsed.ok) throw new Error(describeConfigError(parsed.error));

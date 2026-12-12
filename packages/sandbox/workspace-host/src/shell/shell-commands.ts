@@ -8,8 +8,6 @@ import { childPath, matchGlob, parseGlob } from '@fwa/workspace-core';
 import { BufferSink, ExitRequested, LimitHit, put } from './shell.ts';
 import type { CommandContext, CommandRun, Shell, Sink } from './shell.ts';
 
-// --- helpers -----------------------------------------------------------------------
-
 function complain(context: CommandContext, message: string): void {
   put(context.err, `${context.name}: ${message}\n`);
 }
@@ -261,8 +259,6 @@ function regex(context: CommandContext, source: string, flags: string): RegExp |
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
-
-// --- output and files --------------------------------------------------------------
 
 function unescape(text: string): string {
   return text.replace(/\\([ntr\\0abfv])/g, (_all, letter: string) => {
@@ -680,8 +676,6 @@ const tee: CommandRun = (context) => {
   for (const sink of sinks) sink.write(context.stdin);
   return 0;
 };
-
-// --- text --------------------------------------------------------------------------
 
 /** `-n 5` and the old spelling `-5`. */
 function lineCount(context: CommandContext): { readonly n: number; readonly operands: readonly string[] } | undefined {
@@ -1338,8 +1332,6 @@ const sed: CommandRun = (context) => {
   }
   return status;
 };
-
-// --- the rest ----------------------------------------------------------------------
 
 function evaluateTest(context: CommandContext, args: readonly string[]): boolean | undefined {
   const first = args[0];

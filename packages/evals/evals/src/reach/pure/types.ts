@@ -51,8 +51,6 @@ export interface RepositoryList {
   readonly repositories: readonly Repository[];
 }
 
-// --- what the driver saw ------------------------------------------------------------------------
-
 /** Test outcomes, summed over the runs of one repository. */
 export interface Counts {
   /** Test files the suite names. */
@@ -157,8 +155,6 @@ export interface Candidates {
   readonly revision: 1;
   readonly candidates: readonly Candidate[];
 }
-
-// --- blockers ------------------------------------------------------------------------------------
 
 export const BLOCKER_IDS = [
   'PackageNotInLock',

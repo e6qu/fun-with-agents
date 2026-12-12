@@ -50,10 +50,10 @@ const APP_NAME = 'fun-with-agents';
 const NARROW = '(max-width: 72rem)';
 const PHONE = '(max-width: 40rem)';
 
-/** What every host's page does once, before it shows anything: a theme button in each place kept for one, and the skip link. */
 /** `#app` as the document has it before any page fills it, so that each page after the first starts from it (`Page.dispose`). */
 let pristineApp: Node | undefined;
 
+/** What every host's page does once, before it shows anything: a theme button in each place kept for one, and the skip link. */
 export function preparePage(): void {
   pristineApp = need('#app', HTMLElement).cloneNode(true);
   for (const slot of document.querySelectorAll('.theme-slot')) slot.replaceChildren(themeButton());
@@ -338,8 +338,6 @@ export class Page {
     this.status.readErrors();
   }
 
-  // --- moving ---
-
   /** Opens an agent on a centre tab, as a step the browser's Back returns from. */
   private navigate(conversation: ActorId, centre: Centre): void {
     const fragment = formatRoute({ conversation, centre });
@@ -422,8 +420,6 @@ export class Page {
     this.navigate(this.view.conversation, { kind: 'Logs' });
     (await this.centre.logs())?.filterErrors();
   }
-
-  // --- the bars ---
 
   /** On a phone the panel is a surface of its own: whatever opens or focuses it shows that surface first. */
   private showTerminalSurface(): void {
@@ -576,8 +572,6 @@ export class Page {
     return [...byPath.entries()].map(([path, lines]) => ({ path, lines }));
   }
 
-  // --- keys ---
-
   private key(event: KeyboardEvent): void {
     const ctrl = event.ctrlKey || event.metaKey;
     const inDialog = event.target instanceof Element && event.target.closest('dialog') !== null;
@@ -647,8 +641,7 @@ export class Page {
     }
   }
 
-  // --- the graph, followed for as long as the page is open (A4) ---
-
+  /** Follows the graph for as long as the page is open (A4). */
   private async followGraph(): Promise<void> {
     this.graphFollowed = true;
     const broken = new AbortController();
@@ -701,8 +694,6 @@ export class Page {
       this.centre.update();
     });
   }
-
-  // --- the conversation of the agent open ---
 
   private async followConversation(conversation: ActorId, signal: AbortSignal): Promise<void> {
     this.status.say('Loading…', false);

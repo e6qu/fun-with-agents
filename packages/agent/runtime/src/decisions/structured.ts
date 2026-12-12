@@ -39,8 +39,6 @@ const SCHEMA_NAME = 'decision';
 
 export type StructuredApi = 'AnthropicMessages' | 'OpenAIResponses' | 'ChatCompletions';
 
-// --- the question, put to a language model ----------------------------------------------
-
 /** What the model is told: what it is for, how to answer, and each question with what its answers mean. */
 export function structuredInstructions(questions: readonly NamedQuestion[]): string {
   const lines = [
@@ -115,8 +113,6 @@ export function structuredBody(api: StructuredApi, model: string, request: Decis
 function headersFor(api: StructuredApi): readonly Header[] {
   return api === 'AnthropicMessages' ? [{ name: 'anthropic-version', value: ANTHROPIC_VERSION }] : [];
 }
-
-// --- what comes back ---------------------------------------------------------------------
 
 /** What is read of a format's answer: the model, the text of the answer or that it was refused, and the tokens. */
 export interface StructuredReply {

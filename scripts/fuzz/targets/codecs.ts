@@ -37,8 +37,6 @@ function codecsOf(module: { readonly [name: string]: unknown }): Map<string, Any
   return out;
 }
 
-// --- repairing a value until the codec reads it --------------------------------
-
 type PathStep = string | number;
 
 /** `$.a.b[3].c` as steps. A field name with a dot or bracket in it is not split right, which only costs a repair. */
@@ -109,8 +107,6 @@ export function validValue(random: Random, codec: AnyCodec): unknown {
   }
   return value;
 }
-
-// --- the property ---------------------------------------------------------------
 
 /** Checks the codec property on one text: no throw, and a parsed value round-trips. */
 export function checkCodec(name: string, codec: AnyCodec, text: string): void {

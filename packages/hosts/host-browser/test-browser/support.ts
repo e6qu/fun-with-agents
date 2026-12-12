@@ -1,7 +1,6 @@
-// What the browser tests share: the host served on two origins of this
-// machine, the relay when the test uses one, and a browser driven by
-// Playwright (Chromium, or the engine FWA_BROWSER names). Everything is real except the model and the network beyond the
-// relay, which the test supplies.
+// What the browser tests share: the host served on two origins of this machine, the relay when the test uses
+// one, and a browser driven by Playwright (Chromium, or the engine FWA_BROWSER names). Everything is real
+// except the model and the network beyond the relay, which the test supplies.
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -273,9 +272,8 @@ export interface Stored {
  * It is read from a page of that origin which runs nothing of the host, so the
  * pages that hold the databases open must be closed first: an open database is
  * locked, and reading waits for the lock to go.
- */
-/**
- * What `origin` keeps. With `within`, it is read in a frame of a page of that
+ *
+ * With `within`, it is read in a frame of a page of that
  * origin, as the realm's frame is in the app's page: WebKit keeps an embedded
  * origin's storage apart for each site that embeds it, so a page of the
  * sandbox origin opened on its own would see none of what the realm kept.

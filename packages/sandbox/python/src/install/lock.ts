@@ -11,8 +11,6 @@ import { err, ok, Sha256 } from '@fwa/core';
 import type { Option, Result, WheelTarget } from '@fwa/core';
 import { normalizePackageName } from './pure/names.ts';
 
-// --- domain ------------------------------------------------------------------
-
 export type LockPackageKind = 'Package' | 'SharedLibrary' | 'CpythonModule' | 'StaticLibrary';
 
 // Where a wheel is unpacked is a type of the workspace channel, so it is the core's.
@@ -47,8 +45,6 @@ export interface PyodideLock {
 }
 
 export { normalizePackageName };
-
-// --- wire --------------------------------------------------------------------
 
 type WirePackageType = 'package' | 'shared_library' | 'cpython_module' | 'static_library';
 type WireInstallDir = 'site' | 'dynlib';
@@ -153,7 +149,6 @@ const TARGETS: { readonly [wire in WireInstallDir]: WheelTarget } = {
 /** A wheel is fetched by joining its file name to the release's directory, so it must be a bare file name. */
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
 
-/** Parses the text of `pyodide-lock.json`. */
 export function parsePyodideLock(text: string): Result<PyodideLock, ParseError> {
   const wire = parseJson(wireLock, text);
   if (!wire.ok) return wire;
@@ -181,8 +176,6 @@ export function parsePyodideLock(text: string): Result<PyodideLock, ParseError> 
     packages,
   });
 }
-
-// --- resolution --------------------------------------------------------------
 
 /** One wheel to fetch, verify and unpack. */
 export interface WheelPin {

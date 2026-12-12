@@ -47,8 +47,6 @@ function count(value: number): Count {
   throw new Error(`not a count: ${value}`);
 }
 
-// --- the generated projects -------------------------------------------------------------
-
 interface Generated {
   readonly path: string;
   readonly content: string;
@@ -263,8 +261,6 @@ function pythonFile(i: number): Generated {
     ].join('\n'),
   };
 }
-
-// --- measuring ----------------------------------------------------------------------------
 
 /** Peak resident memory of a process in bytes, from /proc. */
 function peakRss(pid: number): string {

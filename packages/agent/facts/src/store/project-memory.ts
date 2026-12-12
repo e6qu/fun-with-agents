@@ -55,8 +55,6 @@ import { listPredicates, registerPredicate, seedVocabulary } from '../pure/vocab
 import type { Predicate, Vocabulary } from '../pure/vocabulary.ts';
 import type { SqlRow, SqlStore, SqlValue } from './sql.ts';
 
-// --- who is calling -----------------------------------------------------------------
-
 /** Whether the caller's role has a policy rule that allows writing facts (22.8). */
 export type WritePermission = 'CanWrite' | 'ReadOnly';
 
@@ -68,8 +66,6 @@ export interface Caller {
   readonly at: Millis;
   readonly write: WritePermission;
 }
-
-// --- system graphs (F8) -----------------------------------------------------------------
 
 /**
  * One of the system's own structures, presented as facts: conversation links,
@@ -100,8 +96,6 @@ export interface RebuildReport {
   /** How many log events were folded. */
   readonly events: number;
 }
-
-// --- schema ---------------------------------------------------------------------------
 
 /** Bumped when the projection tables change shape, which makes the next open rebuild them. */
 const PROJECTION_VERSION = 1;
@@ -158,8 +152,6 @@ CREATE TABLE search_nodes (
 CREATE VIRTUAL TABLE search_text USING fts5 (words, tokenize = "unicode61 remove_diacritics 0");
 `;
 
-// --- parsing rows -----------------------------------------------------------------------
-
 function textColumn(row: SqlRow, column: string): string {
   const value = row[column];
   if (typeof value === 'string') return value;
@@ -199,8 +191,6 @@ function eventOfRow(row: SqlRow): Result<FactEvent, LogFault> {
   if (parsed.value.seq !== seq) return err({ kind: 'OutOfOrder', seq: parsed.value.seq, expected: seq });
   return parsed;
 }
-
-// --- the index over SQL -------------------------------------------------------------------
 
 function scopeSql(scope: FactScope): string {
   switch (scope) {
@@ -277,8 +267,6 @@ export function sqlFactIndex(store: SqlStore, chunk: PositiveInt): FactIndex {
   };
 }
 
-// --- the actor's storage -------------------------------------------------------------------
-
 /** Carries a log fault out of a transaction, so that the transaction rolls back. */
 class LogFaultError extends Error {
   readonly fault: LogFault;
@@ -333,8 +321,6 @@ export class ProjectMemory {
     return ok(memory);
   }
 
-  // --- writes: decide, append, project, in one transaction ---------------------------------
-
   /** `facts.assert`: adds facts. Each is `Added`, or `AlreadyKnown` with the existing fact. */
   assert(input: AssertInput, caller: Caller): Result<AssertOutput, FactError> {
     const reply = this.#write(caller, (stamp) => assertCommand(input, stamp));
@@ -380,29 +366,22 @@ export class ProjectMemory {
     throw new Error(`fact store: a registration was answered with ${reply.value.kind}`);
   }
 
-  // --- reads: the project's facts and the system graphs, as one graph ------------------------
-
-  /** `facts.query` */
   query(input: QueryInput): Result<QueryOutput, FactError> {
     return query(this.#readVocabulary(), this.#all, input, this.#options.limits);
   }
 
-  /** `facts.neighbours` */
   neighbours(input: NeighboursInput): Result<NeighboursOutput, FactError> {
     return neighbours(this.#all, input, this.#options.limits);
   }
 
-  /** `facts.path` */
   path(input: PathInput): Result<PathOutput, FactError> {
     return path(this.#readVocabulary(), this.#all, input, this.#options.limits);
   }
 
-  /** `facts.map` */
   map(input: MapInput): Result<MapOutput, FactError> {
     return map(this.#readVocabulary(), this.#all, input, this.#options.limits);
   }
 
-  /** `facts.search` */
   search(input: SearchInput): SearchOutput {
     return search(this.#all, input, this.#options.limits);
   }
@@ -415,8 +394,6 @@ export class ProjectMemory {
     }
     return { predicates: entries };
   }
-
-  // --- the log and its projection -------------------------------------------------------------
 
   /** Reads up to `limit` events of the log, starting at `from`. */
   readLog(from: EventSeq, limit: PositiveInt): Result<readonly FactEvent[], LogFault> {
@@ -463,8 +440,6 @@ export class ProjectMemory {
       throw cause;
     }
   }
-
-  // --- private --------------------------------------------------------------------------------
 
   #seq(value: number): EventSeq {
     if (EventSeq.is(value)) return value;

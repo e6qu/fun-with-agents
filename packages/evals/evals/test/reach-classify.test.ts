@@ -54,7 +54,7 @@ test('a failure message names the blocker it points to', () => {
     ["ReferenceError: 'describe' is not defined", 'OtherTestRunner'],
     ["ReferenceError: 'Buffer' is not defined", 'NodeGlobal'],
     ['AssertionError: assert 1 == 2', 'TestFailure'],
-    // What the test runner says now that it resolves packages and has Node's built-ins.
+    // What the test runner says when it resolves packages and has Node's built-ins.
     ['Error: cannot import "node:child_process" in the sandbox: the sandbox has no processes', 'Subprocesses'],
     ['Error: cannot import "node:http" in the sandbox: the sandbox has no network for tests', 'Sockets'],
     ['Error: cannot import "node:worker_threads" in the sandbox: the sandbox has no threads', 'Threads'],

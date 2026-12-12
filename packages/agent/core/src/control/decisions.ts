@@ -27,8 +27,6 @@ export const Probability = {
   },
 };
 
-// --- questions and answers ------------------------------------------------------------
-
 export interface ChoiceOption {
   readonly name: string;
   readonly description: string;
@@ -165,8 +163,6 @@ export function decisionCost(usage: DecisionUsage, pricing: DecisionPricing): nu
   return decisionTokenCost(usage, pricing) + pricing.perAnswer;
 }
 
-// --- thresholds -----------------------------------------------------------------------
-
 /** "Yes" is decided at `yesAtLeast` or above, "no" at `noAtMost` or below, and nothing in between. */
 export interface YesNoThresholds {
   readonly yesAtLeast: Probability;
@@ -234,8 +230,6 @@ export function choiceAnswer(options: NonEmptyArray<ChoiceOption>, given: readon
   }
   return ok({ kind: 'Choice', probabilities: [head, ...tail] });
 }
-
-// --- decision points --------------------------------------------------------------------
 
 /**
  * Whether an answer is acted on. In `Shadow` the question is asked and the
@@ -434,8 +428,6 @@ export function reportRecords(report: DecisionReport): readonly DecisionRecord[]
   return report.kind === 'NoDecision' ? [] : report.kind === 'Asked' ? [report.record] : report.records;
 }
 
-// --- several questions, combined in code ------------------------------------------------
-
 /**
  * How a hook's questions make one answer (27.4). `AllYes`: "yes" when every
  * question is a decided yes, "no" as soon as one is a decided no. `AnyYes`:
@@ -457,8 +449,8 @@ function isAnswer(outcome: DecisionOutcome, answer: 'Yes' | 'No'): boolean {
  * `rule`. An answer that settles the rule settles it whatever the others say.
  * With every question answered and none settling it, an unavailable answer
  * comes first, a state too large to send included, so that the hook's
- * `whenUnavailable` holds, then an undecided one. Every question is still asked, in one request, so each has its record
- * (27.4).
+ * `whenUnavailable` holds, then an undecided one. Every question is still
+ * asked, in one request, so each has its record (27.4).
  */
 export function probeStep(rule: ProbeRule, outcomes: readonly DecisionOutcome[], total: number): ProbeStep {
   const [settles, all] = rule === 'AllYes' ? (['No', 'Yes'] as const) : (['Yes', 'No'] as const);

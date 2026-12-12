@@ -43,8 +43,6 @@ import type {
 import type { GitReply, GitRequest } from '@fwa/git';
 import type { NpmReply, NpmRequest } from '@fwa/npm/protocol';
 
-// --- Store ----------------------------------------------------------------------
-
 export interface StoredEvent {
   readonly seq: number;
   readonly at: number;
@@ -133,8 +131,6 @@ export interface Store {
   readonly deleteActor: (id: ActorId) => void;
 }
 
-// --- model -----------------------------------------------------------------------
-
 export interface ModelCallContext {
   /** The effect's id; sent to the vendor as the idempotency key. */
   readonly idempotencyKey: EffectId;
@@ -153,8 +149,6 @@ export interface ModelProvider {
   readonly name: ProviderName;
   readonly call: (request: ModelRequest, context: ModelCallContext) => Promise<Result<AssistantMessage, ModelFailure>>;
 }
-
-// --- workspace ---------------------------------------------------------------------
 
 export interface ProcessResult {
   readonly end: ProcessEnd;
@@ -250,8 +244,6 @@ export interface PackageInstaller {
    */
   readonly install: (request: PackageInstallRequest) => Promise<Result<readonly InstalledPackage[], string>>;
 }
-
-// --- the rest ------------------------------------------------------------------------
 
 export interface Hooks {
   /**

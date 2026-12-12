@@ -131,17 +131,14 @@ export function piAssistant(message: AssistantMessage, model: ModelRef, at: numb
   };
 }
 
-/** A tool's result as pi has it. */
 export function piToolResult(call: string, tool: string, content: Payload, failed: boolean, at: number): Json {
   return { role: 'toolResult', toolCallId: call, toolName: tool, content: [{ type: 'text', text: payloadText(content) }], isError: failed, timestamp: at };
 }
 
-/** The user's message as pi has it. */
 export function piUser(text: string, at: number): Json {
   return { role: 'user', content: text, timestamp: at };
 }
 
-/** A tool call's arguments as pi has them. */
 export function piArguments(args: Payload): Json {
   return argumentsJson(args);
 }

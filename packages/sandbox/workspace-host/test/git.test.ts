@@ -243,8 +243,6 @@ test('24.1 fetch: a directory that exists is not written into', () => {
   assert.deepEqual(filesUnder(ws.view, '/taken'), ['mine.txt']);
 });
 
-// --- hostile input ---------------------------------------------------------------------
-
 const BLOB = utf8Encode('content\n');
 
 function treeBytes(entries: readonly (readonly [mode: string, name: string | Uint8Array, id: string])[]): Uint8Array {
@@ -400,8 +398,6 @@ test('24.1 fetch: a file the workspace will not hold fails the whole fetch, and 
   const next = small.commit('small');
   assert.equal(checkout(ws, '/into/project', packOf(small, next), next).kind, 'CheckedOut');
 });
-
-// --- push --------------------------------------------------------------------------------
 
 /** Puts a pack's objects into the repository, as a remote that received it would. */
 function receive(repo: Repository, pack: Uint8Array, branch: string, commit: string): void {
@@ -590,8 +586,6 @@ test('24.1 push: nothing to commit, an unsafe name, a directory that was not fet
   assert.equal(refusal(prepare(ws, '/workspace/project')), 'NotFetched');
 });
 
-// --- kills (S4, K1) ------------------------------------------------------------------------
-
 function runKilled(file: string, request: GitRequest, dieAt: string): string {
   const requestFile = join(temp(), 'request.json');
   writeFileSync(requestFile, gitRequestCodec.encode(request));
@@ -670,8 +664,7 @@ test('24.1 and K1: a push killed after its commit was made does not make a secon
 });
 
 test('24.1 fetch: a tree of many files with the same content is written in time linear in their number', () => {
-  // Found in review after fuzzing found the same pattern in indexPack: the list of the paths of a content was copied for
-  // each path added, so 60,000 files of one content took twenty seconds.
+  // Copying the list of a content's paths for each path added made 60,000 files of one content take twenty seconds.
   const count = 60_000;
   const blob = objectId('blob', BLOB);
   const names = Array.from({ length: count }, (_, at) => `f${String(at).padStart(6, '0')}`);

@@ -1,7 +1,7 @@
 // JSON-RPC 2.0 as the Agent Client Protocol carries it over standard input and
-// output: one message a line. Written here rather than taken from a package,
-// as the brief asks: the framing is small, and what is read is checked here,
-// where a client that does not speak it is told why.
+// output: one message a line. Written here rather than taken from a package:
+// the framing is small, and what is read is checked here, where a client that
+// does not speak it is told why.
 //
 // Batches are not taken: ACP sends none, and a batch would let one line hold
 // many requests whose answers are written in an order the client cannot tell

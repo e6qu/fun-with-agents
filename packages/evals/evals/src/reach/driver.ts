@@ -177,8 +177,6 @@ class Study {
     return this.#runs;
   }
 
-  // --- bringing the repository in --------------------------------------------------------------------
-
   async bringIn(): Promise<BringIn> {
     const repository = this.#repository;
     const fetched = await this.call('git_fetch', { remote: repository.remote, ref: { kind: 'Commit', id: repository.commit }, directory: REPOSITORY_DIRECTORY });
@@ -208,8 +206,6 @@ class Study {
     this.log(`imported ${imported.files} files`);
     return { kind: 'Imported', ms: Date.now() - started, files: imported.files, gitFetch };
   }
-
-  // --- Python ------------------------------------------------------------------------------------------
 
   /**
    * Installs what `names` name that is not installed yet, from the lock file
@@ -519,8 +515,6 @@ class Study {
     }
   }
 
-  // --- JavaScript --------------------------------------------------------------------------------------
-
   /**
    * Installs the repository's npm dependencies with `npm_install`, as an
    * agent would before running its tests. What it placed is recorded as one
@@ -607,7 +601,7 @@ class Study {
   }
 }
 
-/** A glob of the data file (`*`, `**`, `?`) as a regular expression over a whole relative path. */
+/** Modules whose distribution goes by another name. */
 const MODULE_DISTRIBUTIONS: ReadonlyMap<string, string> = new Map([
   ['yaml', 'pyyaml'],
   ['dateutil', 'python-dateutil'],

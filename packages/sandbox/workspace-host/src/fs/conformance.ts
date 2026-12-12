@@ -62,8 +62,6 @@ export interface ConformanceCase {
   readonly run: () => void;
 }
 
-// ------------------------------------------------------------- expectations
-
 function fail(message: string): never {
   throw new Error(message);
 }
@@ -127,8 +125,6 @@ function syncError<T>(result: SyncFsResult<T>, kind: FsError['kind']): void {
   if (result.error.kind !== kind) fail(`expected error ${kind}, got ${show(result.error)}`);
 }
 
-// ------------------------------------------------------------------ fixture
-
 function p(text: string): WorkspacePath {
   if (WorkspacePath.is(text)) return text;
   return fail(`not a workspace path: ${text}`);
@@ -167,7 +163,6 @@ function pattern(length: number, seed: number): Uint8Array {
 
 /** Small chunks, so that files of a few dozen KiB already have many. */
 const CHUNKING: Chunking = { minBytes: 1024, averageBytes: 4096, maxBytes: 16_384 };
-/** The largest chunk. */
 const MAX_CHUNK = CHUNKING.maxBytes;
 
 /** The content hash as the contract defines it, computed from the bytes alone. */
@@ -332,7 +327,6 @@ function chunkRows(store: BlockStore): number {
   return scalar(store, 'SELECT COUNT(*) FROM chunks');
 }
 
-/** Every chunk's refcount equals the number of chunk-list rows that name it, and none is unreferenced. */
 function metaNumber(store: BlockStore, key: string): number {
   return scalar(store, `SELECT CAST(value AS INTEGER) FROM meta WHERE key = '${key}'`);
 }
@@ -392,15 +386,11 @@ function checkRefcounts(store: BlockStore): void {
   equal(dangling, 0, 'chunk references without a chunk');
 }
 
-// -------------------------------------------------------------------- cases
-
 export function conformanceCases(makeStore: () => ConformanceStore): readonly ConformanceCase[] {
   const cases: ConformanceCase[] = [];
   const add = (name: string, run: () => void): void => {
     cases.push({ name, run });
   };
-
-  // ---- typed file requests
 
   add('Write then Read returns the content, its metadata and its hash', () => {
     const { fs, root } = start(makeStore, ROOMY);
@@ -519,8 +509,6 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     equal(expectError(edit('/nope', 'a', 'All'), 'NotFound').path, '/nope', 'missing');
     equal(readText(fs, root, '/e'), 'a b a\n', 'failed edits changed nothing');
   });
-
-  // ---- read before write (PJ5) and patches (PJ4)
 
   add('a guarded write or edit of an existing file needs the hash the agent read; a new file needs none', () => {
     const { fs, root } = start(makeStore, ROOMY);
@@ -792,8 +780,6 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     syncError(fs.view(ghost).stat(path), 'LayerNotFound');
     syncError(fs.view(ghost).create(path, 0o644), 'LayerNotFound');
   });
-
-  // ---- layers
 
   add('a sealed layer rejects every write', () => {
     const { fs, root } = start(makeStore, ROOMY);
@@ -1134,8 +1120,6 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     equal(fs.layers().map((layer) => layer.id), [first, third, side, fourth, other], 'layers');
   });
 
-  // ---- chunks
-
   add('identical content is stored once and released when unreferenced', () => {
     const { fs, root, store } = start(makeStore, ROOMY);
     const body = pattern(5 * MAX_CHUNK, 3);
@@ -1202,8 +1186,6 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     check(chunkRows(store) - chunksBefore <= 3, `${chunkRows(store) - chunksBefore} new chunks for one inserted line`);
     checkRefcounts(store);
   });
-
-  // ---- the executors' view
 
   add('SyncFs writes and reads a 5 MB file at offsets within the cache limit', () => {
     const limit = MIB;
@@ -1420,8 +1402,6 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     equal(lines.matches.length, 1, 'and greps it');
   });
 
-  // ---- durability
-
   add('S4: committed data is there for a second connection that opens the same database', () => {
     const fixture = start(makeStore, ROOMY);
     const { fs, root } = fixture;
@@ -1470,8 +1450,6 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     }
     check(openFailed, 'open on an empty database throws');
   });
-
-  // ---- snapshots kept and merged (6.3)
 
   add('a retained snapshot thins the older snapshots, keeps the newest, and is done once under its key', () => {
     const { fs, root, store } = start(makeStore, ROOMY);

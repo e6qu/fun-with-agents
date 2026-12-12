@@ -1,46 +1,16 @@
-// The demo's page (`/demo/` on the project's site): the browser host from
-// static files, with no server behind it. The visitor chooses how the agent
-// gets its model, then the page supervises the agent as the shipped page does
-// (`../page/host-page.ts`):
+// The demo's page (`/demo/` on the project's site): the browser host from static files, with no server
+// behind it, supervising the agent as the shipped page does (`../page/host-page.ts`). The visitor chooses
+// the scripted demo (`scripted-agent.ts`) or their own key (`key-agent.ts`); USAGE.md, "Demo in the
+// browser", says what each does, and 32.6 how sessions are kept.
 //
-//   the scripted demo  a fixed script plays the model, with no key and no
-//                      network (`scripted-agent.ts`);
-//   your API key       the shipped agent with the vendors' SDKs, which calls
-//                      Claude or OpenAI from this browser through its egress
-//                      proxy (`key-agent.ts`).
+// A key is held as the shipped page holds one: the agent asks the page for it (`NeedSecrets`) and keeps
+// it in its memory or, with "Remember key", in the app origin's storage (24.4). It is never put in the
+// address, the log or anything the page writes itself.
 //
-// The chooser shows two choices and Start; the key's fields appear only when
-// "Your API key" is chosen, and help is in a tooltip or a `<details>`, so the
-// first screen is a choice and one button.
-//
-// A key is held as the shipped page holds one: the agent asks the page for it
-// (`NeedSecrets`) and keeps it where it is told. Here that is the agent's
-// memory unless the visitor ticks "Remember key", and then the app origin's
-// storage, the one place the shipped page keeps keys (24.4). It is never put
-// in the address, the log or anything the page writes itself.
-//
-// The site has one origin, so the sandbox is an opaque frame and the realm's
-// workspace is in its memory (`browser.sandboxOrigin` "null"). The page keeps
-// it in this browser beside the agent's log (`demo-storage.ts`), so a reload
-// continues the session. It does so without asking when nothing has to be
-// asked: with the scripted demo, or a remembered key. "Clear data" removes all
-// of it: one button, in the chooser's footer and, while a session is shown, in
-// the session's top bar beside the "Scripted" badge.
-//
-// The demo keeps many sessions (design 32.6), each with a workspace of its own
-// (28.9): `?session=<name>` opens one, and a visit without it opens the one
-// opened last. The Sessions side bar lists them, pins them and makes new ones;
-// `?sessions` lists them alone, as a phone shows them. Another session is shown
-// in the same document, with no reload: the one shown is closed, its views
-// removed, and the address changed as a link would change it, so that Back
-// returns to it. A new session is named for the visitor and started as the one
-// before it was, when nothing need be asked: the scripted demo, or a remembered
-// key. The top bar also offers the other way to get a model, in a new session.
-//
-// A call to the vendor's API goes from this browser to another origin, which a
-// browser allows only when that API says so (CORS). The chooser says what that
-// takes, and that a backend between the page and the vendor is what works in
-// practice.
+// The site has one origin, so the sandbox is an opaque frame and the realm's workspace is in its memory
+// (`browser.sandboxOrigin` "null"); the page keeps it beside the agent's log (`demo-storage.ts`), so a
+// reload continues the session. Another session is shown in the same document: the one shown is closed,
+// its views removed, and the address changed as a link would change it, so that Back returns to it.
 
 import { button, el, icon, iconButton, notice, openDialog, statusBadge, Toaster, tooltip } from '@fwa/design';
 import { client, parseJson } from '@fwa/codec';
@@ -93,8 +63,6 @@ interface Resumed {
 }
 
 const gateForm = need('#gate-form', HTMLFormElement);
-
-// --- which session, and the list of them (design 32.6) -------------------------------------------------------
 
 /** What the address asks for: the list alone (`?sessions`), or a session, the one it names or else the one opened last. */
 function addressed(): { readonly listing: boolean; readonly session: string } {
@@ -255,9 +223,8 @@ function agentOf(chosen: Choice): DemoAgent {
   return chosen.kind === 'Scripted' ? 'scripted' : chosen.vendor;
 }
 
-// --- Clear data: one button, in the chooser's footer or in the session's top bar ----------------------------
-
-// Shown only once something is stored: before that it offers to remove nothing.
+// One Clear data button, in the chooser's footer or the session's top bar. Shown only once something is
+// stored: before that it offers to remove nothing.
 const clearButton = iconButton('trash', 'Clear data', { attributes: { id: 'demo-clear', hidden: '' } });
 const toaster = new Toaster();
 
@@ -270,7 +237,6 @@ function sayStoreProblem(problem: StoreProblem): void {
   );
 }
 
-/** Shows "Clear data" when the demo holds anything in this browser, and hides it otherwise. */
 async function showClear(): Promise<void> {
   clearButton.hidden = !(await holdsAnything());
 }
@@ -291,8 +257,6 @@ function placeInSession(scripted: boolean): void {
   bar.querySelector(':scope > .demo-session')?.remove();
   bar.insertBefore(group, bar.querySelector(':scope > .theme-slot'));
 }
-
-// --- the session that runs, and how it is started and ended --------------------------------------------
 
 let settings: DemoSettings | undefined;
 let running: { readonly host: HostPage; readonly keeper: DemoKeeper } | undefined;
@@ -642,7 +606,6 @@ async function newSession(mode: Mode): Promise<void> {
   await showSession(name, some(mode));
 }
 
-/** Says why a session could not be shown, in place of it. */
 function couldNotShow(cause: unknown): void {
   showGate(paragraph(`Couldn't open session: ${message(cause)}`, 'alert'));
 }
@@ -743,7 +706,6 @@ clearButton.addEventListener('click', () => {
   });
 });
 
-/** Reads the demo's settings, then opens what the address asks for. */
 async function open(): Promise<void> {
   const response = await fetch(DEMO_BOOT.settings, { cache: 'no-cache' });
   if (!response.ok) throw new Error(`${DEMO_BOOT.settings} could not be read: ${response.status}`);
