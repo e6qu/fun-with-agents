@@ -13,9 +13,11 @@
 // host's thread; with no timeout left, the waits can never end, and the wait
 // that would hang is failed.
 //
-// A thread hands over once its function has returned, outside it and with
-// the run's interrupt held off: a limit hit while a thread runs unwinds that
-// thread, and the hand-over then reaches the main thread, which ends the run.
+// A thread hands over once its function has returned and its failure, if
+// any, has been reported: outside it and with the run's interrupt held off,
+// so the hand-over runs none of the program's code. A limit hit while a
+// thread runs unwinds that thread, and the hand-over then reaches the main
+// thread, which ends the run.
 //
 // On a host without stack switching the module is not installed, and starting
 // a thread fails as it does in Pyodide.
@@ -355,11 +357,12 @@ def start_joinable_thread(function, handle=None, daemon=True):
     handle.daemon = daemon
     _alive[ident] = handle
 
-    failure = []
-
     # Nothing may escape a thread: Pyodide would report it through a device
-    # file it cannot create here. So the handler is one that no interrupt can
-    # cut short, and the failure is reported by finish().
+    # file it cannot create here. The failure is reported here, where the
+    # run's interrupt still reaches: reporting calls the exception's __str__
+    # and writes to sys.stderr, which are the program's own code, and
+    # finish() runs with the interrupt held off. A report that fails, or that
+    # a limit cuts short, is dropped; the limit then ends the run.
     def run():
         global _current, _ready
         _ready -= 1
@@ -368,18 +371,20 @@ def start_joinable_thread(function, handle=None, daemon=True):
             _halt_if_ended()
             function()
         except BaseException as error:
-            failure.append(error)
+            if not isinstance(error, SystemExit):
+                try:
+                    _excepthook(_ExceptHookArgs((type(error), error, error.__traceback__, None)))
+                except BaseException:
+                    pass
         # Ready to finish, which the host calls once this stack has ended.
         _ready += 1
 
+    # Runs no code of the program's.
     def finish():
         global _current, _ready
         _ready -= 1
         _current = ident
         del _alive[ident]
-        for error in failure:
-            if not isinstance(error, SystemExit):
-                _excepthook(_ExceptHookArgs((type(error), error, error.__traceback__, None)))
         handle._set_done()
         _hand_over()
 

@@ -83,7 +83,7 @@ first served with.
 ## What each agent needs
 
 - **Claude Code**: `ENABLE_TOOL_SEARCH=false`, or 2.1.335 declares no MCP tools in a
-  one-shot run; `--disallowedTools Bash,Read,Edit,Write,Glob,Grep,WebFetch,WebSearch`;
+  one-shot run; `--tools ""`, so none of its own tools is available;
   every model variable it uses (`ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`) set
   to a model the configuration prices.
 - **pi**: `"exposure": "direct"` in `mcp.json`, so the tools are declared as ordinary

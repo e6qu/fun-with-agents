@@ -81,8 +81,8 @@ if [ -n "$claude" ]; then
     ANTHROPIC_BASE_URL=http://127.0.0.1:8411/anthropic ANTHROPIC_API_KEY="$TOKEN" \
     ANTHROPIC_MODEL=claude-opus-5-5 ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-opus-5-5 ANTHROPIC_SMALL_FAST_MODEL=claude-opus-5-5 \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 ENABLE_TOOL_SEARCH=false \
-    "$claude" -p --mcp-config "$dir/mcp.json" --strict-mcp-config --allowedTools mcp__fwa__write_file \
-    --disallowedTools Bash,Read,Edit,Write,Glob,Grep,WebFetch,WebSearch -- "write hello.txt" 2>&1) || true
+    "$claude" -p --mcp-config "$dir/mcp.json" --strict-mcp-config --tools "" --allowedTools mcp__fwa__write_file \
+    -- "write hello.txt" 2>&1) || true
   check "Claude Code $("$claude" --version 2>/dev/null | head -1): model through egress serve, write_file through mcp serve" "$said" claude-code-implementer config.claude.json
 fi
 

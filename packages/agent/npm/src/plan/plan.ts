@@ -14,7 +14,7 @@
 
 import { err, hashText, none, ok, some } from '@fwa/core';
 import type { Option, Result } from '@fwa/core';
-import { maxSatisfying, parseRange, satisfies } from '../semver/semver.ts';
+import { maxSatisfying, parseRange, parseVersion, satisfies } from '../semver/semver.ts';
 import type { Range, Version } from '../semver/semver.ts';
 import type { DependencySpec, Lock, LockEntry, LockRoot, Manifest, Packument, PublishedVersion } from '../manifest/model.ts';
 import { compareLocations, depthOf, isPackageName, isWithin, locationOf, locationParts, registryTarball, shasumIntegrity } from '../layout/layout.ts';
@@ -224,6 +224,10 @@ function placeFromEntry(entry: LockEntry, name: string, registry: string): Resul
   if (platformSpecific && (entry.optional || entry.devOptional)) return ok({ kind: 'Skip', skip: { kind: 'PlatformOptional', location: entry.location, name } });
   if (entry.version.kind === 'None') return err({ kind: 'BadEntry', location: entry.location, detail: 'it gives no version' });
   const version = entry.version.value;
+  // It goes into the tarball's URL: only a version as npm writes one, so that
+  // `1.0.0/../../x` cannot ask the registry host for another path.
+  const parsedVersion = parseVersion(version);
+  if (!/^\d/.test(version) || parsedVersion.kind === 'None' || parsedVersion.value.text !== version) return err({ kind: 'BadEntry', location: entry.location, detail: `its version "${version.slice(0, 80)}" is not a version (semver)` });
   const tarball = registryTarball(registry, name, version, entry.resolved);
   if (tarball.kind === 'None') {
     const source = entry.resolved.kind === 'Some' ? entry.resolved.value : version;
