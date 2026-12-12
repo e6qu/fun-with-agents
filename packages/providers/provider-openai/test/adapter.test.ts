@@ -339,3 +339,18 @@ test('E9: tokens written to the cache are counted as cache writes, apart from pl
   assert.equal(over.ok, false);
   if (!over.ok) assert.equal(over.error.kind, 'ResponseUnparseable');
 });
+
+test('P6: what the SDK hands back is read as the vendor\'s JSON; a malformed field is an unparseable response, never a throw', async () => {
+  const [reasoning, message, call] = finished.output;
+  const cases: readonly (readonly [string, object])[] = [
+    ['$.usage.input_tokens_details', { ...finished, usage: { input_tokens: 120, output_tokens: 30 } }],
+    ['$.usage.output_tokens', { ...finished, usage: { ...finished.usage, output_tokens: undefined } }],
+    ['$.usage.input_tokens', { ...finished, usage: { ...finished.usage, input_tokens: 'NaN' } }],
+    ['$.output[].arguments', { ...finished, output: [reasoning, message, { ...call, arguments: undefined }] }],
+  ];
+  for (const [path, answered] of cases) {
+    const result = await openaiProvider().call(request, context(async () => replyWith(answered), [], []));
+    assert.equal(result.ok, false, path);
+    if (!result.ok) assert.deepEqual([result.error.kind, result.error.kind === 'ResponseUnparseable' && result.error.path], ['ResponseUnparseable', path]);
+  }
+});
