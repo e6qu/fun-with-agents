@@ -37,7 +37,7 @@ threads and subprocesses ([DESIGN 7.2](DESIGN.md#72-python)) are among it.
 | [W1](#w1-one-unauthenticated-websocket-could-stall-the-server-or-fill-its-memory-medium-fixed) | One unauthenticated WebSocket could stall the server or fill its memory | medium, fixed |
 | [W2](#w2-a-program-could-leave-code-in-site-packages-that-every-later-python-program-ran-low-fixed) | A program could leave code in `site-packages` that every later Python program ran | low, fixed |
 | [W3](#w3-a-candidate-can-send-held-out-prompts-back-to-the-agent-through-its-own-metrics-medium-fixed-files-the-agents-user-leaves-outside-the-harnesss-directories-are-the-owners) | A candidate can send held-out prompts back to the agent through its own metrics | medium, fixed; files the agent's user leaves outside the harness's directories are the owner's |
-| [W4](#w4-a-proposals-candidate-ran-with-the-sessions-secrets-in-a-local-evaluation-medium-fixed-in-part) | A proposal's candidate ran with the session's secrets in a Local evaluation | medium, fixed in part |
+| [W4](#w4-a-proposals-candidate-ran-with-the-sessions-secrets-in-a-local-evaluation-medium-fixed-what-the-other-user-may-read-and-reach-is-the-operators) | A proposal's candidate ran with the session's secrets in a Local evaluation | medium, fixed; what the other user may read and reach is the operator's |
 | [W5](#w5-the-zip-reader-inflated-an-entry-past-the-size-it-states-before-refusing-it-low-fixed) | The zip reader inflated an entry past the size it states before refusing it | low, fixed |
 | [W6](#w6-the-evaluation-workflow-installed-the-candidate-before-closing-the-protected-checkout-to-it-low-fixed) | The evaluation workflow installed the candidate before closing the protected checkout to it | low, fixed |
 | [W7](#w7-a-pull-requests-own-workflows-can-post-a-passing-protected-path-check-low-open-needs-the-owner) | A pull request's own workflows can post a passing protected-path check | low, open: needs the owner |
@@ -86,7 +86,8 @@ What is still open, in whole or in part:
 
 - **Open:** L2; W7 (needs the owner).
 - **Open in part:** H1 (the rest accepted under D15); W3 (files the agent's code leaves outside the
-  harness's directories, the owner's decision); W4 (a Local candidate under `SameUser`); C1.1 (a
+  harness's directories, the owner's decision); W4 (what the other user may read and reach, the
+  operator's); C1.1 (a
   race in a writable directory that is not sticky); C1.2 (slow clients can hold every connection).
 - **Accepted:** C1.4. **By design:** L3, L4.
 
@@ -390,21 +391,28 @@ harness's directories (`/tmp`, the home directory) persists between runs, sides 
 evaluations; closing that needs a fresh user per side and per evaluation, which is the owner's
 decision. A crash of the harness leaves its current run open.
 
-#### W4. A proposal's candidate ran with the session's secrets in a Local evaluation (medium, fixed in part)
+#### W4. A proposal's candidate ran with the session's secrets in a Local evaluation (medium, fixed; what the other user may read and reach is the operator's)
 
 **Fault.** The `Local` evaluator passed the session's environment, which on Node holds the secrets,
 to the harness, which handed it to the candidate's driver, a file a proposal may change: code the
 agent wrote ran with the repository's credential and no network limit.
 
 **Fix.** The `proposal` command gives the agent's processes `PATH` and nothing else
-(`agentEnvironment`). Commit `00ec525`.
+(`agentEnvironment`). Commit `00ec525`. That left the candidate, under `SameUser` isolation, able
+to read the session process's environment (`/proc/<pid>/environ`), with the repository's
+credential in it, and the operator's files. By the owner's decision (2026-12-12) the configuration
+refuses `SameUser` for a `Local` evaluator, saying why, and takes only `OtherUser`; the harness
+refuses an `OtherUser` that is its own user, by user id, since that is `SameUser` under another
+name and ending that user's processes after a run would end its own.
 
-**Test.** `evals/test/eval-proposal-environment.test.ts`.
+**Test.** `evals/test/eval-proposal-environment.test.ts`; `evals/test/evaluator-local-isolation.test.ts`
+(the configuration); `evals/test/eval-cli.test.ts` (the harness's own user);
+`evals/test-node/evaluator-local.test.ts` runs a whole `Local` evaluation with the candidate as
+another user, which CI makes.
 
-**Left open.** Under `SameUser` isolation the candidate can still read the session process's
-environment (`/proc/<pid>/environ`) and the operator's files, with unrestricted network; under
-`OtherUser` the network is still the machine's to restrict. An operator who wants CI's guarantees
-runs the evaluation in CI.
+**Left to the operator.** What that user may read of the operator's files, and which network it
+may reach, are the machine's to restrict; a fresh user per side and per evaluation, which would
+need root, was not chosen. An operator who wants CI's guarantees runs the evaluation in CI.
 
 #### W5. The zip reader inflated an entry past the size it states before refusing it (low, fixed)
 

@@ -109,7 +109,7 @@ that imports `node:` anything needs an entry of its own, out of reach of the bun
 |---|---|---|
 | `pnpm run typecheck` | `tsc` over the Node code, and over the DOM code of the web client, the browser host, the design system, the site and the accessibility tests | `check` |
 | `pnpm run lint` | `scripts/check-core.ts`: the rules for pure code above | `check` |
-| `pnpm run test` | Every `test/` and `test-node/` file, on Node, four at a time | `check` |
+| `pnpm run test` | Every `test/` and `test-node/` file, on Node, four at a time. `FWA_EVALUATION_USER` names a user of its own that `sudo -n` reaches, which the `Local` evaluator's end-to-end test runs the candidate as (W4), such as one made by `sudo useradd --system --no-create-home --shell /usr/sbin/nologin fwa-candidate`; every process of that user is killed after each run | `check` |
 | `sha256sum --check` | The committed QuickJS and WASI tool binaries match their pins | `check` |
 | `pnpm run budgets` | The budgets of [DESIGN 3.8](docs/DESIGN.md#38-budgets) (below) | `check` |
 | `pnpm run fuzz` | Fuzzes the parsers of untrusted input, one target after another on one core, 60 s each (`--target`, `--seconds`, `--seed`, `--list`). It prints the seed, saves each finding with its input to `fuzz-findings/`, and `--replay` runs a saved one again. A few hundred inputs per target, with fixed seeds, run in `pnpm run test` (`test/fuzz.test.ts`) | None: run it by hand, for minutes per target, after changing a parser |

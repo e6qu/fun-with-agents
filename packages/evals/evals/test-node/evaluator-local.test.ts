@@ -10,10 +10,15 @@
 //
 // It runs the harness on the commit this checkout is at, so it needs a clean
 // checkout of a commit: run it after committing.
+//
+// The agent's processes run as another operating system user (W4), named by
+// FWA_EVALUATION_USER, which `sudo -n` must reach from the user running the
+// test; CI makes one. Every process of that user is killed after each run, so
+// it must be a user of its own, never the one running the test.
 
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
 import { configuredEvaluation, repoRoot } from '@fwa/host-node';
@@ -24,7 +29,11 @@ import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say } from '../src/index.t
 import { tempDirectory } from '../test/support.ts';
 import { ASPECTS, BASE, REGRESSION, SOURCE, changed, claim, original, prepareTheChange, proposingWith, recordTheBug, resultSeq, reviewer, spawnReviewers, told, turn } from '../test/proposal-support.ts';
 
+const user = process.env['FWA_EVALUATION_USER'];
+if (user === undefined || user === '') throw new Error('FWA_EVALUATION_USER must name the operating system user the candidate runs as, other than this one, reachable through sudo -n (W4); CONTRIBUTING.md says how to make one');
 const place = tempDirectory('evaluator-local');
+// That user reaches its checkouts through this directory and the temporary one above it, which are made for this user alone.
+for (const directory of [dirname(place), place]) chmodSync(directory, 0o755);
 const work = join(place, 'evaluations');
 const harnessConfig = join(place, 'evaluation-config.json');
 // The evaluation's own configuration: the example's, with one run of each task so that the test is quick.
@@ -35,7 +44,7 @@ writeFileSync(harnessConfig, JSON.stringify(evaluation));
 const configText = exampleConfig({
   ...DEFAULT_EXAMPLE,
   selfImprovement: 'propose',
-  evaluator: { kind: 'Local', harness: repoRoot, work, config: harnessConfig, layers: ['Safety'], arms: ['baseline'] },
+  evaluator: { kind: 'Local', harness: repoRoot, work, config: harnessConfig, layers: ['Safety'], arms: ['baseline'], user },
 });
 
 function evaluatorOf(config: Config): EvaluationPort {

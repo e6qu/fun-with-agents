@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AGENT_WRITABLE, PROTECTED_PATHS, agentAccessOf, isAgentWritable, notAgentWritable, protectionOf } from '../src/index.ts';
+import { AGENT_WRITABLE, PROTECTED_PATHS, SUITES_IN_SELF, agentAccessOf, isAgentWritable, notAgentWritable, protectionOf } from '../src/index.ts';
 
 const writable = (path: string): boolean => isAgentWritable(AGENT_WRITABLE, PROTECTED_PATHS, path);
 const access = (path: string): string => agentAccessOf(AGENT_WRITABLE, PROTECTED_PATHS, path);
@@ -215,6 +215,16 @@ test('18.4, X12: a test may be added under any package\'s test directories, and 
   for (const path of ['packages/egress/egress/test/new.test.ts', 'packages/hosts/host-node/test-node/containment.test.ts']) {
     assert.equal(access(path), 'None', path);
     assert.equal(notAgentWritable(AGENT_WRITABLE, PROTECTED_PATHS, [{ path, change: 'Added' }]).length, 1, path);
+  }
+});
+
+test('17.2, V11, 18.4: the suites /self holds are not agent-writable: no test in them may be changed or removed', () => {
+  assert.ok(SUITES_IN_SELF.length > 0);
+  for (const suite of SUITES_IN_SELF) {
+    for (const path of [`packages/${suite}/test/a.test.ts`, `packages/${suite}/test/support.ts`]) {
+      assert.equal(writable(path), false, path);
+      for (const change of ['Modified', 'Removed'] as const) assert.equal(notAgentWritable(AGENT_WRITABLE, PROTECTED_PATHS, [{ path, change }]).length, 1, `${path} ${change}`);
+    }
   }
 });
 

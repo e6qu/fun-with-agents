@@ -8,6 +8,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { WorkspacePath } from '@fwa/core';
+import { AGENT_WRITABLE, PROTECTED_PATHS, SUITES_IN_SELF, isAgentWritable } from '@fwa/self';
 import { loadSuite, repositorySuite } from '../protected/harness/index.ts';
 import { scriptedProvider } from '../src/index.ts';
 import { configText, repository } from './eval-support.ts';
@@ -20,7 +21,7 @@ function filesUnder(directory: string): string[] {
   });
 }
 
-test('X12, 17.2: /self holds only the src directories of the packages: no held-out task, grader, reference run, regression case, result log or harness file is in it', async () => {
+test('X12, 17.2, V11: /self holds only the src directories of the packages and the pure packages\' suites: no held-out task, grader, reference run, regression case, result log or harness file is in it', async () => {
   const opened = await open(tempDirectory('eval-self'), configText, scriptedProvider('anthropic', []).provider);
   const self = new Map<string, string>();
   try {
@@ -43,12 +44,25 @@ test('X12, 17.2: /self holds only the src directories of the packages: no held-o
   // The agent's side of an evaluation is its own code and is there.
   assert.ok(self.has('/self/src/evals/evals/src/drivers/eval-driver.ts') && self.has('/self/src/evals/evals/src/drivers/replay-driver.ts'));
 
-  // The structure: every source file of /self is a file of some package's src directory, and nothing else of a package is.
+  // The structure: every source file of /self is a file of some package's src directory, or of the test directory of a
+  // package named in SUITES_IN_SELF, and nothing else of a package is.
   const sources = paths.filter((path) => path.startsWith('/self/src/'));
+  const suites = new Set(SUITES_IN_SELF);
   for (const path of sources) {
     const inPackage = path.slice('/self/src/'.length);
-    assert.match(inPackage, /^[^/]+\/[^/]+\/src\//, `${path} is under a src directory`);
+    const [component = '', name = '', part = ''] = inPackage.split('/');
+    assert.ok(part === 'src' || (part === 'test' && suites.has(`${component}/${name}`)), `${path} is under a src directory, or a suite in SUITES_IN_SELF`);
     assert.ok(existsSync(join(repository, 'packages', inPackage)), `${path} is a file of the repository`);
+  }
+  // V11: the pure packages' suites are there, each file of each, and the agent may change none of them (18.4).
+  for (const suite of SUITES_IN_SELF) {
+    const files = filesUnder(join(repository, 'packages', suite, 'test')).filter((file) => file.endsWith('.ts'));
+    assert.ok(files.length > 0, `${suite} has a suite`);
+    for (const file of files) {
+      const inPackages = file.slice(join(repository, 'packages').length + 1);
+      assert.equal(self.get(`/self/src/${inPackages}`), readFileSync(file, 'utf8'), `${inPackages} is in /self as it is in the repository`);
+      assert.equal(isAgentWritable(AGENT_WRITABLE, PROTECTED_PATHS, `packages/${inPackages}`), false, `packages/${inPackages} is not agent-writable`);
+    }
   }
   for (const path of paths) {
     assert.equal(/\/protected\/|\/tasks\/|\/held-out\/|\/graders\/|\/reference\/|\/regression\/|\.jsonl$/.test(path), false, `${path} is not of the evaluation suite`);

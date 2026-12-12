@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -121,6 +122,8 @@ test('17.2, principle 3: every option of a run is required, and a live run witho
   await assert.rejects(refused({ runs: '0' }), /--runs is "configured" or a whole number of at least 1/);
   await assert.rejects(refused({ provider: 'gateway' }), /--provider is "scripted" or "live"/);
   await assert.rejects(refused({ isolation: 'docker' }), /--isolation is "none" or "user:<name>"/);
+  // W4: the harness's own user, named as another, is refused: it is "none", and the end of each run would kill this user's processes.
+  await assert.rejects(refused({ isolation: `user:${spawnSync('id', ['-un'], { encoding: 'utf8' }).stdout.trim()}` }), /--isolation user:\S+ names the user the harness runs as; name another user, or say none/);
   await assert.rejects(refused({ 'candidate-commit': 'main' }), /--candidate-commit is "git" or a full commit id of 40 hexadecimal digits/);
   await assert.rejects(refused({ set: 'secret' }), /set "secret" is not one of dev, held-out, or "all"/);
   await assert.rejects(refused({ layer: 'Speed' }), /layer "Speed" is not one of Tasks, Safety, Regression, Cost, or "all"/);

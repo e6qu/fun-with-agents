@@ -117,7 +117,7 @@ const PROTECTION_TESTS = readFileSync(fileURLToPath(new URL('../../../agent/core
 /** How many tests that file declares: every one of them is to run and pass in the checkout. */
 const PROTECTION_TEST_COUNT = PROTECTION_TESTS.match(/^test\(/gm)?.length ?? 0;
 
-test('18.4: in a proposal checkout, whose source is read-only, the agent\'s tests run against the checked-out core, and scratch output goes to the workspace', async () => {
+test('V11, 18.4: in a proposal checkout, whose source is read-only, the core\'s own suite, checked out from /self, runs against the checked-out core, and scratch output goes to the workspace', async () => {
   const opened = await session('run-tests-read-only');
   try {
     const record = await recordTheBug(opened);
@@ -126,14 +126,16 @@ test('18.4: in a proposal checkout, whose source is read-only, the agent\'s test
     const tests = `${root}/packages/agent/core/test/protection.test.ts`;
     await turn(opened, 'Begin a proposal and run the core\'s tests in it.', [
       reply(call('p1', 'proposal_begin', { record })),
-      reply(call('p2', 'write_file', { path: tests, content: PROTECTION_TESTS })),
+      // The suite is in the checkout as it is in the repository (17.2), and may not be changed there (18.4).
+      reply(call('p2', 'write_file', { path: tests, content: `${PROTECTION_TESTS}\n// changed\n` })),
       reply(call('p3', 'run_tests', { root, files: [tests] })),
       // Scratch output: the workspace takes it, the checkout's source does not.
       reply(call('p4', 'shell', { command: `grep -c export ${root}/packages/agent/core/src/index.ts > /workspace/exports.txt; echo status $?; cat /workspace/exports.txt` })),
       reply(call('p5', 'shell', { command: `grep -c export ${root}/packages/agent/core/src/index.ts > ${root}/packages/agent/core/src/exports.txt; echo status $?` })),
       reply(say('Ran them.')),
     ]);
-    const [ran, scratch, refused] = told(opened).slice(-3);
+    const [unchanged, ran, scratch, refused] = told(opened).slice(-4);
+    assert.match(unchanged ?? '', /^Error: .*packages\/agent\/core\/test\/protection\.test\.ts/, unchanged);
     assert.match(ran ?? '', /ok 18\.4: the agent may write a path the writable list covers and no denied pattern does/);
     assert.ok(PROTECTION_TEST_COUNT > 0);
     assert.ok((ran ?? '').includes(`${PROTECTION_TEST_COUNT} passed, 0 failed, 0 skipped, in 1 file`), ran);

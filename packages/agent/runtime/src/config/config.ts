@@ -66,7 +66,7 @@ import { identityCodec, identityProblem } from '@fwa/git';
 import type { Identity as CommitIdentity } from '@fwa/git';
 import { AGENT_WRITABLE, PROTECTED_PATHS, SELF_IMPROVEMENT_TOOL_NAMES, checkRepositoryRules, checkoutLists, selfImprovementToolNames } from '@fwa/self';
 import type { ReviewAspect } from '@fwa/self';
-import { fields, integer, list, nonEmptyList, oneOf, parseJson, refine, string, tagged, wire } from '@fwa/codec';
+import { fields, integer, list, nonEmptyList, oneOf, parseError, parseJson, refine, string, tagged, wire } from '@fwa/codec';
 import type { Codec, FieldCodecs, ParseError } from '@fwa/codec';
 import { checkEgressParameters, checkOutputLimits, describeDenial, describeOutputLimitProblem, describeParameterProblem, parseHttpsUrl, pathAllowed, pathWithinPrefix } from '@fwa/egress';
 import type { MissingOutputLimit, RoleOutputLimits } from '@fwa/egress';
@@ -241,16 +241,25 @@ export type EvaluatorSettings =
    * candidate in processes of its own. `harness` is that checkout, an absolute
    * path: its history holds the base commit, and its harness, suite and
    * configuration decide. `work` is where evaluations are kept, one directory
-   * each. `isolation` says who runs the agent's processes during it.
+   * each. `isolation` says who runs the agent's processes during it: another
+   * operating system user, reached through `sudo -n`. Running them as the
+   * session's own user is refused (W4): they could read the session's
+   * environment, which holds the repository's credential, from `/proc`.
    */
   | {
       readonly kind: 'Local';
       readonly harness: string;
       readonly work: string;
       readonly provider: 'Scripted' | 'Live';
-      readonly isolation: { readonly kind: 'SameUser' } | { readonly kind: 'OtherUser'; readonly name: string };
+      readonly isolation: LocalIsolation;
       readonly suite: EvaluationSelection;
     };
+
+/** Who runs the agent's processes in a `Local` evaluation: never the session's own user (W4). */
+export interface LocalIsolation {
+  readonly kind: 'OtherUser';
+  readonly name: string;
+}
 
 /** Which role reviews which aspect of a self-authored change (17.4). */
 export type ReviewerRoles = { readonly [A in ReviewAspect]: RoleName };
@@ -786,13 +795,38 @@ const evaluationSelection: Codec<EvaluationSelection> = fields<EvaluationSelecti
   target: oneOf<EvaluationMetric>(['SolveRate', 'CostPerSolved', 'TokensPerSolved', 'WallMsPerSolved']),
 });
 
+const otherUser: Codec<LocalIsolation> = tagged<LocalIsolation, 'kind'>('kind', { OtherUser: { name: string } });
+
+/**
+ * `SameUser`, which earlier configurations could name, is refused by name and
+ * with the reason (W4): the candidate's code would run as the session's user
+ * and could read the session's environment, with the repository's credential,
+ * from `/proc/<pid>/environ`.
+ */
+const localIsolation: Codec<LocalIsolation> = {
+  get shape() {
+    return otherUser.shape;
+  },
+  read: (input, path) =>
+    typeof input === 'object' && input !== null && 'kind' in input && input.kind === 'SameUser'
+      ? err(
+          parseError(
+            `${path}.kind`,
+            '"OtherUser" with the name of another operating system user: a Local evaluation may not run the candidate as the session\'s own user, which could read the session\'s environment and the repository\'s credential in it from /proc (W4)',
+            input.kind,
+          ),
+        )
+      : otherUser.read(input, path),
+  encode: (value) => otherUser.encode(value),
+};
+
 const evaluatorSettings: Codec<EvaluatorSettings> = tagged<EvaluatorSettings, 'kind'>('kind', {
   GitHubActions: { workflow: string, artifactHost: wire.hostName, runListedWithinMs: wire.count, suite: evaluationSelection },
   Local: {
     harness: string,
     work: string,
     provider: oneOf(['Scripted', 'Live']),
-    isolation: tagged<{ readonly kind: 'SameUser' } | { readonly kind: 'OtherUser'; readonly name: string }, 'kind'>('kind', { SameUser: {}, OtherUser: { name: string } }),
+    isolation: localIsolation,
     suite: evaluationSelection,
   },
 });
@@ -1424,7 +1458,7 @@ function checkEvaluator(evaluator: EvaluatorSettings, repository: RepositorySett
     if (!value.startsWith('/')) problems.push(`selfImprovement.evaluator.${key} "${value}" must be an absolute path on the session's machine`);
   }
   if (evaluator.work === evaluator.harness || evaluator.work.startsWith(`${evaluator.harness.replace(/\/$/, '')}/`)) problems.push('selfImprovement.evaluator.work must be outside the harness\'s checkout');
-  if (evaluator.isolation.kind === 'OtherUser' && !/^[a-z_][a-z0-9_-]*$/.test(evaluator.isolation.name)) problems.push(`selfImprovement.evaluator.isolation.name "${evaluator.isolation.name}" is not a user name`);
+  if (!/^[a-z_][a-z0-9_-]*$/.test(evaluator.isolation.name)) problems.push(`selfImprovement.evaluator.isolation.name "${evaluator.isolation.name}" is not a user name`);
   return problems;
 }
 
