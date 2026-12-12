@@ -1,5 +1,6 @@
 // What the build is made of (section 16), read from the repository: its
-// identity, its packages, its own sources and its design. The Node and Deno
+// identity, its packages, its own sources (with the pure packages' suites) and
+// its design. The Node and Deno
 // hosts read it when a session opens; the browser host's server reads it and
 // serves it to the agent's Worker, which has no repository to read.
 
@@ -7,6 +8,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Option } from '@fwa/core';
+import { SUITES_IN_SELF } from '@fwa/self';
 import type { SourceFile } from '@fwa/self';
 import type { SelfSources } from './assemble-session.ts';
 
@@ -32,17 +34,23 @@ function packageDirectories(): string[] {
     .flatMap((component) => readdirSync(join(repoRoot, 'packages', component)).sort().map((name) => `${component}/${name}`));
 }
 
+/** Each package's `src`, and the `test` of the pure packages (17.2, V11). */
 function readSources(): SourceFile[] {
   const files: SourceFile[] = [];
+  const suites = new Set(SUITES_IN_SELF);
   for (const directory of packageDirectories()) {
-    const source = join(repoRoot, 'packages', directory, 'src');
-    try {
-      statSync(source);
-    } catch {
-      continue;
-    }
-    for (const file of walk(source, (path) => path.endsWith('.ts'))) {
-      files.push({ path: relative(join(repoRoot, 'packages'), file), text: readFileSync(file, 'utf8') });
+    for (const part of suites.has(directory) ? ['src', 'test'] : ['src']) {
+      const source = join(repoRoot, 'packages', directory, part);
+      try {
+        statSync(source);
+      } catch {
+        // A suite named in SUITES_IN_SELF is there; a package without a src is not a fault.
+        if (part === 'test') throw new Error(`${directory} is named in SUITES_IN_SELF and has no test directory`);
+        continue;
+      }
+      for (const file of walk(source, (path) => path.endsWith('.ts'))) {
+        files.push({ path: relative(join(repoRoot, 'packages'), file), text: readFileSync(file, 'utf8') });
+      }
     }
   }
   return files;

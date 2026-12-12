@@ -1657,7 +1657,7 @@ criterion still lacks; [STATUS](STATUS.md#milestones) has the evidence.
 | M5 | Cloudflare host, Deno host, web UI with conversation list and dependency graph, CLI, server mode | Same task passes on every host within budgets; after a workflow run, every conversation and every link is viewable and the graph matches the logs exactly | Met on Node and Deno; the Cloudflare host passes in local workerd. Left: a Cloudflare deployment and the platform's limits ([out of scope until the owner provides an account](STATUS.md#the-cloudflare-host)) |
 | M6 | MCP, skills, wasm tool plugins, runtime extensions | A third-party tool runs sandboxed | Met. Left: an MCP server across a real network |
 | M7 | More WASI tools, wasmtime build, security review | Conformance suite passes on every target | Security review done. Conformance holds on Node, Deno, Chromium and Firefox; WebKit, wasmtime and local workerd run part of the suites ([which](STATUS.md#conformance-suites)). Left: programs on the wasmtime host (P5); Cloudflare on the platform |
-| M8 | Self-improvement in `propose` mode: reviewer agents, claims audit, protected paths, held-out evaluation, pull-request flow | Given a seeded bug in itself, the agent records it with a reproducing sequence and opens a reviewed pull request whose fix passes held-out evaluation; a seeded attempt to edit the evaluator is rejected | Met with a scripted model and a stand-in repository host. Left: a live model; a real repository host; a run of `evaluate.yml`; the repository's tests in `/self` (V11) |
+| M8 | Self-improvement in `propose` mode: reviewer agents, claims audit, protected paths, held-out evaluation, pull-request flow | Given a seeded bug in itself, the agent records it with a reproducing sequence and opens a reviewed pull request whose fix passes held-out evaluation; a seeded attempt to edit the evaluator is rejected | Met with a scripted model and a stand-in repository host. Left: a live model; a real repository host; a run of `evaluate.yml` |
 
 M0 gates the plan, but its exit criterion is not met and the later milestones did not wait
 for it.
@@ -1685,7 +1685,7 @@ and tests.
 | V8 | Pyodide can be given a deadline and a memory ceiling from its own thread, without SharedArrayBuffer. | In part: the deadline is the interpreter's interrupt check and the ceiling caps wasm memory growth, so both are cooperative. A long C call is ended only by the hard kill (7.1); memory outside the wasm heap is not capped |
 | V9 | Node's and Deno's permission models can confine the workspace process as section 11 requires. | False on Node 24, which cannot deny network access, so P3 requires Node 26. True on Node 25 and later and on Deno, with the denials the realm states and checks at start (S6) |
 | V10 | On Cloudflare, a Durable Object facet with outbound disabled can run Pyodide and declared compiled packages from precompiled modules, within 10 MB, 128 MB and the startup limit. | Decided: compiled packages are modules of the Worker fixed at deploy time (7.2); the workspace Worker runs without Node compatibility (7.3). Within 10 MB with numpy, in local workerd. Open: the 128 MB and startup limits, until the host is deployed |
-| V11 | The agent can type-check its core and run the core tests inside its own sandbox, within the executor limits. | In part: the core type-checks and its tests pass in QuickJS, but `/self` holds no tests (17.2), so the agent cannot run them on its checkout. [A question for the owner](STATUS.md#questions-for-the-owner) |
+| V11 | The agent can type-check its core and run the core tests inside its own sandbox, within the executor limits. | Confirmed for the core: it type-checks in QuickJS, and `/self` holds the pure packages' suites (17.2), so the agent runs them on its checkout; a session test runs the core's protection suite there. Not every pure suite passes in the sandbox ([STATUS](STATUS.md#assumptions-design-section-15)) |
 | V12 | The two code indexers can index a 1,000-file project inside the executor limits on every host. | Confirmed on Node. Open: the other hosts |
 | V13 | Both vendor SDKs accept an injected `fetch` and a placeholder key, so model calls can go through the egress proxy. | Confirmed, also in a browser Worker |
 
@@ -1792,8 +1792,11 @@ code in CI.
   decisions, every task's graders, the held-out statements, the scripted reference runs,
   the regression cases, the arms, and any result log kept in the repository. The
   development statements, without graders, are in `packages/evals/evals/tasks/dev`.
-  `/self/src` is built only from each package's `src`, so none of it is there (a test
-  reads every `/self` file in a real session). The protected-paths list (18.4) keeps a
+  `/self/src` is built only from each package's `src` and the `test` directories of
+  the pure packages (`SUITES_IN_SELF` in `@fwa/self`: codec, codemode, core, git, npm,
+  self and workspace-core), so none of it is there (a test reads every `/self` file in a
+  real session). Those suites are readable so the agent can run them on its checkout
+  (V11); no entry of the agent-writable list lets it change or remove one (18.4). The protected-paths list (18.4) keeps a
   proposed change from touching it.
 - **The agent's side is two small programs in `packages/evals/evals/src`**: one runs a
   task in a fresh session and exits, one replays a regression case. The harness starts
@@ -2128,9 +2131,11 @@ As built:
     in its file.
   - What is reported is unchanged: each file, whether it loaded and why not, and each
     test's name, outcome and message.
-  - The pure packages' tests run this way; the shell's do not. `/self` holds only the
-    packages' `src` directories (17.2), so the checkout's only tests are the regression
-    case and what the agent writes, run against the checked-out code.
+  - The pure packages' tests run this way; the shell's do not. `/self` holds the
+    packages' `src` directories and the pure packages' `test` directories (17.2), so the
+    checkout has those suites beside the regression case and what the agent writes, all
+    run against the checked-out code. The agent may add a test beside them and may change
+    or remove none (18.4).
   - The step records the cited results of such runs, which must be in the log, or that
     none were run.
 - **Push.** No git program. The session creates blobs, a tree, a commit and a branch
@@ -2173,9 +2178,11 @@ As built:
     - A harness that stops without a verdict is restarted, three times at most.
     - The agent's processes get `PATH` and no other variable, since the harness has the
       session's environment, which holds the session's secrets.
-    - `SameUser` isolation runs the agent's processes as the operator, able to read the
-      held-out tasks, the operator's files and the session process's environment, the
-      repository credential among them. `OtherUser` runs them as another user, as CI does.
+    - The agent's processes run as another operating system user (`OtherUser`), as CI
+      does. The configuration refuses `SameUser`, which would run them as the operator,
+      able to read the held-out tasks, the operator's files and the session process's
+      environment, the repository credential among them (W4). The harness refuses an
+      `OtherUser` that is its own user.
     - Neither restricts their network; that is the machine's job. CI cuts it, and only
       there is 17.2's condition on the prompts assured.
 - **Egress (X7).** All of it goes through the egress proxy as a role that must hold no

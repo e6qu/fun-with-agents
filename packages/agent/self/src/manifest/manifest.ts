@@ -85,6 +85,15 @@ export const BUDGETS: readonly BudgetEntry[] = [
   { name: 'Recovery, from start to ready', target: '1 second or less for a session of 10,000 events' },
 ];
 
+/**
+ * The packages whose `test` directory is in `/self` beside their `src`
+ * (17.2, V11): the pure packages, whose suites the sandbox's test runner runs,
+ * so that the agent can run them on its checkout. A path beneath `/self/src`
+ * is `<component>/<package>/src/...` or, for these, `.../test/...`. None of it
+ * is agent-writable (18.4): a test there may not be changed or removed.
+ */
+export const SUITES_IN_SELF: readonly string[] = ['agent/codec', 'agent/codemode', 'agent/core', 'agent/git', 'agent/npm', 'agent/self', 'sandbox/workspace-core'];
+
 export interface SourceFile {
   readonly path: string;
   readonly text: string;

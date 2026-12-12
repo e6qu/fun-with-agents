@@ -20,7 +20,8 @@ statements of the development tasks, without their graders. The agent may read
 those, and the summary of its failures on them that `summary` writes, and
 nothing else (X12).
 
-`/self/src` in a session is built from `packages/<component>/<name>/src` only
+`/self/src` in a session is built from `packages/<component>/<name>/src`, and the
+`test` directories of the pure packages named in `SUITES_IN_SELF` (`@fwa/self`) only
 (`readSources` in `packages/hosts/host-node/src/session/self-sources.ts`), so nothing here is
 in it. `packages/evals/evals/test/eval-self.test.ts` opens a session, reads every
 file of `/self` and proves it.
@@ -62,7 +63,8 @@ node packages/evals/evals/protected/harness/cli-node.ts run \
   `git` (ask that checkout; only for a checkout you made yourself) or a full
   commit id.
 - `--isolation` is `none`, or `user:<name>` to run the agent's processes as
-  another user through `sudo -n`.
+  another user through `sudo -n`. The harness's own user is refused under that
+  name. A proposal's `Local` evaluation always passes `user:<name>` (W4).
 
 ```
 ... cli-node.ts report  --results <file>

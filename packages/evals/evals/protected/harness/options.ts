@@ -3,6 +3,8 @@
 // one way, with the tools of this runtime.
 
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import process from 'node:process';
 import { isNonEmpty } from '@fwa/core';
 import type { NonEmptyArray } from '@fwa/core';
 import { nodeToolRegistry } from '@fwa/host-node';
@@ -56,11 +58,19 @@ export function configFile(file: string): { readonly text: string; readonly conf
   return { text, config: parsed.value };
 }
 
-/** Who the agent's process runs as: `none`, this user; `user:<name>`, another user, through sudo. */
+/**
+ * Who the agent's process runs as: `none`, this user; `user:<name>`, another
+ * user, through sudo. The harness's own user is refused under that name: it
+ * would be `none` in disguise, and ending the other user's processes after a
+ * run would end the harness and everything else of this user (W4).
+ */
 export function isolationOf(text: string): AgentUser {
   if (text === 'none') return { kind: 'SameUser' };
   const user = /^user:([a-z_][a-z0-9_-]*)$/.exec(text)?.[1];
   if (user === undefined) throw new Error('--isolation is "none" or "user:<name>"');
+  // By user id, not name: two names can be one user.
+  const id = spawnSync('id', ['-u', user], { encoding: 'utf8' }).stdout.trim();
+  if (id !== '' && Number(id) === process.getuid?.()) throw new Error(`--isolation user:${user} names the user the harness runs as; name another user, or say none`);
   return { kind: 'OtherUser', name: user };
 }
 
