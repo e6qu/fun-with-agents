@@ -741,17 +741,18 @@ runs of more than 16 turns; allocators other than glibc's; Deno with 50,000 file
 
 ### Fuzzing
 
-- **What is fuzzed, and the property.** `pnpm run fuzz` (`scripts/fuzz.ts`) runs 22 targets over
+- **What is fuzzed, and the property.** `pnpm run fuzz` (`scripts/fuzz.ts`) runs 33 targets over
   the parsers that read input from outside the trust boundary, each checking that any input gives
   a value or the parser's typed error, in bounded time and heap, and that a value read encodes back
-  to the same value. The targets, the kinds of input and the second readings compared against are
-  in [the security review's sixth pass](SECURITY-REVIEW.md#sixth-pass-p6-2026-12-11-fuzzing-the-parsers).
+  to the same value; a stream gives the same result whole and cut at any byte. The targets, the
+  kinds of input and the second readings compared against are in [the security review's sixth pass](SECURITY-REVIEW.md#sixth-pass-p6-2026-12-11-fuzzing-the-parsers).
 - **The harness.** Our own seeded generator and mutator: a seed and an input's number make that
   input again. Each target runs in a worker thread of its own, with a 1 GB heap and a 1 MB stack,
   one target after another; a watchdog ends a worker that hangs. Each finding is saved with its
   input and a minimised input, and `--replay` runs it again.
-- **In the suite.** `test/fuzz.test.ts` in `codec`, `git`, `workspace-host`, `host-node`, `egress`
-  and `ext` runs 60 to 300 inputs per target, with two fixed seeds.
+- **In the suite.** `test/fuzz.test.ts` in `codec`, `git`, `workspace-host`, `host-node`, `egress`,
+  `ext`, `provider-anthropic`, `provider-openai` and `python` runs 60 to 300 inputs per target, with
+  two fixed seeds.
 - **Long runs (2026-12-11).** Seed 20261211, 300 s per target, on one core shared with other work.
   Inputs per target; none found anything but `git.pack` (below):
 
@@ -772,12 +773,27 @@ runs of more than 16 turns; allocators other than glibc's; Deno with 50,000 file
   `git.pack` found one input over 2 s: a 3 MB pack of 155,045 one-byte deltas against one base,
   indexed in about 1.9 s, about 12 µs per object in SHA-1, inflate and applying deltas: linear, not
   a fault.
+- **Long runs (2026-12-12).** Seeds 61 to 81, 120 s per target, two at a time on four cores shared
+  with other work. Inputs per target; none found anything:
+
+  | Target | Inputs | Target | Inputs |
+  |---|---|---|---|
+  | `provider.anthropic` | 127,082 | `egress.relay` | 621,516 |
+  | `provider.openai` | 27,109 | `hosts.messages` (12 codecs) | 1,826,183 |
+  | `egress.usage` | 56,240 | `host-node.websocket` | 59,221 |
+  | `egress.redact` | 4,189,688 | `python.zip` | 33,974 |
+  | `egress.exchange` | 7,706,118 | `python.zip-round-trip` | 649,513 |
+  | `python.metadata` | 244,113 | | |
 - **Findings.** Shorter runs while the harness was written, of one to five minutes per target,
   found thirteen faults, all fixed with regression tests
   ([security review P6](SECURITY-REVIEW.md#sixth-pass-p6-2026-12-11-fuzzing-the-parsers)): three
   stack overflows, one exponential and five quadratic times, packs of many small objects that
   allocated 96 KiB each, upgrades that threw on stored text that was not JSON, a `__proto__` field
-  lost from a written schema, and OTLP times written as other times.
+  lost from a written schema, and OTLP times written as other times. The targets added on
+  2026-12-12 found six more, all fixed with regression tests (P6.14 to P6.19): both model adapters
+  retried a malformed final message as a lost connection, the edge's usage meter was quadratic in a
+  streamed line's length, a token endpoint's `expires_in` was unbounded, deep TOML and long markers
+  ran out of stack, and version numbers past 2^53 were read as other numbers.
 
 ### Git
 

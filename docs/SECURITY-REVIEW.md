@@ -65,6 +65,12 @@ configurations.
 | [P6.11](#p611-stored-text-an-upgrade-could-not-read-threw-out-of-the-upgrade-low-fixed) | Stored text an upgrade could not read threw out of the upgrade | low, fixed |
 | [P6.12](#p612-a-schema-field-named-__proto__-was-left-out-of-the-schema-written-back-low-fixed) | A schema field named `__proto__` was left out of the schema written back | low, fixed |
 | [P6.13](#p613-a-signals-time-out-of-otlps-range-was-written-as-another-time-low-fixed) | A signal's time out of OTLP's range was written as another time | low, fixed |
+| [P6.14](#p614-a-malformed-final-message-from-a-model-vendor-was-retried-as-a-lost-connection-low-fixed) | A malformed final message from a model vendor was retried as a lost connection | low, fixed |
+| [P6.15](#p615-the-edges-usage-meter-took-time-in-the-square-of-a-streamed-lines-length-low-fixed) | The edge's usage meter took time in the square of a streamed line's length | low, fixed |
+| [P6.16](#p616-a-token-endpoints-expires_in-past-253-ms-gave-an-expiry-that-cannot-be-counted-low-fixed) | A token endpoint's `expires_in` past 2^53 ms gave an expiry that cannot be counted | low, fixed |
+| [P6.17](#p617-a-pyprojecttoml-nested-deeply-ran-the-toml-reader-out-of-stack-low-fixed) | A `pyproject.toml` nested deeply ran the TOML reader out of stack | low, fixed |
+| [P6.18](#p618-a-marker-of-many-clauses-ran-its-evaluation-out-of-stack-low-fixed) | A marker of many clauses ran its evaluation out of stack | low, fixed |
+| [P6.19](#p619-a-version-number-past-253-was-read-as-another-number-low-fixed) | A version number past 2^53 was read as another number | low, fixed |
 
 Parts built after the fifth pass have had no security review; [STATUS](STATUS.md#review) lists
 them.
@@ -906,10 +912,13 @@ Each fix above has its regression test, and the full suites were run after them.
 ### What was reviewed
 
 The parsers that read input from outside the trust boundary, at `8da71ee`, by fuzzing rather than
-by reading. Same threat: the input comes from an MCP server, a git remote, a repository's files, a
-command line a model wrote, a stored log, or a client. Every target checks one property. Any input
-parses to a value or fails with the parser's own typed error. It never throws anything else, never
-takes more than a bounded time, and stays within a bounded heap. Where there is an encoder, what was
+by reading; the model vendors' streams, egress bodies, the WebSocket frame reader, the zip and wheel
+readers, Python package metadata and the hosts' protocols were added on 2026-12-12, at `3ed2413`.
+Same threat: the input comes from an MCP server, a git remote, a repository's files, a command line
+a model wrote, a stored log, a client, a model vendor, a token endpoint or a package index. Every
+target checks one property. Any input parses to a value or fails with the parser's own typed error.
+It never throws anything else, never takes more than a bounded time, and stays within a bounded
+heap. Where there is an encoder, what was
 parsed encodes to text that parses to the same value.
 
 The inputs are of two kinds:
@@ -927,6 +936,11 @@ Where a second reading exists, the target compares the two:
 - Globs against a matcher written from their description.
 - Egress URLs against the WHATWG URL parser.
 - Path order against UTF-8 byte order.
+- Every stream, whole against cut at any byte: a vendor's answer through its adapter, a body
+  through the edge's usage meter and through streamed redaction, client bytes through the
+  WebSocket reader.
+- The edge's usage meter against the usage the vendor's adapter reads from the same stream.
+- The zip directory against the wheel's paths.
 
 The generator and the mutator are our own (`scripts/fuzz`), with no library. A seed and an input's
 number make that input again. Long runs (`pnpm run fuzz`) give each target a worker thread of its
@@ -939,6 +953,10 @@ own, with a bounded heap and a watchdog for hangs. The run times are in
 | Git | 24.1 | `git/src/pack` (`indexPack`, `applyDelta`, `inflateZlib`), `git/src/model` (trees, commits), `git/src/wire` (pkt-lines), `workspace-host/src/realm/git.ts` (checkout) |
 | Shell and paths | T8 | `workspace-core/src/shell`, `workspace-core/src/paths`, `workspace-host/src/shell` (command lines run on a real workspace) |
 | Egress and MCP | E3, A5, I3 | `egress/src/pure` (`parseHttpsUrl`, `resolveLocation`, `redirectStep`), `ext/src/mcp` (the readers of a server's answers, `paramHeaders`, `paramHeaderValues`) |
+| Model vendors | 19.2 | `provider-anthropic`, `provider-openai` (the final message of a streamed answer, through the vendor's SDK) |
+| Egress bodies | 29.4, E5, 24.3 | `egress/src/edge/edge-usage.ts` (`UsageMeter`), streamed redaction (`createRedactorWith`), `egress/src/proxy/exchange.ts` (a token endpoint's answer), `egress/src/relay/relay-protocol.ts` |
+| Hosts | 21.4 | `host-node/src/websocket/pure` (`readFrames`, `ByteInbox`), `host-browser/src/messages`, `host-cloudflare/src/agent/socket-messages.ts`, `host-wasmtime/src/guest/realm-options.ts` |
+| Python packages | S10 | `python/src/install/zip.ts` (`readZipDirectory`, `extractZipEntry`), `wheel.ts` (`wheelPaths`), `python/src/install/pure` (PEP 440, PEP 508, core metadata, wheel names, TOML, index pages) |
 
 ### Findings
 
@@ -1068,11 +1086,74 @@ refuses. A negative or fractional time was written as some other time.
 say. The writer throws on any other value instead of changing it (`codec/src/otlp/otlp.ts`). Test:
 `codec/test/otlp.test.ts`.
 
+#### P6.14. A malformed final message from a model vendor was retried as a lost connection (low, fixed)
+
+**The attack.** Both adapters read the SDK's final message through the SDK's types, which nothing
+checks. A field of the wrong kind threw inside the call: a token count that was text or negative,
+a usage without its details, a cut-off call whose arguments were not JSON (the Anthropic SDK parses
+them when they are first read). The throw was reported as a `ProviderError` of status 0, which the
+session retries as a lost connection. An Anthropic stop reason the adapter did not know gave a
+message with no stop cause at all.
+
+**Done.** The final message is read as the vendor's JSON, field by field, outside the SDK call. A
+field of the wrong kind is a `ResponseUnparseable` that names its path
+(`provider-anthropic/src/index.ts`, `provider-openai/src/index.ts`). Tests:
+`provider-anthropic/test/adapter.test.ts` and `provider-openai/test/adapter.test.ts`, "P6: what the
+SDK hands back is read as the vendor's JSON…".
+
+#### P6.15. The edge's usage meter took time in the square of a streamed line's length (low, fixed)
+
+**The attack.** `UsageMeter.push` searched the whole of the line held so far for its end, once for
+each piece of the stream. A 4 MB line in 64-byte pieces took 69 seconds, on the path that answers
+the agent's model calls.
+
+**Done.** Only the new piece is searched (`egress/src/edge/edge-usage.ts`). The same line takes 68
+ms. Test: `egress/test/edge.test.ts`, "29.4: a streamed answer is read in time linear in its size…".
+
+#### P6.16. A token endpoint's `expires_in` past 2^53 ms gave an expiry that cannot be counted (low, fixed)
+
+**The attack.** `exchangeToken` took any positive whole number of seconds. `expires_in` of
+`9007199254740991` gave an expiry of about 9e18 ms, which is not an exact integer, and later
+arithmetic on it is not exact.
+
+**Done.** `expires_in` is at most 9,999,999,999 seconds; more is refused with the reason
+(`egress/src/proxy/exchange.ts`). Test: `egress/test/credentials.test.ts`.
+
+#### P6.17. A `pyproject.toml` nested deeply ran the TOML reader out of stack (low, fixed)
+
+**The attack.** The reader recursed once per nested array or inline table, with no bound. 100,000
+nested inline tables threw a `RangeError` out of `parseToml`. The file comes from the
+repository an editable install reads.
+
+**Done.** Arrays and inline tables nested more than 128 deep are a TOML error with the line
+(`python/src/install/pure/toml.ts`). Test: `python/test/index-install.test.ts`.
+
+#### P6.18. A marker of many clauses ran its evaluation out of stack (low, fixed)
+
+**The attack.** `a and b and …` is read into a tree as deep as it has clauses, and
+`evaluateMarker` recurses down it. A requirement whose marker had 100,000 clauses threw a
+`RangeError`. Parentheses nested 100,000 deep did the same in the parser. The marker comes from a
+wheel's metadata on a package index, or from a project's dependencies.
+
+**Done.** A marker of more than 1,024 tokens is refused, which bounds both depths
+(`python/src/install/pure/pep508.ts`). Test: `python/test/index-install.test.ts`.
+
+#### P6.19. A version number past 2^53 was read as another number (low, fixed)
+
+**The attack.** `parseVersion` read each number with `Number`. `99999999999999999` was read as
+1e17, and 400 nines as `Infinity`, so `formatVersion` wrote another version and two versions that
+differ compared equal. The installer checks the version in a wheel's metadata against the one
+in its file name by comparing the written versions.
+
+**Done.** A version or a `==` prefix with a number that is not a safe integer is refused
+(`python/src/install/pure/pep440.ts`). Test: `python/test/index-install.test.ts`.
+
 ### Claims tried and not broken
 
 - **Every codec round-trips.** This covers the 98 codecs of the session's wire, the 41 of the
   client protocol, the 7 of OTLP, git's 6, the realm protocol's 2 and the named-sandbox protocol's
-  3. Any text reads to a value or a `ParseError`, and a value read encodes to text that reads to the
+  3, the relay's 3, and the 12 of the browser host's messages, the Cloudflare host's socket and the
+  wasmtime realm's options. Any text reads to a value or a `ParseError`, and a value read encodes to text that reads to the
   same value. Values built from each codec's shape pass, and so do mutations of them.
 - **What the egress proxy judges is what a transport sends.** For every URL the proxy accepts, the
   WHATWG URL parser reads the same host and path from the text the proxy forms. The fuzzer
@@ -1093,15 +1174,28 @@ say. The writer throws on any other value instead of changing it (`codec/src/otl
 - **The shell parses and runs within its limits.** Command lines, random and from the grammar,
   parse or fail with a `ShellSyntaxError`. Run on a real workspace with the built-ins, they end
   with a status and never throw.
+- **A vendor's stream gives one answer however it is cut.** Streams of events in any order, with
+  fields of any kind, give the same message or the same typed failure whole and cut at any byte.
+- **A call is charged what its answer says.** The usage meter counts the same whole and in pieces,
+  agrees with the adapter wherever the adapter reads the answer, and never counts other than a safe
+  whole number of tokens. Streamed redaction gives the bytes redaction of the whole body gives, and
+  holds back fewer bytes than the longest secret. A token endpoint's answer gives a token that can
+  be sent as a header and an exact expiry, or the reason it does not.
+- **A WebSocket client cannot get past the frame limits.** Bytes cut anywhere read as the same
+  messages up to the same close or failure, none longer than the limit, and nothing is read after
+  a close or failure. A frame the server writes reads back.
+- **A wheel's paths stay inside, and an entry gives no more than its size.** The zip reader and the
+  wheel's paths agree on what they accept; every path is absolute with no empty, `.` or `..`
+  segment; extraction hands out no more bytes than an entry's recorded size. Archives written read
+  back as written. Versions and specifiers read write back to themselves.
 
 ### Not tried
 
-- Egress response bodies: their decoding, size limits and event streams, other than an MCP
-  server's.
-- The model vendors' streaming answers (`provider-anthropic`, `provider-openai`).
-- The WebSocket frame reader, the zip reader and the wheel reader. These have bound tests of their
-  own but were not fuzzed.
-- The browser, Cloudflare and wasmtime hosts' own protocols.
+- The relay client's frame reader and the JSON-lines reader of host-node's interop. Neither is
+  exported, and both read a peer we run; both search all of what they hold for each piece, which
+  may be quadratic on a long line.
+- Unpacking a wheel into a `SyncFs` (`installWheel`), for want of one held in memory, and a
+  wheel's `RECORD`, which is never read.
 - Fuzzing guided by coverage. The generator knows each format, but it does not learn which inputs
   reach new code.
 - Runs longer than a few minutes per target, and more than one core.
