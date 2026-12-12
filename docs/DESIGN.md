@@ -2199,15 +2199,17 @@ flowchart TB
   `suggestedDiff`, a unified diff of at most 100,000 characters, kept with the record for
   the owner. It makes no branch or pull request, in any mode.
 - **Backstops.** `proposal_change` ends the proposal when anything changed is not
-  agent-writable (18.3). In CI, a workflow run from the base branch reads only the names
-  of the files a pull request changes and runs nothing from it, so a pull request cannot
-  pass by changing a list, the script or the workflow:
+  agent-writable (18.3). In CI, a `pull_request` workflow checks out the base commit and
+  reads only the names of the files a pull request changes, so a pull request cannot pass
+  by changing a list or the script. It can change the workflow itself, which is a
+  protected path: `.github/CODEOWNERS`, generated from the same list and read by GitHub
+  from the base branch, asks the owner to review it whatever the workflow does.
 
   ```mermaid
   flowchart TB
     accTitle: The protected-path check on a pull request
     accDescr {
-      The check runs from the base branch and reads only the names of the changed files.
+      The check runs the base commit's script and lists, and reads only the names of the changed files.
       A file list whose length differs from the host's count of changed files fails. A pull request the agent's account opened fails if any changed path is not agent-writable; where only adding is allowed, the file must be one the pull request adds.
       Any other pull request that touches a protected path is labelled needs-owner and fails unless the owner opened it. The owner merges over a failed check.
     }

@@ -11,3 +11,4 @@ export * from './proposal/pull-request.ts';
 export * from './review/retrospective.ts';
 export * from './proposal/tool-names.ts';
 export * from './proposal/repository-rules.ts';
+export * from './protected-paths/codeowners.ts';

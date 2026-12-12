@@ -30,7 +30,7 @@ configurations.
 | [W4](#w4-a-proposals-candidate-ran-with-the-sessions-secrets-in-a-local-evaluation-medium-fixed-in-part) | A proposal's candidate ran with the session's secrets in a Local evaluation | medium, fixed in part |
 | [W5](#w5-the-zip-reader-inflated-an-entry-past-the-size-it-states-before-refusing-it-low-fixed) | The zip reader inflated an entry past the size it states before refusing it | low, fixed |
 | [W6](#w6-the-evaluation-workflow-installed-the-candidate-before-closing-the-protected-checkout-to-it-low-fixed) | The evaluation workflow installed the candidate before closing the protected checkout to it | low, fixed |
-| [W7](#w7-a-branchs-own-workflow-can-post-a-passing-check-under-the-protected-path-jobs-name-low-open-needs-the-owner) | A branch's own workflow can post a passing check under the protected-path job's name | low, open: needs the owner |
+| [W7](#w7-a-pull-requests-own-workflows-can-post-a-passing-protected-path-check-low-open-needs-the-owner) | A pull request's own workflows can post a passing protected-path check | low, open: needs the owner |
 | [W8](#w8-the-cloudflare-host-served-every-client-with-no-token-high-on-a-deployment-fixed) | The Cloudflare host served every client with no token | high on a deployment, fixed |
 | [W9](#w9-a-wasmtime-component-could-attach-any-sqlite-file-by-its-path-low-fixed) | A wasmtime component could attach any SQLite file by its path | low, fixed |
 | [W10](#w10-a-ci-verdict-is-matched-to-the-evaluation-by-its-two-commits-only-low-fixed) | A CI verdict is matched to the evaluation by its two commits only | low, fixed |
@@ -366,14 +366,18 @@ tasks were readable.
 `--config.manage-package-manager-versions=false`. Test: `evals/test/evaluator-actions.test.ts`
 (the workflow itself has not run). Commit `116fd55`.
 
-#### W7. A branch's own workflow can post a passing check under the protected-path job's name (low, open: needs the owner)
+#### W7. A pull request's own workflows can post a passing protected-path check (low, open: needs the owner)
 
-`ci.yml` runs on a push to any branch with the pushed commit's workflow files, which may ask for
-`checks: write` and post a passing check named as the protected-path job after the real one failed;
-a required check pinned to the GitHub Actions app cannot tell them apart. Needs a person who can
-push a branch, or the repository credential; the agent's proposals cannot. Not tried. A fix is a
-ruleset requiring the protected-path workflow itself, or limiting who may push branches: repository
-settings, the owner's.
+`protected-paths.yml` and `ci.yml` run on `pull_request` with the pull request's own workflow files.
+A branch in this repository can edit `protected-paths.yml` to pass, or add a workflow asking for
+`checks: write` that posts a passing check under the job's name; a required check pinned to the
+GitHub Actions app cannot tell them apart. Both edits touch a protected path, so
+`.github/CODEOWNERS` (generated from the protected list, read from the base branch) asks the owner
+to review; GitHub enforces that only where a ruleset requires code-owner review. Needs a person who
+can push a branch, or the repository credential; the agent's proposals cannot. Not tried. The fix
+is a ruleset requiring code-owner review and the protected-path check: repository settings, the
+owner's. `pull_request_target` would close the first edit but runs the base workflow with a write
+token on fork pull requests, and is not used.
 
 #### W8. The Cloudflare host served every client with no token (high on a deployment, fixed)
 

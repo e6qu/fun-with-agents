@@ -109,7 +109,7 @@ Parts that cannot yet be used alone:
 | Modes (18.2) `off`, `report`, `propose` | `examples/config.self-improvement.json` is `propose` |
 | The proposal flow (18.3) | With a stand-in repository host under the real proxy, a kill at any of eighteen points, four of them inside the reply that starts the reviewers, resumes without a second branch, pull request or reviewer |
 | Self-review (17.4) | Works |
-| Protected paths (18.4) | Enforced in the proposal checkout; `protected-paths.yml` fails a pull request touching a path the agent may not write, and one a person opens unless the owner did. **It has not run since 2026-12-02** ([questions](#questions-for-the-owner)). Protected entries, and a project's `ReadOnly` and `Hidden` entries, match in any letter case and Unicode composition |
+| Protected paths (18.4) | Enforced in the proposal checkout; `protected-paths.yml` (on `pull_request`, from the base commit) fails a pull request touching a path the agent may not write, and one a person opens unless the owner did; `.github/CODEOWNERS`, generated from the same list, asks the owner to review any protected path. Protected entries, and a project's `ReadOnly` and `Hidden` entries, match in any letter case and Unicode composition |
 
 ### Checks and observability
 
@@ -1097,8 +1097,7 @@ Decided where the owner did not answer; each is easy to change.
   calibration; any saving (published figures are modest: 14% in arXiv 2610.21412). No threshold
   fitted on real runs.
 - **Self-improvement and evaluation**: a real repository host (`base_tree`, a repeated reference,
-  listing pull requests by head); the protected-path workflow on GitHub since 2026-12-02 (it does
-  not start, [question 3](#questions-for-the-owner)); GitHub Actions itself (listing delay,
+  listing pull requests by head); GitHub Actions itself (listing delay,
   `display_title`, the artifact host, the thirty-minute `runListedWithinMs` are guesses); `Local`
   with `OtherUser` or a live provider; `evaluate.yml` live; an evaluation at the configured run
   count.
@@ -1212,15 +1211,7 @@ limits only the platform applies, are later work.
    suites would take about 470 KB and 46 files, and would let the agent run them on its checkout
    (V11).
 2. **Open security findings that need the owner**: W4's rest (a fresh user per side and per
-   evaluation) and W7 (a ruleset requiring the protected-path workflow).
-3. **`protected-paths.yml` does not start.** Its 13 runs on 2026-12-02 ran (some failing as meant);
-   every run since, 141 by 2026-12-11, ended in `startup_failure` with no job. The first failure
-   came with PR #3's version of the workflow, which moved the pinned `actions/checkout` and
-   `actions/setup-node` to v7.0.1 and v7.2.0; the same pins run in `ci.yml` and `pages.yml`, they
-   are the actions' own tags, and actionlint 1.7.7 finds nothing in the file. So the cause is most
-   likely a repository or account setting that applies to `pull_request_target`; GitHub names it
-   on those runs' page, which cannot be read from here. Until it runs, no pull request is checked
-   against the protected paths.
+   evaluation) and W7 (a ruleset requiring the protected-path check and code-owner review).
 
 ## The actor contract
 

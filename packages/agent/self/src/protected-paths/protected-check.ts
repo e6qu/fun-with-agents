@@ -12,7 +12,7 @@ import type { WritableEntry } from './agent-writable.ts';
 import { describeNotWritable, notAgentWritable, protectedAmong } from './protected.ts';
 import type { NotWritable, PathChange, ProtectedTouch } from './protected.ts';
 
-/** The two lists CI reads, both from the base branch. */
+/** The two lists CI reads, both from the base commit. */
 export interface ProtectionLists {
   readonly protectedPaths: readonly ProtectedEntry[];
   readonly writable: readonly WritableEntry[];

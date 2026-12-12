@@ -15,7 +15,7 @@
 // allows (the agent-writable list) matches exactly. Deny beats allow, so the
 // difference can only protect more.
 //
-// Pure, and importing nothing: CI loads this file from the base branch with no
+// Pure, and importing nothing: CI loads this file from the base commit with no
 // dependency installed (`scripts/check-protected-paths.ts`).
 
 /** Matches one segment against a segment pattern in which `*` is any run of characters. */

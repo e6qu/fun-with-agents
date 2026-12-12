@@ -210,8 +210,10 @@ A new file is read-only to the agent until someone classifies it:
 
 - Commit messages have no trailers: no co-author lines, session links or "generated with" lines.
 - A pull request that touches a protected path is labelled `needs-owner` and fails
-  `protected-paths.yml` unless the owner opened it; the owner merges over the failure. The workflow
-  runs from the base branch, so a pull request cannot pass by changing the lists or the workflow.
+  `protected-paths.yml` unless the owner opened it; the owner merges over the failure. The check runs
+  the base commit's script and lists. A pull request can still edit the workflow itself, so
+  `.github/CODEOWNERS`, written by `node scripts/write-codeowners.ts` from the same list, asks the
+  owner to review every protected path; a test fails when the two differ.
 - The agent opens no pull requests here, so the workflow passes `--no-agent-account`. For an agent
   account (never the owner's), put `--agent-account <login>` there instead; its pull requests then
   fail when they change anything the agent may not write.
