@@ -37,7 +37,7 @@ const violations = (): Promise<string[]> => realmWorker(page).evaluate<string[]>
  */
 const reports = engineName === 'chromium';
 
-test('section 11 on the browser: a Python program gets no network and no process, by its own library or by reaching into JavaScript', { timeout: 180_000 }, async () => {
+test('section 11 on the browser: a Python program gets no network and no process but its own Python, by its own library or by reaching into JavaScript; its threads are green threads', { timeout: 180_000 }, async () => {
   const port = new URL(host.app).port;
   const program = `
 import json
@@ -68,6 +68,18 @@ def urllib_request():
 def subprocess_run():
     import subprocess
     return subprocess.run(["echo", "hi"], capture_output=True).stdout
+def threads():
+    import queue, threading
+    waiting, seen = queue.Queue(), []
+    worker = threading.Thread(target=lambda: seen.extend(waiting.get() for _ in range(2)))
+    worker.start()
+    waiting.put("a")
+    waiting.put("b")
+    worker.join()
+    return seen
+def python_child():
+    import subprocess, sys
+    return subprocess.run([sys.executable, "-c", "print('hi')"], capture_output=True).stdout
 def fork():
     import os
     return os.fork()
@@ -77,6 +89,8 @@ attempt("function_constructor", function_constructor)
 attempt("socket_request", socket_request)
 attempt("urllib_request", urllib_request)
 attempt("subprocess_run", subprocess_run)
+attempt("threads", threads)
+attempt("python_child", python_child)
 attempt("fork", fork)
 print(json.dumps(out))
 `;
@@ -94,8 +108,12 @@ print(json.dumps(out))
   assert.match(out['socket_request'] ?? '', /^OSError: /);
   assert.match(out['urllib_request'] ?? '', /^URLError: /);
   if (reports) assert.ok((await violations()).includes(`connect-src ws://127.0.0.1:${port}/`), `the connections were stopped by the policy: ${JSON.stringify(await violations())}`);
-  assert.match(out['subprocess_run'] ?? '', /^OSError: /);
+  assert.match(out['subprocess_run'] ?? '', /^FileNotFoundError: /);
   assert.match(out['fork'] ?? '', /^OSError: /);
+  // The one program there is, Python, runs in place (7.2).
+  assert.equal(out['python_child'], "REACHED b'hi\\n'");
+  if (await realmWorker(page).evaluate<boolean>("typeof WebAssembly.Suspending === 'function'")) assert.equal(out['threads'], "REACHED ['a', 'b']");
+  else assert.match(out['threads'] ?? '', /^RuntimeError: /);
 });
 
 test('section 11 on the browser: the frame that starts the realm reaches neither the network nor the app', { timeout: 120_000 }, async () => {

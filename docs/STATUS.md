@@ -582,9 +582,9 @@ already describes is not repeated.
   the host's own stack, which ends the engine and every file after it. Core's purity-rules test
   starts a process and does not load; egress passes 94 of 170 (it needs Web Crypto, `Request` and
   streams); facts needs `node:sqlite` and `node:vm`.
-- **What `run_tests` does not have**: `stream`, `zlib` and `readline`; processes, sockets and
-  threads (their modules fail at import, so a file that imports `child_process` for one test runs
-  none); snapshot files, fake timers, module mocks, `test.extend` and `expect.poll`; QUnit and
+- **What `run_tests` does not have**: `stream`, `zlib` and `readline`; sockets (their modules fail
+  at import); processes and threads (`child_process`, `cluster` and `worker_threads` load, and
+  starting one throws); snapshot files, fake timers, module mocks, `test.extend` and `expect.poll`; QUnit and
   ava; hashes other than md5, sha1 and sha256, Web Crypto and keys; `fetch`, `Request` and web
   streams; `vm`, `v8` and `sqlite`; and `Intl`, which the engine does not have. An import from
   `node_modules` needs `npm_install` first, and an import of a package's built output needs its

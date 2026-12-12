@@ -3,7 +3,7 @@
 // back typed; JavaScript, Python, the shell and the WASI tools run with their
 // limits and path rules; a tool call from code leaves the realm as a host call
 // and its result goes back in the agent's order; a wheel is checked and
-// unpacked into `site-packages` (S10); and a program that will not
+// unpacked into `site-packages` (S10); and a WASI tool that will not
 // stop is ended by the hard kill, after which the realm opens the same
 // database and goes on (7.1, S4).
 //
@@ -356,11 +356,11 @@ return { file: typeof file, fileText: file, number: typeof number, structured: t
     equal(noisy.stdout.length, 4096, 'output is cut at the cap');
   });
 
-  add('Workspace: a program that will not stop is ended by the hard kill; what was committed is there and the next request is served (7.1, S4)', async () => {
+  add('Workspace: a WASI tool that will not stop is ended by the hard kill; what was committed is there and the next request is served (7.1, S4)', async () => {
     const { dir, fs, run } = await subject();
     expectReply(await fs({ kind: 'Write', path: path(`${dir}/kept.txt`), content: textPayload('written before the kill'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }), 'Written');
-    // A Python sleep cannot be interrupted from inside the realm: only the hard kill ends it.
-    const stuck = await run({ kind: 'Python', code: 'import time\ntime.sleep(120)' }, { limits: { wallMs: count(8_000) } }).result;
+    // Nothing in the realm can interrupt a WASI tool (7.1).
+    const stuck = await run({ kind: 'Shell', command: "awk 'BEGIN { while (1) {} }'" }, { limits: { wallMs: count(8_000) } }).result;
     equal(stuck.end.kind, 'Killed', 'the end');
     equal(text(expectReply(await fs({ kind: 'Read', path: path(`${dir}/kept.txt`), range: { kind: 'Whole' } }), 'ReadDone').content.bytes), 'written before the kill', 'a new realm opened the same database');
     exited(await run({ kind: 'JavaScript', code: 'return 1;' }).result, 'the next program');

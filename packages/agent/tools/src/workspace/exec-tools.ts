@@ -27,7 +27,7 @@ export const runPython = coreTool<CodeInput>(
   describe(
     'run_python',
     'Mutating',
-    'Run Python in the sandbox. Every run is a fresh interpreter; state persists only through files in the workspace. There is no network.',
+    'Run Python in the sandbox. Every run is a fresh interpreter; state persists only through files in the workspace. There is no network and no asyncio event loop. Threads take turns, switching only when one waits. subprocess runs only Python itself (sys.executable), in place.',
   ),
   fields<CodeInput>({ code: string }),
   (input, _context, tool) => ok({ kind: 'Exec', tool, program: { kind: 'Python', code: input.code } }),

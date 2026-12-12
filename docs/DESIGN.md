@@ -372,7 +372,7 @@ the agent uses one.
 | D1 | The whole agent is TypeScript: core and imperative shell. | Smallest on every JavaScript host, official SDKs from both vendors, direct access to Pyodide and host storage, and the agent can check and test its own core inside its sandbox. |
 | D2 | Brain and hands are separate. The agent never runs inside its sandbox. | Crash isolation, separate memory budgets, credentials stay outside. |
 | D3 | The filesystem is a SQLite schema on every host. | One implementation of layers, snapshots and chunks; synchronous access everywhere. |
-| D4 | Every executor runs on the same thread as its workspace's SQLite handle. | File calls become plain synchronous queries. No SharedArrayBuffer, JSPI or Asyncify. |
+| D4 | Every executor runs on the same thread as its workspace's SQLite handle. | File calls become plain synchronous queries, with no SharedArrayBuffer or Asyncify. Python's threads switch stacks with JSPI (7.2) but never wait on the host. |
 | D5 | WASI tools target WASI 0.1. Pyodide is the one Emscripten binary. | Broadest support for tools; Pyodide is the only route to the scientific Python stack. |
 | D6 | Agent state is an append-only event log; state is a fold over it. | Resume, fork, replay, UI sync and deterministic tests from one mechanism. |
 | D7 | Each agent is an actor with a mailbox. The actor contract is defined by this project; every host runs it with the same `ActorRunner` (8.4); on Cloudflare that runs inside the session's one Durable Object (9.1). No third-party actor framework. | Subagents, messaging and user steering share one model. No existing framework spans browser, Node and Workers with durable state. |
@@ -721,6 +721,34 @@ file operation (L1), as the core does for a tool call.
   installed. Nothing the user or agent writes goes to Pyodide's in-memory filesystem.
 - **JavaScript bridge:** the interpreter starts with an empty object as its `js`
   globals. This is hygiene, not containment (section 11).
+- **Threads:** where the host has JSPI (`WebAssembly.Suspending`: Node, Deno, Chromium
+  and workerd), `threading`, `_thread` and `queue` run cooperative green threads. Each
+  thread has a stack of its own and gives way only when it waits: on a lock, a
+  condition, a queue, a `join` or a `sleep`. The switch happens in a microtask, so a
+  program still never gives its thread back to the host (D4).
+  - A wait with a timeout ends when it is due.
+  - When every thread waits and none of the waits can end, the waiting thread gets
+    `RuntimeError: deadlock`.
+  - A thread's failure goes to `threading.excepthook`, and the program goes on.
+  - The program ends once its non-daemon threads have ended, as Python does.
+  - `os._exit` in any thread ends the program with that status.
+  - Without JSPI, `threading` is Pyodide's own, which cannot start a thread.
+- **No event loop:** asyncio would run its callbacks on the host's event loop, after the
+  program has ended. So scheduling one raises `RuntimeError`, and `asyncio.run` fails.
+- **Subprocesses:** the sandbox has one program, its own Python, and `subprocess` runs
+  it in place:
+  - `python`, `python3` or `sys.executable` with `-c`, `-m`, a script or `-` runs to
+    its end when started;
+  - the child runs in the same interpreter, in a `__main__` of its own, with its own
+    arguments, working directory, environment and standard streams;
+  - its exit status and output come back as a process's would, including `os._exit`;
+  - `os.system` and `shell=True` take a single such command, and shell syntax ends with
+    status 127;
+  - any other program is not found: status 127 under a shell, `FileNotFoundError`
+    without one.
+
+  The child shares the interpreter. Modules it imports are dropped when it ends, but
+  changes it makes to modules the parent had imported stay.
 - **Packages (S10):** the `install` tool takes requirements as pip takes them
   (PEP 508: a name, extras and a version specifier), and checkouts to install as
   editable. Taking requirements rather than names, the package index and editable
@@ -2020,10 +2048,12 @@ As built:
     `crypto` (md5, sha1 and sha256 hashes and HMACs, random bytes and UUIDs). A function
     the sandbox does not have throws "X is not available in the sandbox: why" when
     called, never doing nothing.
-  - `child_process`, `cluster`, `net`, `http`, `https`, `http2`, `dgram`, `dns`, `tls`,
-    `worker_threads`, `vm`, `v8`, `inspector` and `sqlite` fail at import, with the code
-    `ERR_NOT_IN_SANDBOX` and the reason (no processes, no network, ...); so do `stream`,
-    `zlib` and `readline`, which are not there yet.
+  - `child_process`, `cluster` and `worker_threads` load, so a file that uses them in
+    one test runs its others: the main-thread and primary-process values are there, and
+    starting a process or a thread throws.
+  - `net`, `http`, `https`, `http2`, `dgram`, `dns`, `tls`, `vm`, `v8`, `inspector` and
+    `sqlite` fail at import, with the code `ERR_NOT_IN_SANDBOX` and the reason (no
+    network, ...); so do `stream`, `zlib` and `readline`, which are not there yet.
   - The globals are Node's: `Buffer`, `process` (`env`, `argv`, `cwd`, `nextTick`,
     `platform`; `exit` fails the test that calls it), the timers, `queueMicrotask`,
     `structuredClone`, `TextEncoder`/`TextDecoder`, `URL`, `AbortController`, `EventTarget`

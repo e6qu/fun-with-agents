@@ -9,7 +9,7 @@
 
 import { after, test } from 'node:test';
 import type { Page, Worker } from 'playwright';
-import { largeStorageSkip } from './engine.ts';
+import { largeStorageSkip, loopKillSkip } from './engine.ts';
 import { agentWorker, offline, realmWorker, startHost } from './support.ts';
 import type { ConformanceHooks } from './web/conformance-hooks.ts';
 
@@ -33,7 +33,7 @@ async function names(worker: () => Worker): Promise<string[]> {
 
 /** Runs one case in the Worker as it is when the case starts: a hard kill of the realm replaces its Worker. */
 function define(where: string, worker: () => Worker, name: string): void {
-  test(`${name} [browser, ${where}]`, { timeout: 180_000, skip: name.startsWith('BlockStore on OPFS') && largeStorageSkip }, async () => {
+  test(`${name} [browser, ${where}]`, { timeout: 180_000, skip: (name.startsWith('BlockStore on OPFS') && largeStorageSkip) || (name.includes('ended by the hard kill') && loopKillSkip) }, async () => {
     const failure = await worker().evaluate((one) => (globalThis as unknown as { fwaConformance: ConformanceHooks }).fwaConformance.run(one), name);
     if (failure !== '') {
       // What SQLite's file system said on the page's consoles, which its error code alone does not say.
