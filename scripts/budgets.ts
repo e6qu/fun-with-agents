@@ -347,6 +347,7 @@ async function bundleLines(): Promise<Line[]> {
   const browserAgent = gzipSync(browser.agent, { level: 9 }).length;
   const browserRealm = gzipSync(browser.realm, { level: 9 }).length;
   const browserHooks = gzipSync(browser.hooks, { level: 9 }).length;
+  const browserInstallers = gzipSync(browser.installers, { level: 9 }).length;
   return [
     measuredLine('Core bundle, browser (gzipped)', core.gzippedBytes, CORE_BUNDLE.budgetBytes, kb, [
       `${CORE_BUNDLE.name}; ${kb(core.minifiedBytes)} minified. The browser host carries the core inside its agent Worker's script and serves no file of the core alone: this is the core bundled by itself.`,
@@ -354,6 +355,7 @@ async function bundleLines(): Promise<Line[]> {
     measuredLine('Agent Worker script, browser host (gzipped)', browserAgent, AGENT_BUNDLE.budgetBytes, kb, [
       `The script the browser host's server builds for the agent's Worker; ${kb(browser.agent.length)} as served, which is not minified and not compressed by that server.`,
       `The hook Worker's script, which the agent's Worker starts to run program hooks (H3), is ${kb(browserHooks)} gzipped, ${kb(browser.hooks.length)} as served; 3.8 has no budget for it.`,
+      `The installers' script, which the agent's Worker loads on a session's first install, is ${kb(browserInstallers)} gzipped, ${kb(browser.installers.length)} as served; with it the Worker has loaded ${kb(browserAgent + browserInstallers)}.`,
     ]),
     measuredLine('Realm Worker script, browser host (gzipped)', browserRealm, REALM_SCRIPT_LIMIT_BYTES, kb, [
       `The script the browser host's server builds for the realm's Worker on the sandbox origin; ${kb(browser.realm.length)} as served, not minified. Pyodide and the packages it installs are fetched apart from it and are not in the figure.`,

@@ -38,7 +38,7 @@ import { PATHS, bootInfo } from '../messages/messages.ts';
 import { DEMO_BOOT, DEMO_SCRIPTS, demoSettings } from '../web/demo/boot.ts';
 import { HTML, JS, JSON_TYPE, CSS, clientDocument, sharedAppFiles, textFile } from './assets.ts';
 import type { HostFile } from './assets.ts';
-import { bundle } from './build.ts';
+import { bundle, bundleInstallers } from './build.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const web = (file: string): string => resolve(here, '../web', file);
@@ -181,10 +181,11 @@ export async function buildStaticDemo(options: StaticBuildOptions): Promise<numb
   const parsed = new URL(options.appOrigin);
   if (parsed.origin !== options.appOrigin) throw new Error(`the app origin is an origin, with no path: ${options.appOrigin}`);
   if (!Number.isSafeInteger(options.storedWorkspaceBytes) || options.storedWorkspaceBytes <= 0) throw new Error(`the stored workspace's limit is a whole number of bytes above 0, not ${options.storedWorkspaceBytes}`);
-  const [page, keyAgent, scriptedAgent, hooks, frame, realm] = await Promise.all([
+  const [page, keyAgent, scriptedAgent, installers, hooks, frame, realm] = await Promise.all([
     bundle(web('demo/demo-page.ts'), 'Module'),
     bundle(web('demo/key-agent.ts'), 'Classic'),
     bundle(web('demo/scripted-agent.ts'), 'Classic'),
+    bundleInstallers(),
     bundle(web('hook-worker-main.ts'), 'Classic'),
     bundle(web('page/frame.ts'), 'Classic'),
     bundle(web('realm-worker.ts'), 'Classic'),
@@ -203,6 +204,7 @@ export async function buildStaticDemo(options: StaticBuildOptions): Promise<numb
     [PATHS.page, { contentType: JS, body: page }],
     [DEMO_SCRIPTS.keyAgent, { contentType: JS, body: keyAgent }],
     [DEMO_SCRIPTS.scriptedAgent, { contentType: JS, body: scriptedAgent }],
+    [PATHS.installers, { contentType: JS, body: installers }],
     [PATHS.hookWorker, { contentType: JS, body: hooks }],
     [PATHS.frame, textFile(HTML, frameDocument(options.appOrigin, new TextDecoder().decode(frame)))],
     [PATHS.realmWorker, { contentType: JS, body: realm }],
