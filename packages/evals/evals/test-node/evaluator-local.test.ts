@@ -17,6 +17,7 @@
 // it must be a user of its own, never the one running the test.
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
@@ -60,6 +61,17 @@ function evaluatorOf(config: Config): EvaluationPort {
  */
 /** A process that ended while it was being looked at. */
 const gone = (cause: unknown): boolean => cause instanceof Error && 'code' in cause && (cause.code === 'ENOENT' || cause.code === 'ESRCH');
+
+/**
+ * Lets this user remove what the candidate's user made here: directories it
+ * owns hold files this user may not unlink, so the temporary directory could
+ * not be removed after the run. A directory it cannot read is this user's,
+ * closed to it, and holds nothing of its own.
+ */
+function openToThisUser(): void {
+  const opened = spawnSync('sudo', ['-n', '-u', user ?? '', '--', 'find', place, '(', '-type', 'd', '!', '-readable', '-prune', ')', '-o', '-user', user ?? '', '-exec', 'chmod', 'a+rwX', '{}', '+'], { encoding: 'utf8' });
+  if (opened.status !== 0) throw new Error(`could not open ${user ?? ''}'s files under ${place} to this user: ${opened.stderr}`);
+}
 
 function endHarnesses(): void {
   if (!existsSync('/proc')) return;
@@ -154,5 +166,6 @@ test('the Local evaluator evaluates the pushed commit against its base with the 
   } finally {
     await session.opened.workspace.terminate();
     endHarnesses();
+    openToThisUser();
   }
 });
