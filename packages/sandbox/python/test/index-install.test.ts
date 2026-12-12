@@ -115,6 +115,16 @@ test('markers are evaluated against the interpreter in the sandbox, with extras'
   assert.equal(check('x; (python_version >= "3.8") and (extra == "a" or extra == "b")', ['b']), 'Extra');
 });
 
+test('P6: a marker of more parts than its bound is refused, never a stack overflow', () => {
+  const chain = (clauses: number): string => `x; ${Array.from({ length: clauses }, () => 'os_name == "posix"').join(' and ')}`;
+  const longest = parseRequirement(chain(256));
+  assert.ok(longest.ok && applies(longest.value, PYODIDE_MARKERS, []).ok);
+  for (const text of [chain(100_000), `x; ${'('.repeat(100_000)}os_name == "posix"${')'.repeat(100_000)}`]) {
+    const parsed = parseRequirement(text);
+    assert.ok(!parsed.ok && parsed.error.includes('has more than 1024 parts'), parsed.ok ? 'parsed' : parsed.error.slice(0, 200));
+  }
+});
+
 test('wheel names are read; only a pure-Python wheel this interpreter runs is pure', () => {
   const pure = (fileName: string): boolean => {
     const parsed = parseWheelName(fileName);
@@ -265,6 +275,21 @@ test('TOML documents parse as pyproject.toml files write them', () => {
   assert.equal(parseToml('[a]\nx = 1\n[a]\ny = 2').ok, false);
   assert.equal(parseToml('a = 1\na = 2').ok, false);
   assert.equal(parseToml('a = "unterminated').ok, false);
+});
+
+test('P6: a TOML value nested past its bound is an error, never a stack overflow', () => {
+  assert.ok(parseToml(`a = ${'['.repeat(128)}${']'.repeat(128)}`).ok);
+  assert.deepEqual(parseToml(`a = ${'['.repeat(129)}${']'.repeat(129)}`), { ok: false, error: 'line 1: arrays and inline tables are nested more than 128 deep' });
+  assert.equal(parseToml(`a = ${'{b = '.repeat(100_000)}1${'}'.repeat(100_000)}`).ok, false);
+});
+
+test('P6: a version number too large to compare exactly is refused', () => {
+  assert.equal(formatVersion(version(String(Number.MAX_SAFE_INTEGER))), String(Number.MAX_SAFE_INTEGER));
+  for (const text of ['99999999999999999', '1.9999999999999999999999999', '99999999999999999!1', '1.0a99999999999999999', '1.0.post99999999999999999', '1.0.dev99999999999999999', '1.0+99999999999999999']) {
+    assert.deepEqual(parseVersion(text), { ok: false, error: `"${text}" has a number too large to compare exactly` });
+  }
+  assert.deepEqual(parseSpecifierSet('==99999999999999999.*'), { ok: false, error: '"==99999999999999999.*" has a number too large to compare exactly' });
+  assert.deepEqual(parseSpecifierSet(`>=${'9'.repeat(400)}`), { ok: false, error: `">=${'9'.repeat(400)}": "${'9'.repeat(400)}" has a number too large to compare exactly` });
 });
 
 test('a stored zip archive reads back through the wheel reader', () => {

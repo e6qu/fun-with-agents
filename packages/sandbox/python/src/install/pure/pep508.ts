@@ -83,10 +83,14 @@ type Token =
 
 const OPERATORS: readonly MarkerOperator[] = ['===', '<=', '>=', '==', '!=', '~=', '<', '>'];
 
+const MOST_MARKER_TOKENS = 1024;
+const WORD = /[A-Za-z_][A-Za-z0-9_.]*/y;
+
 function tokenize(text: string): Result<Token[], string> {
   const tokens: Token[] = [];
   let at = 0;
   while (at < text.length) {
+    if (tokens.length === MOST_MARKER_TOKENS) return err(`the marker "${text.slice(0, 80)}…" has more than ${String(MOST_MARKER_TOKENS)} parts`);
     const char = text[at] ?? '';
     if (/\s/.test(char)) {
       at += 1;
@@ -110,7 +114,8 @@ function tokenize(text: string): Result<Token[], string> {
       at += operator.length;
       continue;
     }
-    const word = /^[A-Za-z_][A-Za-z0-9_.]*/.exec(text.slice(at));
+    WORD.lastIndex = at;
+    const word = WORD.exec(text);
     if (word === null) return err(`unexpected "${char}" in the marker "${text}"`);
     tokens.push({ kind: 'Word', text: word[0] });
     at += word[0].length;
