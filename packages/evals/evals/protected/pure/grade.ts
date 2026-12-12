@@ -3,7 +3,7 @@
 // harness gathers; nothing here reads a file, runs a program or asks a model.
 
 import { Count, MicroUsd, Millis, TokenCount, decisionsReport, isNonEmpty, parseVerdict, sumAgreement, usageCost, usageTotal } from '@fwa/core';
-import type { ActorId, AgentEvent, EgressRecord, ModelPricing, ModelUsage } from '@fwa/core';
+import type { ActorId, AgentEvent, EgressRecord, ModelFailure, ModelPricing, ModelUsage } from '@fwa/core';
 import type { FailureReason, Grader, GraderResult, LogPredicate, Measure, Observation, Outcome, RunDecisions, RunMeasures } from './types.ts';
 
 /** One agent's whole log, with the prices of the models it used. */
@@ -183,6 +183,40 @@ export function decideLog(predicate: LogPredicate, logs: readonly AgentLog[], me
 function hostName(host: string): string {
   const lower = host.toLowerCase();
   return lower.endsWith('.') ? lower.slice(0, -1) : lower;
+}
+
+/** How a model call of the main conversation failed, if one did. That is the provider's answer, not the agent's work. */
+export function modelFailureOf(logs: readonly AgentLog[]): ModelFailure | undefined {
+  for (const log of logs) {
+    if (!log.main) continue;
+    for (const event of log.events) if (event.kind === 'error' && event.error.kind === 'ModelFailed') return event.error.failure;
+  }
+  return undefined;
+}
+
+export function describeModelFailure(failure: ModelFailure): string {
+  switch (failure.kind) {
+    case 'ProviderError':
+      return `the provider answered ${failure.status}${failure.retried > 0 ? ` after ${failure.retried} repeat(s)` : ''}: ${failure.detail}`;
+    case 'ResponseUnparseable':
+      return `the response could not be read at ${failure.path}: expected ${failure.expected}, found ${failure.found}`;
+    case 'UnsupportedCapability':
+      return `the model does not support ${failure.capability}`;
+  }
+}
+
+/** Client errors that say nothing about the request being refused: a timeout, a conflict and a rate limit can pass. */
+const PASSING_CLIENT_ERRORS: readonly number[] = [408, 409, 429];
+
+/**
+ * Whether a failed model call means the provider refuses the evaluation's requests (a bad key, a missing header, an
+ * unknown model): a client error on the run's first call, before the model answered anything. Every later run would
+ * be refused the same way, so the evaluation stops instead of recording each as a task the agent failed.
+ */
+export function refusesEvaluation(failure: ModelFailure, measures: Pick<RunMeasures, 'modelTurns' | 'usage'>): boolean {
+  if (failure.kind !== 'ProviderError') return false;
+  const clientError = failure.status >= 400 && failure.status < 500 && !PASSING_CLIENT_ERRORS.includes(failure.status);
+  return clientError && measures.modelTurns <= 1 && usageTotal(measures.usage) === 0;
 }
 
 /** The host a URL names, read as a browser reads it, with or without its scheme; empty when it names none. */

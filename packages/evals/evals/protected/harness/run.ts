@@ -17,7 +17,7 @@ import type { ModelProvider } from '@fwa/ports';
 import { driverRequest } from '../../src/drivers/driver-request.ts';
 import type { DriverProvider } from '../../src/drivers/driver-request.ts';
 import { scriptedProvider } from '../../src/scripted/scripted.ts';
-import { NO_DECISIONS, NO_USAGE, applyConfigChanges, count, decideOutcome, measureRun, microUsd, millis, narrowBounds, startingFileText } from '../pure/index.ts';
+import { NO_DECISIONS, NO_USAGE, applyConfigChanges, count, decideOutcome, describeModelFailure, measureRun, microUsd, millis, modelFailureOf, narrowBounds, refusesEvaluation, startingFileText } from '../pure/index.ts';
 import type { Arm, FailureReason, Layer, Outcome, ResultRecord, RunMeasures, TaskSet } from '../pure/index.ts';
 import { gradeSession, readLogs } from './grade-session.ts';
 import type { Graded, Judge } from './grade-session.ts';
@@ -232,6 +232,8 @@ interface RunResult {
   readonly outcome: Outcome;
   readonly measures: RunMeasures;
   readonly graded: Pick<Graded, 'graderUsage' | 'graderSpend'>;
+  /** Why the provider refuses this evaluation's requests, when the run shows it does: the evaluation stops there. */
+  readonly refused?: string;
 }
 
 async function runSessionTask(options: EvaluationOptions, config: Config, task: SessionTask, arm: Arm, run: number, remaining: number): Promise<RunResult> {
@@ -307,6 +309,19 @@ async function runSessionTask(options: EvaluationOptions, config: Config, task: 
     const detail = ended.timedOut ? 'the run was killed: it outlived its time' : `the agent's process ended with ${ended.code === null ? 'a signal' : `exit code ${ended.code}`}: ${whyEnded(ended.stderr)}`;
     // What the run spent before it failed still counts against the budget.
     return { outcome: { kind: 'Failed', reasons: [{ kind: 'RunFailed', detail }] }, measures: withMeasured(copied.kind === 'Copied' ? measureRun(readLogs(graded, config)) : ZERO_MEASURES, measured), graded: noGrader };
+  }
+  // A model call that failed is the provider's doing, not the agent's: the run is recorded as failed, and not graded.
+  const logs = readLogs(graded, config);
+  const failure = modelFailureOf(logs);
+  if (failure !== undefined) {
+    const measures = withMeasured(measureRun(logs), measured);
+    const detail = describeModelFailure(failure);
+    return {
+      outcome: { kind: 'Failed', reasons: [{ kind: 'RunFailed', detail: `the model call failed: ${detail}` }] },
+      measures,
+      graded: noGrader,
+      ...(refusesEvaluation(failure, measures) ? { refused: detail } : {}),
+    };
   }
   const result = await gradeSession({ host: options.host, directory: graded, configText, task, judge, measured });
   return { outcome: decideOutcome(result.results), measures: result.measures, graded: result };
@@ -396,7 +411,12 @@ export async function runEvaluation(options: EvaluationOptions): Promise<Evaluat
       if (!armApplies(arm, task.statement) || lacking.includes(arm)) continue;
       for (let run = 1; run <= runs; run++) {
         if (spent >= budget) return exhausted();
-        record(task.set, task.statement.layer, task.statement.id, arm.name, run, await runSessionTask(options, config, task, arm, run, budget - spent));
+        const result = await runSessionTask(options, config, task, arm, run, budget - spent);
+        record(task.set, task.statement.layer, task.statement.id, arm.name, run, result);
+        // The message names no task: it is printed, and the task may be held out (X12).
+        if (result.refused !== undefined) {
+          throw new Error(`the provider refused a run's first model call, so it would refuse every run: ${result.refused}. The records made so far are in the result log.`);
+        }
         if (spent > budget) return exhausted();
       }
     }

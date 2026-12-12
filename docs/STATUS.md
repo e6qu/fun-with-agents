@@ -247,8 +247,14 @@ task list.
 - **The estimate:** three runs of each task are $0.94 on Claude Haiku 5.5 and $32.52 on Claude Opus
   5.5, which is over the example's $20 budget and refused. The expected usage per task is a guess.
   The caps hold: $3.00, 3,000,000 tokens and 20 minutes a run, and `evaluation.spendBudget` in all.
-- **What it needs:** an `ANTHROPIC_API_KEY`, and the owner's approval of the new files under
-  `packages/evals/` (all protected). It is the first item [next](#milestones).
+- **The first live attempt (2026-12-12)**, with the owner's approval of the protected files: the API
+  refused every call, because the key is not scoped to a workspace and the requests carried no
+  `anthropic-workspace-id`; $0 was spent. The harness had graded each refused run as a task the
+  agent failed (hidden tests failing) and gone on. Now a run whose model call failed is recorded as
+  failed for that reason and not graded, and a client error on a run's first call stops the
+  evaluation ([USAGE](USAGE.md#the-coding-benchmark)).
+- **What it needs:** an `ANTHROPIC_API_KEY`, with the workspace ID when the key is not scoped to
+  one. It is the first item [next](#milestones).
 
 ## Review
 
@@ -312,8 +318,8 @@ being met is, almost always, a run against a real service that needs a key or an
 **Next**, in order:
 
 1. **The coding benchmark's first live run** on Claude Haiku 5.5
-   ([ready](#the-coding-benchmark-ready-for-its-first-live-run-2026-12-11)): needs an
-   `ANTHROPIC_API_KEY` and the owner's approval of its protected files.
+   ([ready](#the-coding-benchmark-ready-for-its-first-live-run-2026-12-11)): the protected files are
+   approved; it needs the workspace ID that goes beside the key.
 2. **The owner's decisions** ([questions](#questions-for-the-owner)): the test suites in `/self`
    (M8, V11), and W4 and W7.
 3. **A security review by reading** of the parts no pass has read ([review](#review)).
