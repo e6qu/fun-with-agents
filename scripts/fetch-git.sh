@@ -56,7 +56,9 @@ for ((at = 0; at < count; at++)); do
   fi
 
   # Only what a server needs: no translations, Tcl/Tk, Perl, Python, curl or expat.
-  make -C "$work/src" --silent -j"$jobs" prefix="$prefix" \
+  # C17, not the compiler's default: GCC 15 defaults to C23, whose stddef.h
+  # defines an unreachable() macro that git 2.43's reflog.c also defines.
+  make -C "$work/src" --silent -j"$jobs" prefix="$prefix" CFLAGS="-g -O2 -Wall -std=gnu17" \
     NO_GETTEXT=YesPlease NO_TCLTK=YesPlease NO_PERL=YesPlease NO_PYTHON=YesPlease NO_CURL=YesPlease NO_EXPAT=YesPlease \
     SKIP_DASHED_BUILT_INS=YesPlease INSTALL_SYMLINKS=YesPlease \
     DESTDIR="$work/install" install >/dev/null
