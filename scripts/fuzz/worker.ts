@@ -35,11 +35,11 @@ for (let iteration = settings.firstIteration; Date.now() < settings.until; itera
   progress[0] = iteration;
   progress[2] = (progress[2] ?? 0) + 1;
   const input = target.generate(Random.of(settings.seed, iteration));
-  const finding = runOne(target, settings.seed, iteration, input, settings.slowMs);
+  const finding = await runOne(target, settings.seed, iteration, input, settings.slowMs);
   progress[1] = iteration - settings.firstIteration + 1;
   if (finding === undefined || known.has(signature(finding))) continue;
   known.add(signature(finding));
-  const minimised = finding.kind === 'Slow' ? finding.input : minimise(target, finding, 2000, 60, () => {
+  const minimised = finding.kind === 'Slow' ? finding.input : await minimise(target, finding, 2000, 60, () => {
           progress[2] = (progress[2] ?? 0) + 1;
         });
   port.postMessage({ kind: 'Finding', finding, minimised } satisfies WorkerMessage);

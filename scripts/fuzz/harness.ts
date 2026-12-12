@@ -20,8 +20,8 @@ export interface Target {
   readonly about: string;
   /** Makes one input. Must depend on `random` alone. */
   readonly generate: (random: Random) => FuzzInput;
-  /** Checks the property on one input; throws when it does not hold. */
-  readonly check: (input: FuzzInput) => void;
+  /** Checks the property on one input; throws, or rejects, when it does not hold. */
+  readonly check: (input: FuzzInput) => void | Promise<void>;
 }
 
 /** A property a target checks did not hold: not an exception of the parser's own. */
@@ -98,10 +98,10 @@ export function signature(finding: Pick<Finding, 'kind' | 'detail'>): string {
 }
 
 /** Runs one input, timed. */
-export function runOne(target: Target, seed: number, iteration: number, input: FuzzInput, slowMs: number): Finding | undefined {
+export async function runOne(target: Target, seed: number, iteration: number, input: FuzzInput, slowMs: number): Promise<Finding | undefined> {
   const started = performance.now();
   try {
-    target.check(input);
+    await target.check(input);
   } catch (error) {
     const ms = performance.now() - started;
     const { detail, stack } = errorDetail(error);
@@ -120,10 +120,10 @@ export interface RunSettings {
 }
 
 /** Runs `iterations` inputs and gives the first finding, if any. */
-export function fuzz(target: Target, settings: RunSettings): Finding | undefined {
+export async function fuzz(target: Target, settings: RunSettings): Promise<Finding | undefined> {
   for (let iteration = 0; iteration < settings.iterations; iteration++) {
     const input = target.generate(Random.of(settings.seed, iteration));
-    const finding = runOne(target, settings.seed, iteration, input, settings.slowMs);
+    const finding = await runOne(target, settings.seed, iteration, input, settings.slowMs);
     if (finding !== undefined) return finding;
   }
   return undefined;
@@ -149,7 +149,7 @@ function cut(input: FuzzInput, from: number, to: number): FuzzInput {
  * tries and a time. For exceptions and failed properties; a hang is shrunk by
  * hand.
  */
-export function minimise(target: Target, finding: Finding, attempts: number, seconds: number = Number.POSITIVE_INFINITY, onTry: () => void = () => undefined): FuzzInput {
+export async function minimise(target: Target, finding: Finding, attempts: number, seconds: number = Number.POSITIVE_INFINITY, onTry: () => void = () => undefined): Promise<FuzzInput> {
   const wanted = signature(finding);
   const until = performance.now() + seconds * 1000;
   let best = finding.input;
@@ -161,7 +161,7 @@ export function minimise(target: Target, finding: Finding, attempts: number, sec
       const candidate = cut(best, at, Math.min(best.length, at + piece));
       tries += 1;
       onTry();
-      const again = runOne(target, finding.seed, finding.iteration, candidate, Number.POSITIVE_INFINITY);
+      const again = await runOne(target, finding.seed, finding.iteration, candidate, Number.POSITIVE_INFINITY);
       if (again !== undefined && signature(again) === wanted) best = candidate;
       else at += piece;
     }

@@ -74,12 +74,12 @@ function list(): void {
   for (const target of TARGETS) process.stdout.write(`${target.name.padEnd(width)}  ${target.about}\n`);
 }
 
-function replay(file: string): number {
+async function replay(file: string): Promise<number> {
   const finding = JSON.parse(readFileSync(file, 'utf8')) as SavedFinding;
   const target = targetNamed(finding.target);
   let failed = 0;
   for (const [which, input] of [['minimised', restored(finding.minimised)], ['original', restored(finding.input)]] as const) {
-    const again = runOne(target, finding.seed, finding.iteration, input, Number.POSITIVE_INFINITY);
+    const again = await runOne(target, finding.seed, finding.iteration, input, Number.POSITIVE_INFINITY);
     if (again === undefined) process.stdout.write(`${which} input (${input.length}): passes\n`);
     else {
       failed += 1;
@@ -190,7 +190,7 @@ async function main(): Promise<number> {
     list();
     return 0;
   }
-  if (values.replay !== undefined) return replay(values.replay);
+  if (values.replay !== undefined) return await replay(values.replay);
   const names = (values.target ?? TARGETS.map((target) => target.name)).flatMap((name) => name.split(','));
   for (const name of names) targetNamed(name);
   const options: Options = {
