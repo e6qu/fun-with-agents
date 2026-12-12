@@ -529,6 +529,15 @@ OK: the estimate is within the budget ($0.94 of $20.00).
   arm (solved, money, tokens and tool calls per solved task). Why a held-out task failed stays in
   the result log. The command exits with 0 when every run was made, and with 1 when the budget
   stopped it.
+- **A key not scoped to a workspace.** The API refuses its every call with a 400 until each carries
+  the header `anthropic-workspace-id`. Send the ID beside the key from a copy of the configuration:
+  change the key's binding to `"attach": {"kind": "HeaderAndFixed", "header": "authorization",
+  "prefix": "Bearer ", "fixed": [{"name": "anthropic-workspace-id", "value": "wrkspc_..."}]}`. The
+  ID is not a secret.
+- **A refused key stops the run.** A run whose model call failed is recorded as failed for that
+  reason and is not graded. When the provider refuses a run's first call with a client error
+  (other than 408, 409 or 429), every run would be refused the same way, so the command stops there
+  with the provider's answer; the records made so far stay in `--results`.
 - `--arm` takes the names of arms in `protected/arms.json`, comma separated. Each arm multiplies
   the estimate, and an arm that does not apply to Python tasks is refused. `baseline` is the one
   tried with the benchmark. The decision arms (`decisions-off`, `decisions-shadow`,

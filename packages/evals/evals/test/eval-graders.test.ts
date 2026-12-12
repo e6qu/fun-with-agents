@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { assembleJudgeRequest } from '@fwa/core';
 import type { ModelProvider } from '@fwa/ports';
-import { decideGrader, decideOutcome, decideReplay, judgeOn, measureRun } from '../protected/harness/index.ts';
+import { decideGrader, decideOutcome, decideReplay, describeModelFailure, judgeOn, measureRun, modelFailureOf, refusesEvaluation } from '../protected/harness/index.ts';
 import type { Grader, Observation } from '../protected/harness/index.ts';
 import { scriptedProvider } from '../src/index.ts';
 import { EVENT, agentLog, config, graders } from './eval-support.ts';
@@ -188,4 +188,24 @@ test('17.2: the judge of each run sends idempotency keys of its own, so a vendor
   }
   assert.equal(keys.length, 4);
   assert.equal(new Set(keys).size, 4, keys.join(', '));
+});
+
+test('17.2: a failed model call of the main conversation is found in its log, and a client error on the first call refuses the evaluation', () => {
+  const failed = (status: number) => [agentLog('main', [EVENT.user(0, 1_000), EVENT.modelCall(1, 1_000), EVENT.modelFailed(2, 1_010, status, 'needs a workspace'), EVENT.stopped(3, 1_010, '{"kind":"Failed","detail":"the model call failed: ProviderError"}')])];
+  assert.equal(modelFailureOf(logs), undefined, 'a run whose calls all answered has none');
+  // A child's failed call is the child's to report to the main agent, which goes on.
+  assert.equal(modelFailureOf([main, agentLog('main.1', [EVENT.user(0, 1_100), EVENT.modelCall(1, 1_100), EVENT.modelFailed(2, 1_110, 400, 'x')])]), undefined);
+  const refused = failed(400);
+  const failure = modelFailureOf(refused);
+  assert.ok(failure !== undefined);
+  assert.equal(describeModelFailure(failure), 'the provider answered 400: needs a workspace');
+  assert.equal(refusesEvaluation(failure, measureRun(refused)), true);
+  for (const status of [401, 403, 404]) assert.equal(refusesEvaluation(modelFailureOf(failed(status)) ?? failure, measureRun(failed(status))), true, `${status}`);
+  // A rate limit, a timeout and a server error may pass: each fails its run, and the evaluation goes on.
+  for (const status of [408, 429, 500, 529]) assert.equal(refusesEvaluation(modelFailureOf(failed(status)) ?? failure, measureRun(failed(status))), false, `${status}`);
+  // After the model has answered, a refusal may be of what the run built up (a context too long): only that run fails.
+  const later = [agentLog('main', [EVENT.user(0, 1_000), EVENT.modelCall(1, 1_000), EVENT.assistant(2, 1_100, usage(1_000, 100), 1), EVENT.modelCall(3, 1_200), EVENT.modelFailed(4, 1_210, 400, 'prompt is too long')])];
+  const late = modelFailureOf(later);
+  assert.ok(late !== undefined);
+  assert.equal(refusesEvaluation(late, measureRun(later)), false);
 });
