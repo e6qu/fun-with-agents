@@ -263,9 +263,10 @@ task list.
 Every fault found by the independent review of the core and runtime, and by [the security
 review](SECURITY-REVIEW.md), is fixed with a regression test, except these:
 
-- **Open**: L2 (the outbound secret scan knows three encodings); W7 (a pull request's own
-  workflows can post a passing protected-path check): the owner applies a ruleset on `main`
-  ([questions](#questions-for-the-owner)).
+- **Open**: L2 (the outbound secret scan knows three encodings).
+- **Accepted while the owner is the only account**: W7 (a pull request's own workflows can post a
+  passing protected-path check). Every pull request is the owner's, and there is no second
+  reviewer; code-owner review is added when the agent gets an account of its own (M8).
 - **Fixed in part**: W4. A `Local` evaluation refuses `SameUser`, so the candidate no longer runs
   as the session's user; what the other user may read and reach is the operator's to restrict.
   R7.3: `bench baseline` gives Claude Code none of its own tools (`--tools ""`); what its process
@@ -325,7 +326,6 @@ being met is, almost always, a run against a real service that needs a key or an
 1. **The coding benchmark's first live run** on Claude Haiku 5.5
    ([ready](#the-coding-benchmark-ready-for-its-first-live-run-2026-12-11)): the protected files are
    approved; it needs the workspace ID that goes beside the key.
-2. **W7**: the owner's ruleset on `main` ([questions](#questions-for-the-owner)).
 
 Then, in no order, the measurements nothing outside blocks: V5 in the browser, and V12 on Deno
 and in the browser.
@@ -1304,12 +1304,12 @@ its upload within the platform's size. Only the platform can show:
 
 ## Questions for the owner
 
-1. **W7** ([review](#review)): decided 2026-12-12, a ruleset on `main` requiring pull requests,
-   code-owner review and the protected-path check. It is a setting of the repository, which only
-   the owner can apply; until then W7 is open.
+None open.
 
 Decided 2026-12-12: the pure packages' suites are in `/self` (V11, M8), and a `Local` evaluation
-refuses `SameUser` (W4).
+refuses `SameUser` (W4). Decided 2026-12-13: with no second reviewer, the ruleset on `main`
+requires pull requests and the `needs-owner` check, refuses force pushes and deletion, and requires
+no approval; W7 is accepted until a second account has push access.
 
 ## The actor contract
 
