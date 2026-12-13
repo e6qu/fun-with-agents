@@ -41,7 +41,7 @@ subprocesses ([DESIGN 7.2](DESIGN.md#72-python)).
 | [W4](#w4-a-proposals-candidate-ran-with-the-sessions-secrets-in-a-local-evaluation-medium-fixed-what-the-other-user-may-read-and-reach-is-the-operators) | A proposal's candidate ran with the session's secrets in a Local evaluation | medium, fixed; what the other user may read and reach is the operator's |
 | [W5](#w5-the-zip-reader-inflated-an-entry-past-the-size-it-states-before-refusing-it-low-fixed) | The zip reader inflated an entry past the size it states before refusing it | low, fixed |
 | [W6](#w6-the-evaluation-workflow-installed-the-candidate-before-closing-the-protected-checkout-to-it-low-fixed) | The evaluation workflow installed the candidate before closing the protected checkout to it | low, fixed |
-| [W7](#w7-a-pull-requests-own-workflows-can-post-a-passing-protected-path-check-low-open-needs-the-owner) | A pull request's own workflows can post a passing protected-path check | low, open: needs the owner |
+| [W7](#w7-a-pull-requests-own-workflows-can-post-a-passing-protected-path-check-low-accepted-while-the-owner-is-the-only-account) | A pull request's own workflows can post a passing protected-path check | low, accepted while the owner is the only account |
 | [W8](#w8-the-cloudflare-host-served-every-client-with-no-token-high-on-a-deployment-fixed) | The Cloudflare host served every client with no token | high on a deployment, fixed |
 | [W9](#w9-a-wasmtime-component-could-attach-any-sqlite-file-by-its-path-low-fixed) | A wasmtime component could attach any SQLite file by its path | low, fixed |
 | [W10](#w10-a-ci-verdict-is-matched-to-the-evaluation-by-its-two-commits-only-low-fixed) | A CI verdict is matched to the evaluation by its two commits only | low, fixed |
@@ -89,7 +89,8 @@ subprocesses ([DESIGN 7.2](DESIGN.md#72-python)).
 
 What is still open, in whole or in part:
 
-- **Open:** L2; W7 (needs the owner).
+- **Open:** L2.
+- **Accepted while the owner is the only account:** W7.
 - **Open in part:** H1 (the rest accepted under D15); W3 (files the agent's code leaves outside the
   harness's directories, the owner's decision); W4 (what the other user may read and reach, the
   operator's); R7.3 (what the other agent's process may read, the operator's); C1.1 (a
@@ -440,7 +441,7 @@ tasks were readable.
 
 **Test.** `evals/test/evaluator-actions.test.ts`. The workflow itself has not run.
 
-#### W7. A pull request's own workflows can post a passing protected-path check (low, open: needs the owner)
+#### W7. A pull request's own workflows can post a passing protected-path check (low, accepted while the owner is the only account)
 
 **Fault.** `protected-paths.yml` and `ci.yml` run on `pull_request` with the pull request's own
 workflow files. A branch in this repository can edit `protected-paths.yml` to pass, or add a
@@ -448,12 +449,20 @@ workflow asking for `checks: write` that posts a passing check under the job's n
 check pinned to the GitHub Actions app cannot tell them apart. This needs a person who can push a
 branch, or the repository credential; the agent's proposals cannot. Not tried.
 
-**Open: needs the owner.** Both edits touch a protected path, so `.github/CODEOWNERS`, generated
-from the protected list and read from the base branch, asks the owner to review; GitHub enforces
-that only where a ruleset requires code-owner review. The fix is a ruleset requiring code-owner
-review and the protected-path check: repository settings, which are the owner's.
-`pull_request_target` would close the first edit, but it runs the base workflow with a write token
-on fork pull requests, and is not used.
+**Accepted while the owner is the only account (owner, 2026-12-13).** The repository has one
+account with push access, the owner's, and every pull request is opened under it, so the
+protected-path check passes them all and the owner's merge is the review. Code-owner review cannot
+be required: GitHub does not let an author approve their own pull request, and there is no second
+reviewer. A ruleset on the default branch requires pull requests, refuses force pushes and
+deletion, and requires the `needs-owner` check from the GitHub Actions app; it requires no
+approval.
+
+**When a second account gets push access** (the agent's own, which M8's real repository host
+needs), add code-owner review to that ruleset, with the owner's role allowed to bypass it through a
+pull request: `.github/CODEOWNERS`, generated from the protected list and read from the base
+branch, then makes a change to a protected path wait for the owner, whatever check a branch's own
+workflow posts. `pull_request_target` would close the first edit, but it runs the base workflow
+with a write token on fork pull requests, and is not used.
 
 #### W8. The Cloudflare host served every client with no token (high on a deployment, fixed)
 
