@@ -343,6 +343,11 @@ test('7.6: a lock that disagrees with package.json, links folders, is of version
   assert.ok(noIntegrity.ok);
   const integrityRefused = planFromLock(project, noIntegrity.value, REGISTRY);
   assert.ok(!integrityRefused.ok && integrityRefused.error.kind === 'BadEntry');
+  // The version goes into the tarball's URL, so it must be one npm writes.
+  const climbing = readLock(lock({ ...current, 'node_modules/a': { version: '2.0.0/../../x', integrity: 'sha512-x' } }));
+  assert.ok(climbing.ok);
+  const climbingRefused = planFromLock(project, climbing.value, REGISTRY);
+  assert.ok(!climbingRefused.ok && climbingRefused.error.kind === 'BadEntry');
 });
 
 function recordOf(location: string, name: string, version: string, bundled: readonly string[] = []): PackageRecord {

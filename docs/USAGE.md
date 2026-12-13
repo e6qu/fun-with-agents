@@ -589,7 +589,12 @@ ANTHROPIC_API_KEY=... pnpm run bench baseline --config examples/config.haiku.jso
 - A definition (`agents/claude-code.json`) names the command, its arguments and its environment,
   with placeholders the runner fills: `{prompt}`, `{mcpConfig}`, `{egressUrl}`, `{egressToken}`,
   `{model}`, `{home}` and `{task}`. It must turn off the agent's own tools, as the Claude Code one
-  does, so that it works only through the served ones. Its role's model is the one it is priced at
+  does with `--tools ""` (an allowlist of none, so a tool a later version adds stays off), so that
+  it works only through the served ones.
+- The agent runs as the operator's user, with its working directory and `HOME` moved and nothing
+  else confined, so a tool it keeps could read that user's files, the held-out tasks among them.
+  To rule that out, run the benchmark as a user, or in a container, that cannot read the repository
+  or anything else of the operator's. Its role's model is the one it is priced at
   and told to use.
 
 ## Reading what it did

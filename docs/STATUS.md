@@ -243,7 +243,9 @@ task list.
   `test-node/coding-bench.test.ts` runs it on two tasks in CI.
 - **Another agent on the same tasks** (`bench baseline`, an example definition for Claude Code): the
   runner, the egress proxy's charges, the grading and the shared report are tested with a stand-in
-  agent and vendor. Claude Code itself has not been run on the tasks.
+  agent and vendor. Claude Code itself has not been run on the tasks. Its definition gives it none
+  of its own tools (`--tools ""`, R7.3); with Claude Code 2.1.346 against the fake vendor, its
+  request declared only the served tools.
 - **The estimate:** three runs of each task are $0.94 on Claude Haiku 5.5 and $32.52 on Claude Opus
   5.5, which is over the example's $20 budget and refused. The expected usage per task is a guess.
   The caps hold: $3.00, 3,000,000 tokens and 20 minutes a run, and `evaluation.spendBudget` in all.
@@ -266,17 +268,19 @@ review](SECURITY-REVIEW.md), is fixed with a regression test, except these:
   ([questions](#questions-for-the-owner)).
 - **Fixed in part**: W4. A `Local` evaluation refuses `SameUser`, so the candidate no longer runs
   as the session's user; what the other user may read and reach is the operator's to restrict.
-- **Accepted**: H1's remainder (under D15) and C1.4.
+  R7.3: `bench baseline` gives Claude Code none of its own tools (`--tools ""`); what its process
+  may read is the operator's to restrict.
+- **Accepted**: H1's remainder (under D15) and C1.4. **By design**: R7.4.
 
 The fifth pass (2026-12-08) read the reports a halted workflow sends (K6, K7) and the demo's
 sessions in one document (32.6); the sixth (2026-12-11 and 12) fuzzed the parsers of untrusted
-input ([fuzzing](#fuzzing)). What each did not try is listed in its section
-([fifth](SECURITY-REVIEW.md#not-tried-3), [sixth](SECURITY-REVIEW.md#not-tried-4)).
-
-**Not reviewed by reading**: no pass has read `npm_install` (7.6), Python's index and editable
-installs (7.2; their parsers are fuzzed), Python's threads and `subprocess` (7.2), or `bench
-baseline`, which runs another agent on the coding tasks. A review of them is
-[next](#milestones).
+input ([fuzzing](#fuzzing)); the seventh (2026-12-12) read what no pass had: `npm_install` (7.6),
+Python's index and editable installs, threads and `subprocess` (7.2), and `bench baseline`. Its
+findings R7.1 to R7.3 and an npm lock version that went into a URL unchecked are fixed with tests;
+R7.3 is fixed in part (confining the other agent's process is the operator's), and R7.4 (an index
+wheel's `.pth`) is by design, as pip does it. What each did not try is listed in its section
+([fifth](SECURITY-REVIEW.md#not-tried-3), [sixth](SECURITY-REVIEW.md#not-tried-4),
+[seventh](SECURITY-REVIEW.md#not-tried-5)).
 
 ## Assumptions (design section 15)
 
@@ -322,7 +326,6 @@ being met is, almost always, a run against a real service that needs a key or an
    ([ready](#the-coding-benchmark-ready-for-its-first-live-run-2026-12-11)): the protected files are
    approved; it needs the workspace ID that goes beside the key.
 2. **W7**: the owner's ruleset on `main` ([questions](#questions-for-the-owner)).
-3. **A security review by reading** of the parts no pass has read ([review](#review)).
 
 Then, in no order, the measurements nothing outside blocks: V5 in the browser, and V12 on Deno
 and in the browser.

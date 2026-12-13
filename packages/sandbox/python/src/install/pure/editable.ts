@@ -50,7 +50,15 @@ export interface EditableProject {
   readonly roots: readonly string[] | undefined;
 }
 
+// A control character would end a line of the `.pth` file or of METADATA, and
+// site runs a `.pth` line that starts with `import`: none is taken from the
+// project's files or from a path.
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+// PEP 508's name, which METADATA's Name and an extra must be.
+const NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
+
 function relative(path: string): Result<string, string> {
+  if (CONTROL.test(path)) return err('a path in it has a control character, such as a line break');
   const trimmed = path.replace(/^\.\//, '').replace(/\/+$/, '');
   if (trimmed.startsWith('/') || trimmed.split('/').some((part) => part === '..')) return err(`${path} is not a path inside the checkout`);
   return ok(trimmed === '.' ? '' : trimmed);
@@ -130,7 +138,7 @@ function rootsOf(root: TomlTable): Result<readonly string[] | undefined, string>
   return ok(out);
 }
 
-function entryPointsOf(root: TomlTable): string | undefined {
+function entryPointsOf(root: TomlTable): Result<string | undefined, string> {
   const groups: [string, TomlTable][] = [];
   const scripts = tomlAt(root, ['project', 'scripts']);
   if (scripts?.kind === 'Table') groups.push(['console_scripts', scripts]);
@@ -138,8 +146,13 @@ function entryPointsOf(root: TomlTable): string | undefined {
   if (gui?.kind === 'Table') groups.push(['gui_scripts', gui]);
   const others = tomlAt(root, ['project', 'entry-points']);
   if (others?.kind === 'Table') for (const [group, entries] of others.entries) if (entries.kind === 'Table') groups.push([group, entries]);
+  for (const [group, entries] of groups) {
+    for (const [key, value] of entries.entries) {
+      if ([group, key, value.kind === 'String' ? value.value : ''].some((text) => CONTROL.test(text))) return err(`the entry point ${key} of ${group} has a control character, such as a line break`);
+    }
+  }
   const sections = groups.map(([group, entries]) => [`[${group}]`, ...[...entries.entries].flatMap(([key, value]) => (value.kind === 'String' ? [`${key} = ${value.value}`] : []))].join('\n'));
-  return sections.length === 0 ? undefined : `${sections.join('\n\n')}\n`;
+  return ok(sections.length === 0 ? undefined : `${sections.join('\n\n')}\n`);
 }
 
 /** Reads what an editable install needs from the text of `pyproject.toml`. */
@@ -149,6 +162,7 @@ export function readEditableProject(pyproject: string): Result<EditableProject, 
   const root = parsed.value;
   const name = tomlString(root, ['project', 'name']);
   if (name === undefined) return err('pyproject.toml has no [project] table with a name, so the distribution cannot be named');
+  if (!NAME.test(name)) return err('project.name in pyproject.toml is not a name (PEP 508: letters, digits, ".", "_" and "-")');
   const roots = rootsOf(root);
   if (!roots.ok) return err(`${name}: ${roots.error}`);
   const dynamic = tomlStrings(root, ['project', 'dynamic']) ?? [];
@@ -169,7 +183,11 @@ export function readEditableProject(pyproject: string): Result<EditableProject, 
       extras.set(extra, list);
     }
   }
+  for (const extra of extras.keys()) if (!NAME.test(extra)) return err(`${name}: the extra "${extra}" is not a name (PEP 685)`);
   const requiresPython = tomlString(root, ['project', 'requires-python']);
+  if (requiresPython !== undefined && CONTROL.test(requiresPython)) return err(`${name}: requires-python has a control character, such as a line break`);
+  const entryPoints = entryPointsOf(root);
+  if (!entryPoints.ok) return err(`${name}: ${entryPoints.error}`);
   const declared = version.kind === 'VersionControl' ? versionFileOf(root) : undefined;
   let versionFile: VersionFile | undefined;
   if (declared !== undefined) {
@@ -183,7 +201,7 @@ export function readEditableProject(pyproject: string): Result<EditableProject, 
       if (!path.ok) return err(`${name}: the version's file ${path.error}`);
     }
   }
-  return ok({ name, version, versionFile, dependencies, extras, requiresPython, entryPoints: entryPointsOf(root), roots: roots.value });
+  return ok({ name, version, versionFile, dependencies, extras, requiresPython, entryPoints: entryPoints.value, roots: roots.value });
 }
 
 /** The version a version-control backend gives a checkout: from its commit when known, or the configured fallback, or `0+unknown`. */
@@ -263,12 +281,18 @@ export function editableWheel(project: EditableProject, version: string, paths: 
   const parsedVersion = parseVersion(version);
   if (!parsedVersion.ok) return err(`${project.name}: the version "${version}" is not a version (PEP 440)`);
   const normal = formatVersion(parsedVersion.value);
+  // Each path is a line of the `.pth`: one that is not absolute, or that
+  // holds a line break, could start with `import`, which site runs.
+  const unsafe = paths.find((path) => !path.startsWith('/') || CONTROL.test(path));
+  if (unsafe !== undefined) return err(`${project.name}: the directory of its packages is not an absolute path on one line, so it cannot go in a .pth file`);
+  if (CONTROL.test(checkout) || /["\\]/.test(checkout)) return err(`${project.name}: the checkout's path has a control character, a quote or a backslash, which direct_url.json cannot hold as written`);
   const distribution = normalizePackageName(project.name).replace(/-/g, '_');
   const lines = ['Metadata-Version: 2.1', `Name: ${project.name}`, `Version: ${normal}`];
   if (project.requiresPython !== undefined) lines.push(`Requires-Python: ${project.requiresPython}`);
   for (const requirement of project.dependencies) {
     const checked = parseRequirement(requirement);
     if (!checked.ok) return err(`${project.name}: a dependency does not parse: ${checked.error}`);
+    if (CONTROL.test(requirement)) return err(`${project.name}: a dependency has a control character, such as a line break`);
     lines.push(`Requires-Dist: ${requirement}`);
   }
   for (const [extra, requirements] of project.extras) {
@@ -276,6 +300,7 @@ export function editableWheel(project: EditableProject, version: string, paths: 
     for (const requirement of requirements) {
       const checked = parseRequirement(requirement);
       if (!checked.ok) return err(`${project.name}: a dependency of the extra ${extra} does not parse: ${checked.error}`);
+      if (CONTROL.test(requirement)) return err(`${project.name}: a dependency of the extra ${extra} has a control character, such as a line break`);
       const [body = '', ...marker] = requirement.split(';');
       const condition = marker.join(';').trim();
       lines.push(`Requires-Dist: ${body.trim()} ; ${condition === '' ? '' : `(${condition}) and `}extra == "${extra}"`);

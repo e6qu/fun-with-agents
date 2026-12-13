@@ -1,6 +1,6 @@
 # Security review (M7)
 
-The record of six review passes. Each pass read the code, not [STATUS](STATUS.md)'s account of it,
+The record of seven review passes. Each pass read the code, not [STATUS](STATUS.md)'s account of it,
 and tried each claim with real components: the realm process under its permission model, the real
 egress proxy and relay handler, and real sessions with the scripted model and real configurations.
 The sixth pass fuzzed the parsers of untrusted input instead.
@@ -13,9 +13,10 @@ The sixth pass fuzzed the parsers of untrusted input instead.
 | [Fourth](#fourth-pass-f4-d4-e4-2026-12-08) | 2026-12-08 | `6a97c08` | Servers, terminals and the checkout (F4); decisions and plans (D4); egress (E4) | F4.1, F4.2, D4.1 to D4.5, E4.1 to E4.4 |
 | [Fifth](#fifth-pass-h5-2026-12-08) | 2026-12-08 | `3ed7868` | Halt reports, the demo's sessions | H5.1 to H5.3 |
 | [Sixth](#sixth-pass-p6-2026-12-11-fuzzing-the-parsers) | 2026-12-11 and 12 | `8da71ee`, `3ed2413` | The parsers of untrusted input, by fuzzing | P6.1 to P6.19 |
+| [Seventh](#seventh-pass-r7-2026-12-12-the-parts-no-pass-had-read) | 2026-12-12 | `b33cff6` | `npm_install`, Python's index and editable installs, threads and `subprocess`, `bench baseline` | R7.1 to R7.4 |
 
-What was built after the fifth pass has not been reviewed, beyond the sixth pass's fuzzing; Python's
-threads and subprocesses ([DESIGN 7.2](DESIGN.md#72-python)) are among it.
+The seventh pass read what the earlier ones had left unread, including Python's threads and
+subprocesses ([DESIGN 7.2](DESIGN.md#72-python)).
 [STATUS](STATUS.md#review) lists what is open.
 
 ## Findings at a glance
@@ -81,15 +82,19 @@ threads and subprocesses ([DESIGN 7.2](DESIGN.md#72-python)) are among it.
 | [P6.17](#p617-a-pyprojecttoml-nested-deeply-ran-the-toml-reader-out-of-stack-low-fixed) | A `pyproject.toml` nested deeply ran the TOML reader out of stack | low, fixed |
 | [P6.18](#p618-a-marker-of-many-clauses-ran-its-evaluation-out-of-stack-low-fixed) | A marker of many clauses ran its evaluation out of stack | low, fixed |
 | [P6.19](#p619-a-version-number-past-253-was-read-as-another-number-low-fixed) | A version number past 2^53 was read as another number | low, fixed |
+| [R7.1](#r71-an-editable-install-wrote-a-pth-line-from-pyprojecttoml-unchecked-medium-fixed) | An editable install wrote a `.pth` line from `pyproject.toml` unchecked | medium, fixed |
+| [R7.2](#r72-a-threads-failure-was-reported-where-no-limit-or-kill-reached-medium-fixed) | A thread's failure was reported where no limit or kill reached | medium, fixed |
+| [R7.3](#r73-bench-baseline-turned-off-the-other-agents-tools-by-a-denylist-low-fixed-in-part) | `bench baseline` turned off the other agent's tools by a denylist | low, fixed in part; confining the agent's process is the operator's |
+| [R7.4](#r74-a-wheel-from-the-package-index-can-bring-a-pth-or-sitecustomizepy-low-by-design) | A wheel from the package index can bring a `.pth` or `sitecustomize.py` | low, by design |
 
 What is still open, in whole or in part:
 
 - **Open:** L2; W7 (needs the owner).
 - **Open in part:** H1 (the rest accepted under D15); W3 (files the agent's code leaves outside the
   harness's directories, the owner's decision); W4 (what the other user may read and reach, the
-  operator's); C1.1 (a
+  operator's); R7.3 (what the other agent's process may read, the operator's); C1.1 (a
   race in a writable directory that is not sticky); C1.2 (slow clients can hold every connection).
-- **Accepted:** C1.4. **By design:** L3, L4.
+- **Accepted:** C1.4. **By design:** L3, L4, R7.4.
 
 Every other finding is fixed, with a regression test.
 
@@ -1316,3 +1321,97 @@ name by comparing the written versions.
 - Fuzzing guided by coverage. The generator knows each format, but it does not learn which inputs
   reach new code.
 - Runs longer than a few minutes per target, and more than one core.
+
+## Seventh pass (R7, 2026-12-12): the parts no pass had read
+
+### What was reviewed
+
+At `b33cff6`, by reading, with each fault reproduced against the real components where it could be:
+`npm_install` (7.6), Python's index and editable installs (7.2), Python's threads and `subprocess`
+(7.2), and `bench baseline`. The threat is the one [above](#the-threat), a model that does what
+hostile text says, and for `bench baseline` also the operator's machine.
+
+### Findings
+
+#### R7.1. An editable install wrote a `.pth` line from `pyproject.toml` unchecked (medium, fixed)
+
+**Fault.** An editable install puts each directory that holds the project's packages on a line of
+`__editable__.<name>.pth`, and Python's `site` runs a `.pth` line that starts with `import`. The
+directories come from `tool.setuptools.package-dir`, `packages.find.where` or hatch's `packages`,
+and only `..` and a leading `/` were refused, not a line break. A `pyproject.toml` with
+`"" = "src\nimport sys; print('PTH RAN')"`, installed with `install {editable: ["demo"]}`, made
+every later `run_python` print `PTH RAN`: W2 again, needing only the `install` tool and write access
+to a checkout, which the shipped roles have. `project.name`, `requires-python` and the entry points
+went into `METADATA` and `entry_points.txt` unchecked too, so a line break added headers there.
+
+**Fix.** A path from the project's files, and every path written to the `.pth`, is refused if it
+has a control character; a `.pth` path must be absolute. The name and each extra must be PEP 508
+names, and `requires-python`, dependencies and entry points may hold no control character. The
+checkout's path may not hold a quote or backslash, which `direct_url.json` would not hold as
+written (`python/src/install/pure/editable.ts`).
+
+**Test.** `python/test/index-install.test.ts`.
+
+#### R7.2. A thread's failure was reported where no limit or kill reached (medium, fixed)
+
+**Fault.** A thread hands over to the next with the run's interrupt held off, so that the hand-over
+is never cut short. The hand-over also reported an exception that had ended the thread, through the
+interpreter's `_thread._excepthook`, which calls the exception's `__str__` and writes to
+`sys.stderr`: both the program's own code. `_thread.start_new_thread` of a function raising an
+exception whose `__str__` loops, with a 2 s time limit, ran for more than 120 s, holding the host's
+thread so that not even a host timer fired. Only the host's hard kill ended it.
+
+**Fix.** The failure is reported in the thread's own body, where the interrupt still reaches; the
+hand-over runs none of the program's code. A report that a limit cuts short is dropped, and the
+limit then ends the run (`python/src/runtime/threads.ts`).
+
+**Test.** `python/test/threads.test.ts`, with an endless `__str__` under a time limit and an
+endless `sys.stderr` under a kill. Before the fix the test does not end.
+
+#### R7.3. `bench baseline` turned off the other agent's tools by a denylist (low, fixed in part)
+
+**Fault.** `agents/claude-code.json` turned off Claude Code's own tools with `--disallowedTools`
+and a list of names. A built-in tool not on the list stayed available: the interop run had already
+seen `Agent`, `Skill` and `Workflow` declared. The agent runs as the operator's user, with only its
+working directory and `HOME` moved, so a tool left on could read any file of that user, including
+the held-out tasks and the result log.
+
+**Fix.** The definition, and `examples/interop/try.sh`, pass `--tools ""`, which makes none of its
+built-in tools available, with `--allowedTools mcp__fwa`. Run by `try.sh` against the fake vendor
+with Claude Code 2.1.346, the request declared only the served `mcp__fwa__*` tools.
+
+**Open.** The agent's process is not confined: a tool the CLI adds outside `--tools`, or a fault in
+it, could still read the operator's files. Running it as a user or in a container that cannot read
+the repository is the operator's ([USAGE](USAGE.md#another-agent-on-the-same-tasks)).
+
+#### R7.4. A wheel from the package index can bring a `.pth` or `sitecustomize.py` (low, by design)
+
+With `pythonWheels.index` set, a model can install any pure wheel the index serves, and a wheel may
+bring a top-level `.pth` with an `import` line or a `sitecustomize.py`, with the effect of R7.1.
+This is what pip does, and packages rely on it (setuptools' `distutils-precedence.pth`, namespace
+packages' `-nspkg.pth`). Installing a package is already choosing to run its code; the operator
+chooses the index and the role that may install. W2's protection of `site-packages` against a
+program's own writes is unchanged.
+
+#### Smaller findings, fixed
+
+- **An npm lock entry's version went into the tarball's URL unchecked.** `1.0.0/../../x` asked the
+  registry host for another path; the egress proxy normalises and checks the path, so the role's
+  rules still decided. A lock entry's version must now be a semver version as npm writes it
+  (`npm/src/plan/plan.ts`; test in `npm/test/plan.test.ts`).
+
+### Claims tried and not broken
+
+- **npm's tar reader** refuses `..`, `\`, NUL, links and special files; placement and records keep to
+  the workspace (which has no links), `/.agent` is a read-only mount, and locations are checked by
+  `locationParts` on both sides. Integrity is checked on both sides, and the read-only check comes
+  before fetching.
+- **Index installs** keep file URLs under `filesUrl`, check sha256 on both sides, and require the
+  name and version in `METADATA` to match the chosen file.
+- **`subprocess`** runs the child in the same interpreter with the same rights, so it crosses no
+  boundary, and it cannot be used to escape the deadline: `KeyboardInterrupt` is raised again.
+
+### Not tried
+
+- R7.2 on Deno and in a browser (Cloudflare has no threads).
+- Claude Code itself on the benchmark's tasks under `bench baseline`.

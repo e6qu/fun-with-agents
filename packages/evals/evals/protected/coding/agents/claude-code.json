@@ -1,6 +1,6 @@
 {
   "name": "claude-code",
-  "description": "Claude Code in print mode, as examples/interop/try.sh drives it: its model calls through fwa egress serve, its tools only the served role's (fwa mcp serve), its own tools turned off.",
+  "description": "Claude Code in print mode, as examples/interop/try.sh drives it: its model calls through fwa egress serve, its tools only the served role's (fwa mcp serve), none of its own tools (--tools \"\", an allowlist, so a tool added or renamed is not let in).",
   "vendor": "anthropic",
   "role": "implementer",
   "command": "claude",
@@ -9,10 +9,10 @@
     "--mcp-config",
     "{mcpConfig}",
     "--strict-mcp-config",
+    "--tools",
+    "",
     "--allowedTools",
     "mcp__fwa",
-    "--disallowedTools",
-    "Bash,Read,Edit,MultiEdit,Write,NotebookEdit,Glob,Grep,WebFetch,WebSearch,Task",
     "--",
     "{prompt}"
   ],

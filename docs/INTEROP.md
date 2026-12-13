@@ -78,7 +78,7 @@ flowchart LR
 | pi 1.7.0 | Yes, `mcp.json` | Yes, `--no-builtin-tools` | Yes, `models.json` `baseUrl` | No (RPC mode instead) | No |
 | Qwen Code 0.29.3 | Yes, `mcpServers` | Yes, `permissions.deny` | Yes, `modelProviders[].baseUrl` | Yes, `qwen --acp` | No |
 | Codex CLI 0.173.0 | Yes, `mcp_servers` | Yes, `[features]` | Yes, `model_providers.<id>.base_url` | No (app server instead) | No |
-| Claude Code 2.1.335 | Yes, `--mcp-config` | Yes, `--disallowedTools` | Yes, `ANTHROPIC_BASE_URL` | Through an adapter only | No |
+| Claude Code 2.1.335 | Yes, `--mcp-config` | Yes, `--tools ""` | Yes, `ANTHROPIC_BASE_URL` | Through an adapter only | No |
 
 ## Comparison
 
@@ -586,15 +586,16 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8411/anthropic ANTHROPIC_API_KEY=$FWA_EDGE_T
 ANTHROPIC_MODEL=claude-opus-5-5 ANTHROPIC_DEFAULT_HAIKU_MODEL=claude-opus-5-5 \
 ENABLE_TOOL_SEARCH=false \
 claude -p --mcp-config /path/to/.mcp.json --strict-mcp-config \
-  --allowedTools mcp__fwa__write_file \
-  --disallowedTools Bash,Read,Edit,Write,Glob,Grep,WebFetch,WebSearch -- "write hello.txt"
+  --tools "" --allowedTools mcp__fwa__write_file -- "write hello.txt"
 ```
 
-Verified (by `try.sh`, Claude Code 2.1.335):
+Verified (by `try.sh`, Claude Code 2.1.335, and again with 2.1.346 on 2026-12-12 after the change to `--tools ""`):
 
 - Model calls through the proxy; the key back redacted; a call of `mcp__fwa__write_file`; the file
   in the sandbox and back on disk.
-- `--disallowedTools` removed those tools from the request.
+- `--tools ""` removed every built-in tool from the request: with Claude Code 2.1.346 (2026-12-12)
+  it declared only the served `mcp__fwa__*` tools. The `--disallowedTools` list used before left
+  `Agent`, `Skill`, `Workflow` and others declared (security review R7.3).
 - Without `ENABLE_TOOL_SEARCH=false`, 2.1.335 declared none of the served tools, only its own
   (`Agent`, `ListAgents`, `ReportFindings`, `ScheduleWakeup`, `Skill`, `ToolSearch`,
   `DeferredToolPlaceholder`, `Workflow`), and the fake model found nothing to call.
@@ -607,8 +608,8 @@ Not verified:
 
 Limitations:
 
-- It still declares `Agent`, `Skill`, `Workflow` and a few others; add them to `--disallowedTools`
-  if a subagent or skill must not run.
+- `--tools ""` is an allowlist of built-in tools: a tool a later version adds stays off. A denylist
+  (`--disallowedTools`) lets it through.
 - Every model variable it uses must name a priced model, or the proxy refuses that call.
 - Anthropic API only: the OpenAI route is not possible.
 

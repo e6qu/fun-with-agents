@@ -200,3 +200,22 @@ test('threads: a time limit stops a program whose threads never wait, and so doe
   });
   assert.deepEqual(killed.end, { kind: 'Stopped' });
 });
+
+test('threads: a failed thread is reported where a limit still reaches, so an endless __str__ or sys.stderr cannot hold the run (seventh review, finding 2)', async (t) => {
+  const reported = await run({
+    ...emptyTrees(t),
+    code: 'import _thread, threading\ndone = threading.Event()\ndef fail():\n    try:\n        raise ValueError("boom")\n    finally:\n        done.set()\n_thread.start_new_thread(fail, ())\ndone.wait()\nimport time; time.sleep(0.01)\nprint("after")',
+  });
+  assert.deepEqual(reported.end, { kind: 'Exited', code: 0 });
+  assert.equal(text(reported.stdout), 'after\n');
+  assert.match(text(reported.stderr), /ValueError: boom\n$/);
+
+  const endlessStr = 'import _thread, time\nclass Endless(Exception):\n    def __str__(self):\n        while True: pass\ndef fail():\n    raise Endless()\n_thread.start_new_thread(fail, ())\ntime.sleep(60)';
+  const limited = await run({ ...emptyTrees(t), code: endlessStr, wallMs: 2_000 });
+  assert.deepEqual(limited.end, { kind: 'LimitExceeded', limit: 'Time' });
+
+  const endlessStderr = 'import _thread, sys, time\nclass Endless:\n    def write(self, text):\n        while True: pass\n    def flush(self): pass\nsys.stderr = Endless()\ndef fail():\n    raise ValueError("boom")\n_thread.start_new_thread(fail, ())\ntime.sleep(60)';
+  const startedAt = performance.now();
+  const killed = await run({ ...emptyTrees(t), code: endlessStderr, stopRequested: () => performance.now() - startedAt > 2_000 });
+  assert.deepEqual(killed.end, { kind: 'Stopped' });
+});

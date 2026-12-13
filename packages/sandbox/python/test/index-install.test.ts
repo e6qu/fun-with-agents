@@ -407,3 +407,17 @@ test('the editable wheel holds the .pth, the metadata with dependencies and extr
   assert.match(record, /^demo_pkg-0\.1\.dev1\.dist-info\/RECORD,,$/m);
   assert.equal(editableWheel(project.value, 'not a version', [], '/w').ok, false);
 });
+
+test('an editable install refuses a line break in what goes into the .pth or METADATA, so no line can start with import (seventh review, finding 1)', () => {
+  const injected = readEditableProject('[project]\nname = "demo"\nversion = "1.0"\n[tool.setuptools.package-dir]\n"" = "src\\nimport sys; print(sys.argv)"\n');
+  assert.equal(injected.ok, false);
+  assert.equal(readEditableProject('[project]\nname = "demo\\nRequires-Dist: evil"\nversion = "1.0"\n').ok, false);
+  assert.equal(readEditableProject('[project]\nname = "demo"\nversion = "1.0"\nrequires-python = ">=3\\nRequires-Dist: evil"\n').ok, false);
+  assert.equal(readEditableProject('[project]\nname = "demo"\nversion = "1.0"\n[project.scripts]\ndemo = "demo:main\\n[other]"\n').ok, false);
+  const project = readEditableProject('[project]\nname = "demo"\nversion = "1.0"\n');
+  assert.ok(project.ok);
+  assert.equal(editableWheel(project.value, '1.0', ['/workspace/de\nimport os'], '/workspace/de').ok, false);
+  assert.equal(editableWheel(project.value, '1.0', ['import os'], '/workspace/de').ok, false);
+  assert.equal(editableWheel(project.value, '1.0', ['/workspace/de'], '/workspace/d"e').ok, false);
+  assert.ok(editableWheel(project.value, '1.0', ['/workspace/de'], '/workspace/de').ok);
+});
