@@ -83,7 +83,8 @@ export class SignalsView implements LazyView {
       );
     }
     tools.push(refresh);
-    pane.replaceChildren(el('div', { class: 'view-tools signals-tools' }, ...tools), this.note, this.body);
+    // In a scroller like the other views, so that a long list scrolls inside its island.
+    pane.replaceChildren(el('div', { class: 'view-scroll' }, el('div', { class: 'view-tools signals-tools' }, ...tools), this.note, this.body));
   }
 
   show(): void {
@@ -212,6 +213,8 @@ export class SignalsView implements LazyView {
               width: row.durationMs / row.traceMs,
             })),
             first === undefined ? ['', '', ''] : [formatMs(0), formatMs(first.traceMs / 2), formatMs(first.traceMs)],
+            // The heading above names the trace.
+            { captionHidden: true },
           ), `Spans of trace ${trace}`),
         ),
       );
@@ -236,6 +239,8 @@ export class SignalsView implements LazyView {
           // Only series in one unit are drawn against each other: a budget's tokens, dollars and turns are not.
           group: `${row.name} ${row.unit}`,
         })),
+        // The tab names it.
+        { captionHidden: true },
       ), 'Metrics'),
     ];
   }

@@ -5054,7 +5054,8 @@ UI1 and UI3, as built in `packages/ui/design` (`@fwa/design`):
   choice and what a press does ("Theme: system. Switch to light"), and a change is
   said politely. It is the last control of every page's top bar. A host puts its
   own controls in the bar's `.host-slot` (the browser host's Keys menu) or in a
-  group just before the button (the demo's Scripted badge and Clear data). The
+  group just before the button (the demo's Scripted badge and Clear data; a
+  phone leaves the badge out, since "Use your API key" says the same). The
   choice is kept under `fwa.theme` in `localStorage`, inside `try`, and a choice
   made in another tab is followed. The boot script (`THEME_BOOT_SCRIPT` in
   `src/pure/boot.ts`) is inline in the head before any stylesheet, and the pages'

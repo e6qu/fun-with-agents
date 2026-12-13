@@ -6,7 +6,10 @@
 /* --- the card: two choices, the key's fields when asked for, Start, and a footer ------------------------- */
 
 #gate-form.demo-card { width: min(24rem, 100%); max-width: none; box-sizing: border-box; gap: var(--space-3); border-color: var(--color-border); }
-#gate-form.demo-card h1 { margin-bottom: var(--space-2); }
+#gate-form.demo-card h1 { margin-bottom: 0; }
+.demo-intro { margin: 0 0 var(--space-2); color: var(--color-text-muted); font-size: var(--font-size-sm); }
+.gate-top:has(> .demo-home) { justify-content: space-between; align-items: center; }
+.demo-home { display: inline-flex; align-items: center; min-height: var(--target-min); font-size: var(--font-size-sm); }
 #gate-form.demo-card label { display: inline; font-weight: inherit; font-size: inherit; }
 #gate-form.demo-card .fwa-field-label { font-weight: var(--font-weight-strong); font-size: var(--font-size-sm); }
 #gate-form.demo-card .demo-start { justify-self: stretch; }
@@ -60,5 +63,8 @@ a { color: var(--color-accent); }
 /* --- in the session: the "Scripted" badge and Clear data, before the theme button ------------------------- */
 
 .demo-session { display: flex; align-items: center; gap: var(--space-2); }
+.demo-session .fwa-button { white-space: nowrap; }
+/* A phone has room for the switch or the badge, not both; the switch, "Use your API key", says the session is scripted. */
+@media (max-width: 40rem) { #demo-scripted-label { display: none; } .demo-session { gap: 0; } }
 .demo-foot > a { line-height: 2.25rem; flex: none; }
 .demo-session-line { margin: 0; font: var(--font-weight-strong) var(--font-size-sm) var(--font-mono); color: var(--color-text-muted); overflow-wrap: anywhere; }

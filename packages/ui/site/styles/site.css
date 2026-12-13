@@ -126,18 +126,19 @@ a:hover { text-decoration-thickness: 2px; }
 
 .home-section { margin: var(--space-7) 0; }
 .home-section h2 { font-size: var(--font-size-2xl); margin: 0 0 var(--space-5); }
-.home-highlights { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: var(--space-5); margin: 0; padding: 0; list-style: none; }
-/* One card for both lists: the highlights are told apart by their size and place, not by a second style. */
-.home-highlight, .home-feature { padding: var(--space-5); background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
-.home-highlight { padding: var(--space-6); }
-.home-highlight h3 { margin: 0 0 var(--space-3); font-size: var(--font-size-xl); }
+.home-highlights { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: var(--space-6); margin: 0; padding: 0; list-style: none; }
+/* No cards: the three highlights stand on a short accent rule; the rest is a list of rows, so the two read apart at a glance. */
+.home-highlight { padding-top: var(--space-4); border-top: 2px solid var(--color-accent); }
+.home-highlight h3 { margin: 0 0 var(--space-2); font-size: var(--font-size-xl); }
 .home-highlight p { margin: 0; }
-.home-features { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: var(--space-4); margin: 0; padding: 0; list-style: none; }
-.home-feature h3 { margin: 0 0 var(--space-2); font-size: var(--font-size-lg); }
-.home-feature p { margin: 0; }
-/* A card's title is its link: in the link colour, underlined when pointed at, so nine titles do not read as nine underlines. */
+.home-features { margin: 0; padding: 0; list-style: none; border-bottom: 1px solid var(--color-border); }
+.home-feature { display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 1fr); gap: var(--space-1) var(--space-6); align-items: baseline; padding: var(--space-4) 0; border-top: 1px solid var(--color-border); }
+.home-feature h3 { margin: 0; font-size: var(--font-size-md); }
+.home-feature p { margin: 0; color: var(--color-text-muted); }
+/* A title is its link: in the link colour, underlined when pointed at, so nine titles do not read as nine underlines. */
 .home-highlight h3 a, .home-feature h3 a { text-decoration: none; }
 .home-highlight h3 a:hover, .home-feature h3 a:hover { text-decoration: underline; }
+@media (max-width: 800px) { .home-feature { grid-template-columns: minmax(0, 1fr); } }
 
 /* --- narrow windows (WCAG 1.4.10): one column, the documents' navigation above the text -------------------- */
 

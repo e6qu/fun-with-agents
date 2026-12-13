@@ -22,7 +22,8 @@ export interface MetricRow {
   readonly group: string;
 }
 
-export function metricTable(caption: string, columns: readonly { readonly label: string; readonly numeric?: boolean }[], given: readonly MetricRow[]): HTMLElement {
+/** `captionHidden` keeps the caption for screen readers only, for a table whose place already names it. */
+export function metricTable(caption: string, columns: readonly { readonly label: string; readonly numeric?: boolean }[], given: readonly MetricRow[], options: { readonly captionHidden?: boolean } = {}): HTMLElement {
   // In the order each metric first comes, with its rows together.
   const groups = [...new Set(given.map((row) => row.group))];
   const rows = groups.flatMap((group) => given.filter((row) => row.group === group));
@@ -45,6 +46,7 @@ export function metricTable(caption: string, columns: readonly { readonly label:
       bar.style.inlineSize = `${most === 0 ? 0 : (Math.abs(row.value) / most) * 100}%`;
       return { key: row.key, ...(first ? { className: 'fwa-metric-group-start' } : {}), cells: [name, ...row.cells, el('span', { class: 'fwa-metric-track', 'aria-hidden': 'true' }, bar)] };
     }),
+    options,
   );
   table.classList.add('fwa-metric-table');
   return table;

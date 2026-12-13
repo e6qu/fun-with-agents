@@ -34,7 +34,8 @@ function fraction(value: number): number {
   return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
 }
 
-export function spanWaterfall(caption: string, rows: readonly WaterfallRow[], axis: WaterfallAxis): HTMLElement {
+/** `captionHidden` keeps the caption for screen readers only, for a table whose heading already says it. */
+export function spanWaterfall(caption: string, rows: readonly WaterfallRow[], axis: WaterfallAxis, options: { readonly captionHidden?: boolean } = {}): HTMLElement {
   const table = dataTable(
     caption,
     [
@@ -55,6 +56,7 @@ export function spanWaterfall(caption: string, rows: readonly WaterfallRow[], ax
         cells: [name, row.start, row.duration, row.tone === 'danger' ? statusBadge(row.status, row.tone) : row.status, el('span', { class: 'fwa-waterfall-track', 'aria-hidden': 'true' }, bar)],
       };
     }),
+    options,
   );
   table.classList.add('fwa-waterfall');
   // The axis is for the eye, like the bars: the times are in the table's own columns.

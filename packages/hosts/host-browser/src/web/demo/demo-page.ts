@@ -247,7 +247,7 @@ async function showClear(): Promise<void> {
  * which starts a new session, since a session keeps the way it was started.
  */
 function placeInSession(scripted: boolean): void {
-  const bar = need('#app > header', HTMLElement);
+  const bar = need('#app > header > .top-actions', HTMLElement);
   const group = element('div', { className: 'demo-session' });
   if (scripted) group.append(statusBadge('Scripted', 'info', { id: 'demo-scripted-label' }));
   const other: Mode = scripted ? 'Key' : 'Scripted';
@@ -402,6 +402,7 @@ function showChooser(problem: string, said: string, resume: Option<Resumed>, pre
   );
   const named = current !== FIRST_SESSION || readListed().length > 1;
   showGate(
+    element('p', { className: 'demo-intro', textContent: 'A coding agent that runs in this tab. Its tools run in a WebAssembly sandbox.' }),
     ...(named ? [element('p', { id: 'demo-session-line', className: 'demo-session-line', textContent: `Session ${current}` })] : []),
     ...(said === '' ? [] : [notice(said, { tone: 'info', attributes: { id: 'demo-notice' } })]),
     ...(locked === undefined ? [] : [notice('Resume with your key, or clear data', { tone: 'info', attributes: { id: 'demo-resume' } })]),
@@ -716,6 +717,8 @@ async function open(): Promise<void> {
 }
 
 gateForm.classList.add('demo-card');
+// The way back to the site the demo is published in, beside the theme button over the card.
+need('#gate > .gate-top', HTMLElement).prepend(element('a', { className: 'demo-home', href: '../index.html', textContent: 'fun-with-agents home' }));
 document.body.append(toaster.element);
 preparePage();
 // The first opening is a switch too: a Back pressed while it reads the settings waits for it.

@@ -528,7 +528,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .fwa-divider { display: flex; align-items: center; gap: var(--space-3); margin: var(--space-4) 0 var(--space-2); color: var(--color-text-muted); font-size: var(--font-size-xs); }
 .fwa-divider::before { content: ""; flex: 0 0 var(--space-5); border-top: 1px solid var(--color-border); }
 .fwa-divider::after { content: ""; flex: 1 1 auto; border-top: 1px solid var(--color-border); order: 5; }
-.fwa-divider-actions { display: flex; gap: 2px; order: 6; opacity: 0; }
+/* Over the end of the rule, not beside it, so that every divider's rule runs the same length whether it has actions or not. */
+.fwa-divider { position: relative; }
+.fwa-divider-actions { position: absolute; inset-inline-end: 0; top: 50%; transform: translateY(-50%); display: flex; gap: 2px; padding-inline-start: var(--space-2); background: var(--color-island); opacity: 0; }
 .fwa-divider:hover .fwa-divider-actions, .fwa-divider:focus-within .fwa-divider-actions { opacity: 1; }
 .fwa-divider-actions .fwa-button { min-width: var(--target-min); min-height: var(--target-min); padding: 2px; }
 .fwa-divider-actions .fwa-icon { width: 0.95rem; height: 0.95rem; }
@@ -587,6 +589,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .fwa-plan li { display: flex; gap: var(--space-2); align-items: baseline; min-height: 1.5rem; }
 .fwa-plan .fwa-state { transform: translateY(2px); }
 .fwa-plan .fwa-plan-done { color: var(--color-text-muted); }
+/* A step not started is a ring, apart from the filled dot of the step under way. */
+.fwa-plan .fwa-plan-todo .fwa-state::before { background: none; border: 1.5px solid var(--color-text-muted); width: 0.45rem; height: 0.45rem; }
 .fwa-plan .fwa-plan-now { font-weight: var(--font-weight-strong); }
 .fwa-side-empty { margin: 0; padding: var(--space-1) var(--space-3); color: var(--color-text-muted); font-size: var(--font-size-xs); }
 
@@ -733,7 +737,8 @@ kbd { font: var(--font-size-xs) var(--font-mono); padding: 0 var(--space-1); bor
   .fwa-notice > .fwa-button { grid-column: 2; justify-self: start; }
 }
 
-.fwa-empty { display: grid; justify-items: start; gap: var(--space-2); max-width: 36rem; margin: var(--space-7) auto; padding: var(--space-5) var(--space-6); border: 1px dashed var(--color-border-strong); border-radius: var(--radius-lg); color: var(--color-text); }
+/* No box: a dashed frame reads as a place to drop files, which it is not. */
+.fwa-empty { display: grid; justify-items: start; gap: var(--space-2); max-width: 36rem; margin: var(--space-7) auto; padding: 0 var(--space-2); color: var(--color-text); }
 .fwa-empty p { margin: 0; }
 .fwa-empty-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-strong); }
 .fwa-empty-body { color: var(--color-text-muted); }
