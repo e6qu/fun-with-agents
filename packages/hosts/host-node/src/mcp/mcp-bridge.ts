@@ -14,7 +14,7 @@
 // Calls run one at a time, in the order they came, because a turn is the
 // unit the agent works in.
 
-import { CallId, TokenCount, err, jsonPayload, ok, some, utf8Decode } from '@fwa/core';
+import { MODEL_SOURCES, CallId, TokenCount, err, jsonPayload, ok, some, utf8Decode } from '@fwa/core';
 import type { AgentEvent, AssistantMessage, ContextItem, ModelFailure, ModelRequest, ProviderName, Result, StopReason, ToolResultItem, TraceContext } from '@fwa/core';
 import { toJsonSchema } from '@fwa/codec';
 import type { ModelCallContext, ModelProvider } from '@fwa/ports';
@@ -79,9 +79,9 @@ export class McpBridge implements ServedTools {
     this.options = options;
   }
 
-  /** The stand-in model, under both provider names: a role may name either, and neither is asked anything. */
+  /** The stand-in model, under every provider name. No model is called. */
   providers(): readonly ModelProvider[] {
-    return (['anthropic', 'openai'] as const).map((name: ProviderName) => ({ name, call: (request: ModelRequest, context: ModelCallContext) => this.model(request, context) }));
+    return MODEL_SOURCES.map((name: ProviderName) => ({ name, call: (request: ModelRequest, context: ModelCallContext) => this.model(request, context) }));
   }
 
   /** What the session tells its clients. The bridge needs to know when a turn has ended, and how. */

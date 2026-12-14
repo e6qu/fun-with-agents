@@ -7,8 +7,9 @@ import type { NonEmptyArray } from '../base/result.ts';
 import type { TypeShape } from '../base/shape.ts';
 import type { ToolInvocation } from '../domain/tools.ts';
 import type { ImageRef } from '../domain/images.ts';
+import type { MODEL_SOURCES } from './model-source.ts';
 
-export type ProviderName = 'anthropic' | 'openai';
+export type ProviderName = (typeof MODEL_SOURCES)[number];
 
 /** Price per million tokens, in millionths of a US dollar. */
 export interface ModelPricing {
@@ -20,9 +21,10 @@ export interface ModelPricing {
 
 export interface ModelRef {
   readonly provider: ProviderName;
+  readonly baseUrl?: string;
   readonly model: ModelName;
   readonly maxOutputTokens: Count;
-  /** How hard the model should work, stated explicitly; each adapter maps it to its vendor's setting. */
+  /** Reasoning effort for direct APIs that accept it. */
   readonly effort: Effort;
   readonly pricing: ModelPricing;
 }

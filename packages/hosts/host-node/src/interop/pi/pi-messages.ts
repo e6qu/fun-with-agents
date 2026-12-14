@@ -8,6 +8,7 @@
 // conversation (hooks, egress records, decisions). The assistant's text and
 // tool calls, the tool results and the user's messages are all there.
 
+import { modelApi } from '@fwa/core';
 import type { AgentEvent, AssistantMessage, ModelRef, ModelUsage, Payload, StopCause } from '@fwa/core';
 import { argumentsJson, payloadText } from '../payload-json.ts';
 import type { Json } from '../payload-json.ts';
@@ -21,7 +22,8 @@ export type PiEntry =
 
 /** pi's name for the API each provider's adapter calls. */
 export function piApi(model: ModelRef): string {
-  return model.provider === 'anthropic' ? 'anthropic-messages' : 'openai-responses';
+  const api = modelApi(model.provider);
+  return api === 'Messages' ? 'anthropic-messages' : api === 'Responses' ? 'openai-responses' : 'openai-completions';
 }
 
 /** Dollars, as pi counts cost, from millionths of a dollar per million tokens. */

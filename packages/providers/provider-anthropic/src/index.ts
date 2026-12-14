@@ -7,8 +7,8 @@
 // real key is attached by the proxy, by destination, and is never here.
 
 import Anthropic from '@anthropic-ai/sdk';
-import { CallId, TokenCount, err, jsonPayload, ok, toBase64, utf8Decode } from '@fwa/core';
-import type { AssistantMessage, AssistantPart, ContextItem, ImageRef, InjectedData, ModelFailure, ModelRequest, Payload, Result, StopCause } from '@fwa/core';
+import { MESSAGE_SOURCES, modelEndpoint, CallId, TokenCount, err, jsonPayload, ok, toBase64, utf8Decode } from '@fwa/core';
+import type { AssistantMessage, AssistantPart, ContextItem, ImageRef, InjectedData, ModelFailure, ModelRequest, ModelRef, Payload, Result, StopCause } from '@fwa/core';
 import { toJsonSchema } from '@fwa/codec';
 import { providerFailureOf } from '@fwa/core';
 import type { ModelCallContext, ModelProvider } from '@fwa/ports';
@@ -16,9 +16,9 @@ import type { ModelCallContext, ModelProvider } from '@fwa/ports';
 /** What the SDK is told its key is. The egress proxy replaces it on the way out. */
 export const PLACEHOLDER_KEY = 'placeholder-replaced-by-the-egress-proxy';
 
-/** The one host this adapter talks to. The egress rules and the secret binding name the same host. */
+/** The default host of the direct Anthropic API. */
 export const API_HOST = 'api.anthropic.com';
-const API_BASE = `https://${API_HOST}`;
+
 
 function textOf(payload: Payload): string {
   const decoded = utf8Decode(payload.bytes);
@@ -30,12 +30,16 @@ function isRecord(value: unknown): value is { readonly [key: string]: unknown } 
 }
 
 /** Reads back a reasoning block this adapter stored, exactly as the API returned it. */
-function reasoningBlock(content: Payload): Anthropic.ThinkingBlockParam | Anthropic.RedactedThinkingBlockParam | undefined {
+function reasoningBlock(content: Payload, model: ModelRef): Anthropic.ThinkingBlockParam | Anthropic.RedactedThinkingBlockParam | undefined {
   let raw: unknown;
   try {
     raw = JSON.parse(textOf(content));
   } catch {
     return undefined;
+  }
+  if (model.provider !== 'anthropic') {
+    if (!isRecord(raw) || raw['baseUrl'] !== model.baseUrl) return undefined;
+    raw = raw['block'];
   }
   if (!isRecord(raw)) return undefined;
   if (raw['type'] === 'thinking' && typeof raw['thinking'] === 'string' && typeof raw['signature'] === 'string') {
@@ -57,7 +61,7 @@ function toolInput(args: Payload): unknown {
   }
 }
 
-function assistantBlocks(message: AssistantMessage): Anthropic.ContentBlockParam[] {
+function assistantBlocks(message: AssistantMessage, model: ModelRef): Anthropic.ContentBlockParam[] {
   const blocks: Anthropic.ContentBlockParam[] = [];
   for (const part of message.parts) {
     switch (part.kind) {
@@ -69,8 +73,8 @@ function assistantBlocks(message: AssistantMessage): Anthropic.ContentBlockParam
         break;
       case 'Reasoning': {
         // Reasoning is replayed only to the vendor that produced it (9.3).
-        if (part.provider !== 'anthropic') break;
-        const block = reasoningBlock(part.content);
+        if (part.provider !== model.provider) break;
+        const block = reasoningBlock(part.content, model);
         if (block !== undefined) blocks.push(block);
         break;
       }
@@ -84,10 +88,10 @@ function assistantBlocks(message: AssistantMessage): Anthropic.ContentBlockParam
  * from one request to the next, so the cache breakpoint goes on the last block
  * before them: what is cached is the conversation, which only grows.
  */
-function withInjected(messages: Anthropic.MessageParam[], injected: readonly InjectedData[]): Anthropic.MessageParam[] {
+function withInjected(messages: Anthropic.MessageParam[], injected: readonly InjectedData[], cache: boolean): Anthropic.MessageParam[] {
   if (injected.length === 0) return messages;
   const last = messages[messages.length - 1];
-  if (last !== undefined && typeof last.content !== 'string') {
+  if (cache && last !== undefined && typeof last.content !== 'string') {
     const block = last.content[last.content.length - 1];
     if (block !== undefined && (block.type === 'text' || block.type === 'tool_result' || block.type === 'tool_use')) {
       block.cache_control = { type: 'ephemeral' };
@@ -110,7 +114,7 @@ function imageBlocks(images: readonly ImageRef[], bytesOf: (image: ImageRef) => 
   return images.map((image) => ({ type: 'image', source: { type: 'base64', media_type: image.mediaType, data: toBase64(bytesOf(image)) } }));
 }
 
-function messagesOf(items: readonly ContextItem[], bytesOf: (image: ImageRef) => Uint8Array): Anthropic.MessageParam[] {
+function messagesOf(model: ModelRef, items: readonly ContextItem[], bytesOf: (image: ImageRef) => Uint8Array): Anthropic.MessageParam[] {
   const messages: Anthropic.MessageParam[] = [];
   for (const item of items) {
     switch (item.kind) {
@@ -128,7 +132,7 @@ function messagesOf(items: readonly ContextItem[], bytesOf: (image: ImageRef) =>
         });
         break;
       case 'Assistant': {
-        const content = assistantBlocks(item.message);
+        const content = assistantBlocks(item.message, model);
         if (content.length > 0) messages.push({ role: 'assistant', content });
         break;
       }
@@ -163,7 +167,7 @@ function toolsOf(request: ModelRequest): Anthropic.Tool[] {
       description: tool.description,
       input_schema: { ...schema, type: 'object' },
       // Inputs stream as they are generated; every one is validated by the tool's codec before use.
-      eager_input_streaming: true,
+      ...(request.model.provider === 'anthropic' ? { eager_input_streaming: true } : {}),
     };
   });
 }
@@ -232,7 +236,7 @@ function streamedInput(block: { readonly [key: string]: unknown }): Result<unkno
 const CUT_OFF = 'the response ended before this call was complete, so it was not run';
 
 /** The SDK's final message, read as what it is: the vendor's JSON, which the SDK's types do not check. */
-function parseMessage(message: unknown, context: ModelCallContext): Result<AssistantMessage, ModelFailure> {
+function parseMessage(message: unknown, context: ModelCallContext, model: ModelRef): Result<AssistantMessage, ModelFailure> {
   if (!isRecord(message)) return unparseable('$', 'a message', message);
   const stop = stopOf(message);
   if (!stop.ok) return stop;
@@ -268,7 +272,7 @@ function parseMessage(message: unknown, context: ModelCallContext): Result<Assis
       case 'thinking':
       case 'redacted_thinking':
         // Stored opaquely and replayed unchanged (D24, 9.3).
-        parts.push({ kind: 'Reasoning', provider: 'anthropic', content: jsonPayload(JSON.stringify(block)) });
+        parts.push({ kind: 'Reasoning', provider: model.provider, content: jsonPayload(JSON.stringify(model.provider === 'anthropic' ? block : { baseUrl: model.baseUrl, block })) });
         break;
       default:
         return unparseable('$.content[].type', 'text, tool_use or thinking', block['type']);
@@ -293,15 +297,22 @@ function failureOf(cause: unknown): ModelFailure {
   return providerFailureOf(cause, status);
 }
 
-export function anthropicProvider(): ModelProvider {
+export function messageProviders(): ModelProvider[] {
+  return MESSAGE_SOURCES.map(anthropicProvider);
+}
+
+export function anthropicProvider(name: (typeof MESSAGE_SOURCES)[number] = 'anthropic'): ModelProvider {
   return {
-    name: 'anthropic',
+    name,
     call: async (request, context) => {
       // No retries here: repeating a request is the session's decision, bounded and logged (principle 2).
       // The address is stated here so that nothing in the environment can redirect the request.
       // C1.3: so is every option the SDK would otherwise read from a variable; ANTHROPIC_CUSTOM_HEADERS, which no option
       // overrides, is the host's to keep from it.
-      const client = new Anthropic({ apiKey: PLACEHOLDER_KEY, baseURL: API_BASE, fetch: context.fetch, maxRetries: 0, webhookKey: null, logLevel: 'off' });
+      const endpoint = modelEndpoint(name, request.model.baseUrl);
+      if (!endpoint.ok || name !== request.model.provider) return err({ kind: 'UnsupportedCapability', capability: 'Messages endpoint for this provider' });
+      const direct = name === 'anthropic';
+      const client = new Anthropic({ apiKey: PLACEHOLDER_KEY, baseURL: endpoint.value.baseUrl, fetch: context.fetch, maxRetries: 0, webhookKey: null, logLevel: 'off' });
       let tools: Anthropic.Tool[];
       try {
         tools = toolsOf(request);
@@ -316,24 +327,23 @@ export function anthropicProvider(): ModelProvider {
             max_tokens: request.model.maxOutputTokens,
             // The prefix is stable (C5): tools, then system, each request. One explicit
             // breakpoint closes it; the automatic one follows the growing conversation.
-            system: [{ type: 'text', text: request.system, cache_control: { type: 'ephemeral' } }],
+            system: direct ? [{ type: 'text', text: request.system, cache_control: { type: 'ephemeral' } }] : request.system,
             // With injected results the conversation's breakpoint is set by hand, before them (F7).
-            ...(request.injected.length === 0 ? { cache_control: { type: 'ephemeral' as const } } : {}),
-            tools,
-            thinking: { type: 'adaptive' },
-            output_config: { effort: request.model.effort },
-            messages: withInjected(messagesOf(request.items, context.image), request.injected),
+            ...(direct && request.injected.length === 0 ? { cache_control: { type: 'ephemeral' as const } } : {}),
+            ...(direct || tools.length > 0 ? { tools } : {}),
+            ...(direct ? { thinking: { type: 'adaptive' as const }, output_config: { effort: request.model.effort } } : {}),
+            messages: withInjected(messagesOf(request.model, request.items, context.image), request.injected, direct),
           },
           // The effect's id travels as the idempotency key, so a call re-issued after a
           // crash carries the same one (8.6). The SDK does not send it by itself.
-          { signal: context.signal, headers: { 'Idempotency-Key': context.idempotencyKey } },
+          { signal: context.signal, headers: { 'Idempotency-Key': context.idempotencyKey, ...(name === 'anthropic' ? {} : { authorization: null }) } },
         );
         stream.on('text', (delta) => context.onDelta(delta));
         message = await stream.finalMessage();
       } catch (cause) {
         return err(failureOf(cause));
       }
-      return parseMessage(message, context);
+      return parseMessage(message, context, request.model);
     },
   };
 }

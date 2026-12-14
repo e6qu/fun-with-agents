@@ -6,14 +6,15 @@
 // name no model, provider or key the configuration does not already hold, and
 // reaches no host the role's rules do not allow.
 
-import { err, ok } from '@fwa/core';
+import { err, modelEndpoint, ok } from '@fwa/core';
 import type { EgressRule, ModelRef, NonEmptyArray, ProviderName, Result, RoleDefinition, RoleName, SecretBinding } from '@fwa/core';
-import { EDGE_TARGETS, pathAllowed } from '@fwa/egress';
+import { bindingCovers, pathAllowed } from '@fwa/egress';
 
 function sameModel(a: ModelRef, b: ModelRef): boolean {
   return (
     a.provider === b.provider &&
     a.model === b.model &&
+    a.baseUrl === b.baseUrl &&
     a.maxOutputTokens === b.maxOutputTokens &&
     a.effort === b.effort &&
     a.pricing.inputPerMillion === b.pricing.inputPerMillion &&
@@ -44,8 +45,10 @@ export interface OfferLimits {
 }
 
 /** Whether `role`'s rules let it send a model call to `provider`'s one address, as the egress proxy decides it (E2). */
-export function roleReachesProvider(rules: readonly EgressRule[], role: RoleName, provider: ProviderName): boolean {
-  const target = EDGE_TARGETS[provider];
+export function roleReachesProvider(rules: readonly EgressRule[], role: RoleName, provider: ProviderName, baseUrl?: string): boolean {
+  const resolved = modelEndpoint(provider, baseUrl);
+  if (!resolved.ok) return false;
+  const target = resolved.value;
   return rules.some((rule) => rule.roles.includes(role) && rule.host === target.host && rule.methods.includes('POST') && pathAllowed(target.path, rule.path));
 }
 
@@ -54,9 +57,11 @@ export function roleReachesProvider(rules: readonly EgressRule[], role: RoleName
  * these to a model call there (24.3). None means the call would go without a
  * key, and the vendor would refuse it.
  */
-export function keysForProvider(bindings: readonly SecretBinding[], role: RoleName, provider: ProviderName): readonly SecretBinding['secret'][] {
-  const host = EDGE_TARGETS[provider].host;
-  return bindings.filter((binding) => binding.roles.includes(role) && binding.hosts.some((bound) => bound === host)).map((binding) => binding.secret);
+export function keysForProvider(bindings: readonly SecretBinding[], role: RoleName, provider: ProviderName, baseUrl?: string): readonly SecretBinding['secret'][] {
+  const resolved = modelEndpoint(provider, baseUrl);
+  if (!resolved.ok) return [];
+  const { host, path } = resolved.value;
+  return bindings.filter((binding) => bindingCovers(binding, role, 'POST', { host, path, query: '' })).map((binding) => binding.secret);
 }
 
 /** The distinct models the roles name, in the order the roles name them, split by whether the main agent may be switched to each. */
@@ -66,11 +71,16 @@ export function modelOffer(roles: NonEmptyArray<RoleDefinition>, limits: OfferLi
   for (const role of roles) {
     const model = role.model;
     if (choices.some((known) => sameModel(known, model)) || notOffered.some((known) => sameModel(known.model, model))) continue;
-    const target = EDGE_TARGETS[model.provider];
+    const endpoint = modelEndpoint(model.provider, model.baseUrl);
+    if (!endpoint.ok) {
+      notOffered.push({ model, reason: endpoint.error.expected });
+      continue;
+    }
+    const target = endpoint.value;
     if (!limits.adapters.includes(model.provider)) notOffered.push({ model, reason: `this host has no adapter for provider ${model.provider}` });
-    else if (!roleReachesProvider(limits.rules, limits.role, model.provider)) {
+    else if (!roleReachesProvider(limits.rules, limits.role, model.provider, model.baseUrl)) {
       notOffered.push({ model, reason: `no egress rule lets role "${limits.role}" send to ${model.provider} (POST https://${target.host}${target.path})` });
-    } else if (keysForProvider(limits.bindings, limits.role, model.provider).length === 0) {
+    } else if (keysForProvider(limits.bindings, limits.role, model.provider, model.baseUrl).length === 0) {
       notOffered.push({ model, reason: `no secret is bound to role "${limits.role}" at ${target.host}, so a call to ${model.provider} would carry no key` });
     } else choices.push(model);
   }

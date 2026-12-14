@@ -2,8 +2,8 @@
 // provider port (principle 2), each given the egress proxy's `fetch` and a
 // placeholder for a key (E10).
 
-import { anthropicProvider } from '@fwa/provider-anthropic';
-import { openaiProvider } from '@fwa/provider-openai';
+import { messageProviders } from '@fwa/provider-anthropic';
+import { openaiProviders } from '@fwa/provider-openai';
 import { sessionExport } from './agent.ts';
 
-export const session = sessionExport([anthropicProvider(), openaiProvider()]);
+export const session = sessionExport([...messageProviders(), ...openaiProviders()]);

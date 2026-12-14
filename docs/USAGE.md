@@ -38,6 +38,76 @@ fwa policy --config ./policy/config.json
 Editing a workspace file leaves the running agent's permissions unchanged. Select the exported
 file for a new run with `fwa run --config ./policy/config.json --dir ./fresh "Write draft.txt"`.
 
+## Model sources
+
+Each role and the reviewer can use a different model. For direct Anthropic and OpenAI access,
+start with the existing examples. To create a complete configuration for one source, save a model
+as `model.json`. This example uses a custom OpenAI-compatible proxy. Replace the host, model ID
+and **illustrative prices** before running. Prices are millionths of a US dollar per million tokens,
+so `1000000` means $1 per million. These figures drive the agent's spending limits.
+
+```json
+{
+  "provider": "chat-completions",
+  "baseUrl": "https://proxy.example.net/team/v1",
+  "model": "team/instruct",
+  "maxOutputTokens": 4096,
+  "effort": "medium",
+  "pricing": {
+    "inputPerMillion": 1000000,
+    "outputPerMillion": 2000000,
+    "cacheReadPerMillion": 500000,
+    "cacheWritePerMillion": 1000000
+  }
+}
+```
+
+From the repository root, pass the **name** of an environment variable and the authentication
+scheme. Only the run needs the secret in its environment.
+
+```bash
+node scripts/model-config.ts model.json TEAM_API_KEY bearer > config.json
+fwa policy --config config.json
+fwa run --config config.json --dir ./session "Write hello.py and run it."
+```
+
+The generator starts from `examples/config.claude.json`, sets every role and the reviewer to this
+model, and binds the credential to POST requests on the exact model host and path. Review the
+remaining tools, network rules and budgets before use. To mix sources, keep each role's model,
+grant and credential binding together in the configuration.
+
+| `provider` | `baseUrl` and model selection | Example variable and scheme |
+| --- | --- | --- |
+| `anthropic` | Omit the URL. Uses Anthropic Messages at `api.anthropic.com`. | `ANTHROPIC_API_KEY bearer` |
+| `openai` | Omit the URL. Uses OpenAI Responses at `api.openai.com`. | `OPENAI_API_KEY bearer` |
+| [`kimi`](https://www.kimi.com/en/help/kimi-code/membership-guide) | Defaults to `https://api.kimi.ai/coding` for Kimi Code with `kimi-for-coding`. For China use `https://api.kimi.com/coding`. | `KIMI_API_KEY bearer` |
+| [`glm`](https://docs.z.ai/devpack/tool/others) | Defaults to `https://api.z.ai/api/anthropic` for Z.ai Coding Plan, for example `glm-5.3-flash`. | `ZAI_API_KEY bearer` |
+| [`minimax`](https://platform.minimax.io/docs/api-reference/text-anthropic-api) | Defaults to `https://api.minimax.io/anthropic`. Use a MiniMax model available to your account. | `MINIMAX_API_KEY bearer` |
+| [`qwen`](https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope) | Use your Model Studio workspace and region, for example `https://workspace.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1`. | `DASHSCOPE_API_KEY bearer` |
+| [`bedrock`](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html) | Use the regional Amazon Bedrock endpoint, for example `https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1`, with a Chat Completions model ID. | `AWS_BEARER_TOKEN_BEDROCK bearer` |
+| [`vertex`](https://docs.cloud.google.com/gemini/platform/models/migrate/openai/auth-and-credentials) | Use the Google Vertex AI project and location, for example `https://us-central1-aiplatform.googleapis.com/v1beta1/projects/PROJECT/locations/us-central1/endpoints/openapi`, with a model such as `google/gemini-2.5-flash`. | `VERTEX_ACCESS_TOKEN bearer` |
+| [`azure`](https://learn.microsoft.com/en-us/azure/foundry/openai/latest) | Use `https://resource.openai.azure.com/openai/v1` or `https://resource.services.ai.azure.com/openai/v1`. Set `model` to the deployment name. | `AZURE_OPENAI_API_KEY api-key` or `AZURE_ACCESS_TOKEN bearer` |
+| `messages` | Custom Anthropic-compatible proxy. The SDK appends `/v1/messages`. | `TEAM_API_KEY x-api-key` |
+| `responses` | Custom OpenAI Responses proxy. Include the version prefix. The SDK appends `/responses`. | `TEAM_API_KEY bearer` |
+| `chat-completions` | Custom OpenAI Chat Completions proxy. Include the version prefix. The SDK appends `/chat/completions`. | `TEAM_API_KEY bearer` |
+
+For example, to switch the example to Kimi Code, set `provider` to `kimi`, set `model` to
+`kimi-for-coding`, remove `baseUrl`, update the prices and regenerate with `KIMI_API_KEY bearer`.
+
+- Supply an HTTPS base URL with a lowercase DNS host on the default port. Keep credentials,
+  query strings and fragments out of it. The session log records model addresses.
+- `bearer` sends an Authorization bearer token. `api-key` and `x-api-key` send the raw key in
+  the named header. For Bedrock use a Bedrock API key. For Vertex AI or Microsoft Entra, have
+  the launcher supply a valid OAuth access token for the run. The generator provides no AWS
+  SigV4 signing or automatic cloud token renewal.
+- Choose a model with tool calling and usage reporting. Kimi, GLM and MiniMax use streamed
+  Messages. Qwen and `chat-completions` use streaming with `stream_options.include_usage`.
+  Responses proxies must also stream. Bedrock, Vertex AI and Azure use complete Chat Completions
+  replies to retain usage and tool metadata. Only direct Anthropic and OpenAI requests send
+  the configured reasoning effort.
+- These settings select upstream APIs for the agent. The separate `fwa egress serve` command
+  still exposes its two fixed routes for external clients.
+
 ## Running a session
 
 ```bash

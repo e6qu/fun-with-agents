@@ -13,8 +13,8 @@ import { parseArgs } from 'node:util';
 import { client, parseJson } from '@fwa/codec';
 import { decisionsReport, describeDecisionFailure, describeDenial, err, none, ok, renderDecisionsReport, some, userLine, utf8Decode } from '@fwa/core';
 import type { AgentEvent, DecisionRecord, ModelRef, Option, Priority, Result, StopReason, WorkspaceMove } from '@fwa/core';
-import { anthropicProvider } from '@fwa/provider-anthropic';
-import { openaiProvider } from '@fwa/provider-openai';
+import { messageProviders } from '@fwa/provider-anthropic';
+import { openaiProviders } from '@fwa/provider-openai';
 import { MAIN_AGENT, chooseModel, expandUserCommand, modelChoiceName } from '@fwa/runtime';
 import type { SessionNotice } from '@fwa/runtime';
 import { DECISIONS_USAGE, parseDecisionsCommand, renderDecisions } from './decisions-command.ts';
@@ -170,7 +170,7 @@ export async function openForCommandLine(
     configText,
     environment: process.env,
     fetch: globalThis.fetch,
-    providers: [anthropicProvider(), openaiProvider()],
+    providers: [...messageProviders(), ...openaiProviders()],
     evaluation: configuredEvaluation(parseNodeSessionConfig(configText), { harness, environment: process.env, now: () => Date.now() }),
     telemetry: stderrTelemetry((text) => process.stderr.write(text), trace),
     notify,

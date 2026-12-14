@@ -92,8 +92,8 @@ means the command-shell tool.
 | A3 | Durable: a session survives process death, redeploy and tab reload, and resumes. |
 | A4 | Clients can detach and reattach to a running session. |
 | A5 | Extensible through MCP, skills, hooks and sandboxed wasm tool plugins. |
-| A6 | Model access through a provider port, with first-party adapters for Claude and OpenAI. |
-| A7 | No model gateway or aggregator libraries (LiteLLM and similar). Each adapter depends only on that vendor's official SDK. |
+| A6 | Model access through a provider port, with adapters for Messages, Responses and Chat Completions. |
+| A7 | Adapters use the official Anthropic and OpenAI SDKs. A configured endpoint can be a compatible service or proxy. |
 | A8 | No automatic model or provider switching. A refusal or provider error is reported as it is. |
 
 ### 3.3 Tooling
@@ -385,7 +385,7 @@ the agent uses one.
 | D10 | The containment boundary is the workspace realm, not the interpreter. | Python in Pyodide can reach the JavaScript environment that hosts it, so the interpreter cannot be the boundary. |
 | D11 | Every Python run starts a fresh interpreter. State persists only through files. | No hidden state between runs. |
 | D12 | Code mode is JavaScript in QuickJS. Core file tools are direct calls. | QuickJS is a true wasm boundary and is on every host. |
-| D13 | Providers are Claude and OpenAI through their official SDKs, behind a thin normalisation layer in this codebase. | First-party code only between the agent and the vendor. |
+| D13 | Use the official SDK for each wire protocol and normalize responses in the adapter. | A role can choose a compatible endpoint under the same egress policy. |
 | D14 | One workspace thread per workspace, shared by all its layers. | Follows from D3 and D4. |
 | D15 | Agents that share a workspace share one trust domain, their tool grants included: whether agents share a sandbox is the user's choice. Layers and per-role grants protect against accidents, not against hostile code in the same sandbox. | All layers live in one database in one realm, and a program in the realm can affect later programs there. |
 | D16 | Functional core, imperative shell. The core is `step(state, message) -> {events, effects}` and `apply(state, event) -> state`. The imperative shell is every package outside the pure ones (5.1). | Decisions are testable without a host or mocks, replay is exact, and the same core serves every host. |
@@ -1422,7 +1422,9 @@ counted, because they were spent.
 ### 9.3 Providers
 
 - The core speaks one internal message format. Each adapter translates to and from its
-  vendor's API; a feature it lacks fails the call as `UnsupportedCapability`.
+  API. A feature it lacks fails the call as `UnsupportedCapability`. The [model source](USAGE.md#model-sources)
+  selects the protocol. The adapter, role policy and credential binding use the same resolved
+  host and path. A custom base URL is part of the durable model identity.
 - Vendor-specific reasoning content (Claude thinking blocks, OpenAI reasoning items) is
   stored opaquely in the event log and replayed only to the vendor that produced it.
 - Caching differs by vendor (explicit breakpoints versus automatic prefix matching). The

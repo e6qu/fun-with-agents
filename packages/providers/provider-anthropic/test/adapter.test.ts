@@ -290,3 +290,28 @@ test('P6: what the SDK hands back is read as the vendor\'s JSON; a malformed fie
     if (!result.ok) assert.deepEqual([result.error.kind, result.error.kind === 'ResponseUnparseable' && result.error.path], ['ResponseUnparseable', path]);
   }
 });
+
+test('Messages-compatible providers use their own paths and never send Claude-only options or foreign thinking', async () => {
+  for (const [provider, origin] of [
+    ['kimi', 'https://api.kimi.ai/coding'],
+    ['glm', 'https://api.z.ai/api/anthropic'],
+    ['minimax', 'https://api.minimax.io/anthropic'],
+    ['messages', 'https://proxy.example.net/tenant/claude'],
+  ] as const) {
+    const model = { ...request.model, provider, ...(provider === 'messages' ? { baseUrl: origin } : {}) };
+    const seen: Seen[] = [];
+    const result = await anthropicProvider(provider).call({ ...request, model }, context(fakeFetch(() => sse(reply), seen), [], []));
+    assert.ok(result.ok, JSON.stringify(result));
+    assert.equal(result.value.stop.kind, 'ToolUse');
+    assert.equal(seen[0]?.url, origin + '/v1/messages');
+    const sent = JSON.stringify(seen[0]?.body);
+    assert.doesNotMatch(sent, /sig-1|eager_input_streaming|cache_control|output_config|"thinking"/);
+    const replay = { ...request, model, items: [{ kind: 'Assistant' as const, message: result.value }] };
+    await anthropicProvider(provider).call(replay, context(fakeFetch(() => sse(reply), seen), [], []));
+    assert.match(JSON.stringify(seen[1]?.body), /sig-2/);
+    if (provider === 'messages') {
+      await anthropicProvider(provider).call({ ...replay, model: { ...model, baseUrl: 'https://other.example.net' } }, context(fakeFetch(() => sse(reply), seen), [], []));
+      assert.doesNotMatch(JSON.stringify(seen[2]?.body), /sig-2/);
+    }
+  }
+});

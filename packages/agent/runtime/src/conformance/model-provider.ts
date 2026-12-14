@@ -11,7 +11,7 @@
 // The recordings are of the vendors' wire formats, as their documentation and
 // the adapters' own tests give them. No request leaves the process.
 
-import { CallId, Count, EffectId, MicroUsd, ModelName, TokenCount, ToolName, textPayload } from '@fwa/core';
+import { CallId, Count, EffectId, MicroUsd, ModelName, TokenCount, ToolName, modelApi, textPayload } from '@fwa/core';
 import type { ModelRequest, Payload, ProviderName, ToolInvocation } from '@fwa/core';
 import type { ModelCallContext, ModelProvider } from '@fwa/ports';
 import { branded, caseList, check, equal, fail, text } from './expect.ts';
@@ -69,7 +69,7 @@ const OPENAI_FINISHED = {
   incomplete_details: null,
 };
 
-const RECORDINGS: { readonly [P in ProviderName]: Recording } = {
+const RECORDINGS: { readonly [P in 'anthropic' | 'openai']: Recording } = {
   anthropic: {
     endpoint: 'https://api.anthropic.com/v1/messages',
     turn: () => stream(ANTHROPIC_TURN),
@@ -102,12 +102,43 @@ const RECORDINGS: { readonly [P in ProviderName]: Recording } = {
   },
 };
 
+const COMPATIBLE_BASE = 'https://models.example.org/team';
+
+function chatTurn(streaming: boolean, finish_reason: 'tool_calls' | 'length'): Response {
+  const usage = { prompt_tokens: 120, completion_tokens: 30, prompt_tokens_details: { cached_tokens: 100 } };
+  const fn = { id: 'call_2', type: 'function', function: { name: 'read_file', arguments: '{"path":"b.txt"}' } };
+  const message = { role: 'assistant', content: 'Reading b.txt', reasoning_content: 'thinking' };
+  if (!streaming) return Response.json({ choices: [{ message: { ...message, tool_calls: [fn] }, finish_reason }], usage });
+  const chunks = [
+    { choices: [{ index: 0, delta: { ...message, tool_calls: [{ ...fn, index: 0 }] }, finish_reason }] },
+    { choices: [], usage },
+  ];
+  const data = chunks.map((chunk) => 'data: ' + JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'gpt-test', ...chunk }) + '\n\n').join('');
+  return new Response(data + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+}
+
+function recordingFor(provider: ProviderName): Recording {
+  if (provider === 'anthropic' || provider === 'openai') return RECORDINGS[provider];
+  switch (modelApi(provider)) {
+    case 'Messages': return { ...RECORDINGS.anthropic, endpoint: COMPATIBLE_BASE + '/v1/messages' };
+    case 'Responses': return { ...RECORDINGS.openai, endpoint: COMPATIBLE_BASE + '/responses' };
+    case 'ChatCompletions': {
+      const streaming = provider === 'qwen' || provider === 'chat-completions';
+      return {
+        ...RECORDINGS.openai, endpoint: COMPATIBLE_BASE + '/chat/completions',
+        turn: () => chatTurn(streaming, 'tool_calls'), cut: () => chatTurn(streaming, 'length'),
+      };
+    }
+  }
+}
+
 function requestFor(provider: ProviderName): ModelRequest {
   const tool = branded(ToolName.parse, 'read_file');
   const usd = (value: number): MicroUsd => branded(MicroUsd.parse, value);
   return {
     model: {
       provider,
+      ...(provider === 'anthropic' || provider === 'openai' ? {} : { baseUrl: COMPATIBLE_BASE }),
       model: branded(ModelName.parse, provider === 'anthropic' ? 'claude-opus-5-5' : 'gpt-test'),
       maxOutputTokens: branded(Count.parse, 8000),
       effort: 'medium',
@@ -165,7 +196,7 @@ function replaying(answer: () => Response): { readonly context: ModelCallContext
 /** `placeholderKey` is the key the adapter is built with: a stand-in the egress proxy replaces (E10). */
 export function modelProviderConformanceCases(provider: ModelProvider, placeholderKey: string): readonly ConformanceCase[] {
   const { cases, add } = caseList();
-  const recording = RECORDINGS[provider.name];
+  const recording = recordingFor(provider.name);
   const request = requestFor(provider.name);
 
   add(`ModelProvider (${provider.name}): a recorded turn gives its text as it streams, its tool call parsed at the boundary, its usage and its stop (9.3, 19.2)`, async () => {
@@ -187,7 +218,8 @@ export function modelProviderConformanceCases(provider: ModelProvider, placehold
     equal(replay.sent.length, 1, 'one request');
     equal(replay.sent[0]?.url, recording.endpoint, 'the endpoint');
     equal(replay.sent[0]?.idempotency, 'main#3:model', 'the idempotency key');
-    check((replay.sent[0]?.key ?? '').includes(placeholderKey), 'the placeholder, which the egress proxy replaces');
+    if (request.model.baseUrl) equal(replay.sent[0]?.key, '', 'only the proxy adds authentication');
+    else check((replay.sent[0]?.key ?? '').includes(placeholderKey), 'the placeholder, which the egress proxy replaces');
   });
 
   add(`ModelProvider (${provider.name}): an error status is reported with its status, and not repeated`, async () => {
