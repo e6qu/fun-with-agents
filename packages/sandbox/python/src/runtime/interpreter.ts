@@ -464,7 +464,7 @@ async function startInterpreter(options: PythonRunOptions, output: Output, watch
       const access = heap.get();
       if (access.kind === 'None') throw new Error('a library was opened before the interpreter heap was available');
       return access.value.bytes();
-    }, libraries);
+    }, libraries, output.diagnostic);
 
     wasm.instantiate(assets.module, imports).then((instance) => {
       const exported = instance.exports['memory'];

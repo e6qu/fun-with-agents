@@ -19,6 +19,7 @@
 // memory ceiling together with the interpreter's WebAssembly memory. The copy
 // that C made is inside that memory, under the ceiling already.
 
+import { utf8Decode } from '@fwa/core';
 import type { EmscriptenFs } from './syncfs-backend.ts';
 
 export interface Libraries {
@@ -28,6 +29,8 @@ export interface Libraries {
   readonly bytes: () => number;
   /** Counts a library of `size` bytes if the ceiling has room for it, and says whether it had. */
   readonly admit: (size: number) => boolean;
+  /** Size of the first library that did not fit, including a dependency of the library being opened. */
+  readonly refusedSize: () => number | undefined;
 }
 
 /**
@@ -37,11 +40,14 @@ export interface Libraries {
 export function createLibraries(room: (counted: number) => number, refused: () => void): Libraries {
   let count = 0;
   let bytes = 0;
+  let refusedSize: number | undefined;
   return {
     count: () => count,
     bytes: () => bytes,
+    refusedSize: () => refusedSize,
     admit: (size) => {
       if (size > room(bytes)) {
+        refusedSize ??= size;
         refused();
         return false;
       }
@@ -61,6 +67,12 @@ export function createLibraries(room: (counted: number) => number, refused: () =
  */
 const DSO_FILE_DATA = 28;
 const DSO_FILE_DATA_SIZE = 32;
+// The pinned dlopenInternal reads the null-terminated filename at handle+36.
+const DSO_FILENAME = 36;
+
+function refusal(size: number): string {
+  return `not loaded: the memory limit has no room for its ${size} bytes`;
+}
 
 type Import = (...args: number[]) => unknown;
 
@@ -78,7 +90,8 @@ function isImport(value: unknown): value is Import {
  * the refusal comes back through the linker's own error path, as a failed
  * `dlopen` with a reason.
  */
-export function gateLibraryOpens(environment: { [name: string]: unknown }, heap: () => Uint8Array, libraries: Libraries): void {
+export function gateLibraryOpens(environment: { [name: string]: unknown }, heap: () => Uint8Array, libraries: Libraries, diagnostic: (message: string) => void): void {
+  let reported = false;
   for (const name of ['_dlopen_js', '_emscripten_dlopen_js']) {
     const original = environment[name];
     if (!isImport(original)) throw new Error(`the interpreter does not import ${name}`);
@@ -91,7 +104,22 @@ export function gateLibraryOpens(environment: { [name: string]: unknown }, heap:
         view.setUint32(handle + DSO_FILE_DATA, 0, true);
         view.setUint32(handle + DSO_FILE_DATA_SIZE, 0, true);
       }
-      return original(handle, ...rest);
+      try {
+        return original(handle, ...rest);
+      } finally {
+        // A memory interrupt can stop Python before it formats dlerror. Take
+        // the name from the still-live handle, using the heap after any growth.
+        const refused = libraries.refusedSize();
+        if (refused !== undefined && !reported) {
+          reported = true;
+          const field = heap().subarray(handle + DSO_FILENAME, handle + DSO_FILENAME + 4096);
+          const end = field.indexOf(0);
+          if (end >= 0) {
+            const filename = utf8Decode(field.subarray(0, end));
+            if (filename.kind === 'Text') diagnostic(`could not load dynamic lib: ${filename.text}\nError: ${refusal(refused)}\n`);
+          }
+        }
+      }
     };
   }
 }
@@ -113,7 +141,7 @@ export function gateWholeFileReads(fs: EmscriptenFs, rawFs: object, libraries: L
   if (!isReadFile(readFile)) throw new Error('the interpreter filesystem has no readFile');
   const gated: ReadFile = (path, options) => {
     const size = fs.stat(path).size;
-    if (!libraries.admit(size)) throw new Error(`not loaded: the memory limit has no room for its ${size} bytes`);
+    if (!libraries.admit(size)) throw new Error(refusal(size));
     return Reflect.apply(readFile, rawFs, [path, options]);
   };
   Reflect.set(rawFs, 'readFile', gated);
