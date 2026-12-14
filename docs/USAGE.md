@@ -115,6 +115,10 @@ flowchart LR
 The import leaves out what `.gitignore` files name, and refuses a symbolic link that leads out of
 the directory. Only these commands touch the directory; the agent never does.
 
+If the workspace adds both `Notes.txt` and `notes.txt`, `export --to` checks whether the destination
+can store both names. On a case-insensitive volume it reports the collision before writing any
+project files. Rename one file in the workspace or export a patch.
+
 ```bash
 fwa import ~/code/app --config examples/config.claude.json --dir ./session
 ANTHROPIC_API_KEY=... fwa chat --config examples/config.claude.json --dir ./session

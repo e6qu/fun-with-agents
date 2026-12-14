@@ -171,6 +171,40 @@ test('PJ1: a symbolic link that leaves the directory refuses the import, and the
   assert.deepEqual(scanned(plain).entries.map((entry) => entry.path), ['a.txt', 'b.txt']);
 });
 
+test('PJ1: export refuses names that collide on the destination volume before writing any file', async () => {
+  const parent = tempDirectory('export-case');
+  const source = join(parent, 'repo');
+  write(source, 'README.md', 'original');
+  const insensitive = existsSync(join(source, 'readme.md'));
+  const scripted = scriptedProvider('anthropic', [
+    reply(
+      call('w1', 'write_file', { path: 'a.txt', content: 'other' }),
+      call('w2', 'write_file', { path: 'Notes.txt', content: 'upper' }),
+      call('w3', 'write_file', { path: 'notes.txt', content: 'lower' }),
+    ),
+    reply(say('Done.')),
+  ]);
+  const opened = await open(join(parent, 'session'), config, scripted.provider);
+  try {
+    await importInto(opened, source);
+    opened.session.send('Write three files.', 'Next');
+    await settled(opened);
+    const result = await exportTo(opened.session.project, source, LIMITS, GUARD);
+    if (insensitive) {
+      assert.ok(!result.ok);
+      assert.match(result.error, /Notes\.txt/);
+      assert.match(result.error, /notes\.txt/);
+      assert.deepEqual(readdirSync(source), ['README.md']);
+    } else {
+      assert.ok(result.ok);
+      assert.equal(readFileSync(join(source, 'Notes.txt'), 'utf8'), 'upper');
+      assert.equal(readFileSync(join(source, 'notes.txt'), 'utf8'), 'lower');
+    }
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
 test('PJ1: `diff` shows the changes since the import; the patch, binary files included, applies with `git apply`; `export --to` writes them and refuses a directory changed since', async () => {
   const parent = tempDirectory('export');
   const source = join(parent, 'repo');

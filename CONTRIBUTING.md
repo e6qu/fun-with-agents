@@ -137,7 +137,11 @@ that imports `node:` anything needs an entry of its own, out of reach of the bun
 | `pnpm run test:npm-live` | `npm_install` against registry.npmjs.org, under the shipped configuration and its egress rule: a pinned project, a scoped package among it, resolved and placed. Needs no secret, and fails, not skips, without the network | `npm-live` |
 | `pnpm run test:git-server` | The git tools against `git http-backend` of each pinned git release: fetch, push, protocol version 0, wrong and missing credentials, redirects, and a pack near the limit over a throttled connection (about 2 minutes) | `git-server` (the builds are cached) |
 
-`pnpm run check` runs the first three. `node scripts/with-temp.ts node --test <file>` runs one test
+Keep model API keys out of push and pull request checks. Use scripted model responses in CI
+and run live provider smoke tests locally. The token counts in the scripted evaluation come
+from the fixtures and incur no model charges.
+
+`pnpm run check` runs type checking, lint and the full Node suite. `node scripts/with-temp.ts node --test <file>` runs one test
 file in a temporary directory of its own, and removes it. Run as root, `pnpm run test` also checks
 that another user cannot reach a named sandbox's socket (`host-node/test-node/sandbox-socket.test.ts`),
 by starting Node as user 65534: Node must then be installed where that user can reach it. Other

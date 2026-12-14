@@ -4,7 +4,7 @@
 // git blob, and zlib's deflate for a binary file's literal.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, renameSync, rmdirSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { MISSING_BLOB, err, filePatch, hashBytes, isNonEmpty, manifestChanges, ok, protectsPath, textOf } from '@fwa/core';
@@ -192,6 +192,43 @@ function hashOf(side: FilePair['before']): Sha256 | undefined {
   return side.kind === 'Some' ? hashBytes(side.value) : undefined;
 }
 
+// Two new files can both look absent and then overwrite each other. Check
+// ambiguous spellings on the destination volume, which may be case-sensitive
+// even on macOS. The scratch directory never contains project data.
+function nameCollision(root: string, plans: readonly Planned[]): string | undefined {
+  const groups = new Map<string, Set<string>>();
+  for (const plan of plans) {
+    if (plan.after === undefined) continue;
+    let parent = '';
+    for (const part of plan.path.split('/')) {
+      const key = parent + part.normalize('NFC').toUpperCase().toLowerCase();
+      const names = groups.get(key) ?? new Set<string>();
+      names.add(part);
+      groups.set(key, names);
+      parent += part + '/';
+    }
+  }
+  for (const [key, names] of groups) {
+    if (names.size < 2) continue;
+    const scratch = mkdtempSync(join(root, '.fwa-names-'));
+    const created: string[] = [];
+    try {
+      for (const name of names) {
+        const path = join(scratch, name);
+        if (lstatSync(path, { throwIfNoEntry: false }) !== undefined) {
+          return `names collide in ${dirname(key)} on the destination filesystem: ${[...names].join(', ')}; nothing was written`;
+        }
+        mkdirSync(path);
+        created.push(path);
+      }
+    } finally {
+      for (const path of created) rmdirSync(path);
+      rmdirSync(scratch);
+    }
+  }
+  return undefined;
+}
+
 /**
  * Applies the session's changes since the import to `directory` (30.1). It is
  * refused, with the files named, when the directory changed since the import:
@@ -247,6 +284,8 @@ export async function exportTo(project: Project, directory: string, limits: Impo
   if (isNonEmpty(conflicts)) {
     return err(`${directory} changed since it was imported (${move.source}); nothing was written. Changed:\n  ${[...new Set(conflicts)].sort().join('\n  ')}`);
   }
+  const collision = nameCollision(root, planned);
+  if (collision !== undefined) return err(collision);
   // Second pass: each file read from the session and written, one at a time.
   let files = 0;
   const written = await project.eachPair(layer, move.sealed, async (pair) => {
