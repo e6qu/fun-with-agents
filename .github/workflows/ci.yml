@@ -44,6 +44,25 @@ jobs:
       # The budgets of design 3.8: each is within its limit, over it (which fails), or named as not measured.
       - run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" pnpm run budgets
 
+  # Exercise the actual macOS child environment, terminal, filesystem and
+  # Unix sockets. The separate-user evaluation remains in the Linux job.
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run the portable Node suite
+        run: |
+          export FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels"
+          bash scripts/fetch-test-wheels.sh
+          pnpm run test:portable
+
   # The same host package on the second runtime (P3): the realm under Deno's
   # permission model, the store, and the end-to-end sessions with the scripted model.
   deno:

@@ -107,8 +107,9 @@ model refused; any other failure is a failed check. It exits 0 when every check 
 - The egress proxy attaches a secret to a request when an egress binding says that secret goes to
   that host, for that role. Nothing else sees the value: not the model, the event log, the realm, or
   a tool's result.
-- The realm cannot read an environment: on Node it is started with none, and on Deno reading it is
-  denied.
+- Node starts the realm with an empty environment. On macOS a preload removes the
+  system-supplied `__CF_USER_TEXT_ENCODING` before the realm or the verification probe loads.
+  The realm refuses to start if any variable remains. Deno denies environment reads.
 - The scan of outbound requests for secret values (E6) is a last check against a mistake, such as a
   key pasted into a prompt. It finds a value as it is, percent-encoded, JSON-escaped, in hexadecimal
   and inside base64 or base64url, and nothing else, so it is not a boundary

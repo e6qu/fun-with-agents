@@ -73,6 +73,9 @@ export const USAGE = `usage:
   fwa rewind <turn> --config <file> --dir <session directory>
   fwa help (or --help, -h)
 
+The agent always works unattended. Policy allows or denies each action
+without an approval prompt. Use \`fwa policy --config <file>\` to see the rules.
+
 Each takes --session <name>, which makes --dir a directory of sessions and
 works on the one of that name in it (\`fwa sessions\` lists and forks them); a
 name is 1 to 64 letters, digits, "-" and "_", starting with a letter or digit.

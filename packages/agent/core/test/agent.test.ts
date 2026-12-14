@@ -542,6 +542,8 @@ test('the system prompt carries identity and the pointer to /self, and tools are
   const built = request(driver);
   assert.match(built.system, /fun-with-agents 0\.1\.0 \(commit abc1234\)/);
   assert.match(built.system, /\/self/);
+  assert.match(built.system, /work unattended\. Never ask for approval/);
+  assert.match(built.system, /Continue with permitted work/);
   const names = built.tools.map((t) => t.name);
   assert.deepEqual(names, [...names].sort());
   assert.ok(!names.includes(tool('forbidden')), 'a tool the role may not use is not offered');

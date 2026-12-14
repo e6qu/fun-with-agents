@@ -28,7 +28,9 @@ if (command === undefined) {
   process.exit(2);
 }
 
-const directory = mkdtempSync(join(tmpdir(), 'fwa-run-'));
+// macOS's per-user temp directory leaves too little of the 103-byte socket
+// path for a named sandbox. Keep the suite's private directory short there.
+const directory = mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'fwa-run-'));
 
 /** Sends a signal to every process in the command's group, if any is left. */
 function signalGroup(pid: number, signal: NodeJS.Signals): void {

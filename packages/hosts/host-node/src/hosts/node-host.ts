@@ -68,6 +68,8 @@ export function nodeHost(): RuntimeHost {
       ];
       return [
         '--permission',
+        // Run before both the realm and its independent containment probe.
+        ...(process.platform === 'darwin' ? [`--import=${new URL('../realm/darwin-environment.ts', import.meta.url).href}`] : []),
         ...[...code, ...binaries, directory].map((path) => `--allow-fs-read=${path}`),
         `--allow-fs-write=${directory}`,
         // No eval and no Function from text: Pyodide hands Python real JavaScript objects, whose

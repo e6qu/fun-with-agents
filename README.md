@@ -12,6 +12,9 @@ or a scripted demo agent with no key.
 
 ## What it does
 
+- **Always unattended.** Policy allows or denies each action without an approval prompt. You can
+  [set policy](docs/USAGE.md#setting-policy) directly or ask the agent to edit a configuration for
+  a future run.
 - **A sandbox with one way out.** Tools and programs run in the workspace realm, a WebAssembly
   sandbox on a copy-on-write SQLite filesystem. Its only way to the network is the egress proxy,
   which applies per-role rules and budgets and is the only place secrets are attached. See [the

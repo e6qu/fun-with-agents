@@ -3320,6 +3320,11 @@ checks the realm's containment (30.7); [CONTAINMENT.md](CONTAINMENT.md) says wha
 configuration must grant and what it leaves open. The agent may ask a question in its
 reply, but never needs an answer to be allowed to act (Y1, D50).
 
+The user sets policy directly in the startup configuration or asks the agent to
+[prepare a configuration](USAGE.md#setting-policy) in its workspace. Editing that file
+does not change the running agent's grants. The host applies the new policy when it
+starts with that configuration.
+
 ### 25.2 Sandbox parameters (L1 to L6)
 
 - Parsed once at start into an immutable `Config` value held by the
@@ -4074,7 +4079,7 @@ the directory `<sandboxes>/<name>`, mode 0700, with:
   directory the realm may write, and the only one of the sandbox's it may read: the
   records and the socket are out of its reach.
 - `socket`: the Unix-domain socket, mode 0600. Its path must fit the platform's limit
-  (107 bytes on Linux); a sandbox whose socket would not is refused when it is made.
+  (107 bytes on Linux, 103 on macOS). A sandbox whose socket would exceed the limit is refused.
 - `sandbox.log`: what the process and its realm write to standard error.
 - `process.lock`: an SQLite file the process holds an exclusive lock on while it lives,
   so a second process for the sandbox ends at once, even in the moment before the first

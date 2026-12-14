@@ -9,7 +9,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:f
 import { resolve } from 'node:path';
 import type { ObservabilityConfig } from '@fwa/runtime';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
-import { SOCKET_PATH_LIMIT, sandboxNameProblem } from './pure/sandbox-rules.ts';
+import { sandboxNameProblem } from './pure/sandbox-rules.ts';
 import type { SandboxSettings } from './pure/sandbox-rules.ts';
 import { processLockHeld } from './process-lock.ts';
 import { askSandbox, createAdvice } from './sandbox-client.ts';
@@ -37,10 +37,6 @@ export function namedSandboxPaths(sandbox: NamedSandbox): SandboxPaths {
  */
 export function makeSandbox(sandbox: NamedSandbox, settings: SandboxSettings, idleStopMs: number, observability: ObservabilityConfig): SandboxPaths {
   const paths = namedSandboxPaths(sandbox);
-  const socketBytes = new TextEncoder().encode(paths.socket).length;
-  if (socketBytes > SOCKET_PATH_LIMIT) {
-    throw new Error(`the socket of this sandbox would be ${paths.socket}, ${socketBytes} bytes long, and the platform allows ${SOCKET_PATH_LIMIT}: put the sandboxes in a directory with a shorter path`);
-  }
   if (existsSync(paths.directory)) throw new Error(`sandbox "${sandbox.name}" already exists in ${sandbox.sandboxes}`);
   // Only the user may enter the directory, and so only the user can reach the socket in it.
   mkdirSync(resolve(sandbox.sandboxes), { recursive: true, mode: 0o700 });

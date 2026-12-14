@@ -160,6 +160,36 @@ test('7.1 kill: a busy loop is stopped once the caller asks, promptly, and repor
   assert.ok(took < 1_000, `stopped ${took} ms after it was asked to`);
 });
 
+test('7.1: a stop reaches exception reporting and final stream flushing, even at the output cap', async (t) => {
+  for (const action of ['raise ValueError("boom")', 'sys.stdout = Slow()']) {
+    let asked = false;
+    const result = await run({
+      ...emptyTrees(t),
+      code: `import sys
+print("x", flush=True)
+class Slow:
+    def write(self, text):
+        self.flush()
+    def flush(self):
+        __fwa_host__("stopping")
+        for i in range(100000):
+            pass
+sys.stderr = Slow()
+${action}`,
+      hostCall: () => {
+        asked = true;
+        return '';
+      },
+      stopRequested: () => asked,
+      outputBytes: 2,
+    });
+    assert.ok(asked);
+    assert.deepEqual(result.end, { kind: 'Stopped' });
+    assert.equal(text(result.stdout), 'x\n');
+    assert.equal(result.stderr.length, 0);
+  }
+});
+
 test('7.1 kill: a program that catches the interrupt is interrupted again', { timeout: 60_000 }, async (t) => {
   let asked = false;
   const result = await run({

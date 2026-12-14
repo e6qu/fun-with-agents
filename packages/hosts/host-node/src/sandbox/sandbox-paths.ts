@@ -3,6 +3,11 @@
 // session with a sandbox of its own should not load the rest.
 
 import { join } from 'node:path';
+import process from 'node:process';
+
+// sockaddr_un.sun_path includes the terminating byte. Check before connecting
+// as well as creating, since an existing directory can have been moved.
+const SOCKET_PATH_LIMIT = process.platform === 'darwin' ? 103 : 107;
 
 export interface SandboxPaths {
   readonly directory: string;
@@ -19,10 +24,15 @@ export interface SandboxPaths {
 
 export function sandboxPaths(sandboxes: string, name: string): SandboxPaths {
   const directory = join(sandboxes, name);
+  const socket = join(directory, 'socket');
+  const socketBytes = new TextEncoder().encode(socket).length;
+  if (socketBytes > SOCKET_PATH_LIMIT) {
+    throw new Error(`the socket of this sandbox would be ${socket}, ${socketBytes} bytes long, and the platform allows ${SOCKET_PATH_LIMIT}: put the sandboxes in a directory with a shorter path`);
+  }
   return {
     directory,
     records: join(directory, 'sandbox.sqlite'),
-    socket: join(directory, 'socket'),
+    socket,
     lock: join(directory, 'process.lock'),
     database: join(directory, 'workspace', 'workspace.sqlite'),
     log: join(directory, 'sandbox.log'),

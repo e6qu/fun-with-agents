@@ -75,6 +75,13 @@ New chunks written for a one-line edit in mid-file:
   `host-node/test-node/cli-chatgpt.test.ts`, `host-node/test/chatgpt-protocol.test.ts`,
   `evals/test/chatgpt-config.test.ts`). Node host only.
 - **Claude and OpenAI** through their official SDKs.
+- **One live compatibility check on Node 26.14.0 on macOS** used a temporary provider that
+  routed the Anthropic SDK's Messages requests through the session's egress proxy to
+  [Kimi Code](https://www.kimi.com/en/help/kimi-code/membership-guide)
+  (`kimi-for-coding`) and [Z.ai](https://docs.z.ai/devpack/tool/others)
+  (`glm-5.3-flash`). Each made three successful calls, wrote a file with `write_file`,
+  read it with `read_file` and returned the expected text. The CLI's provider list is
+  unchanged. This check covered no other tools or models.
 - **`fwa policy --config <file>` (30.7, Y2)**, a pure function (`runtime/src/config/policy-report.ts`);
   `chat` and `serve` print its summary. Every denial names its rule or missing grant
   (`test-node/cli-policy.test.ts`).
@@ -1236,8 +1243,9 @@ What has not been tried at all, by area. Whatever needs a real model or vendor w
 - The ownership check against another user's directory is tested only as root. A directory swapped
   between the check and the connection, in a shared directory that is not sticky, is not caught
   (C1.1).
-- `fwa sandbox verify` on macOS; a realm that could reach the network failing the network checks.
-- macOS and Windows: the socket path limit is Linux's 107 bytes; macOS allows 103.
+- A realm that could reach the network failing the network checks. The Node checks in
+  `fwa sandbox verify` passed on macOS. Named sandbox sockets are checked against 103 bytes
+  on macOS and 107 on Linux. Windows remains unverified.
 - Fairness under load (four sessions at once are tested, not timed); two builds in one sandbox; a
   notice delivered twice after a crash; the sandbox process's heap while programs run (its budget
   is measured idle, with four sessions joined).

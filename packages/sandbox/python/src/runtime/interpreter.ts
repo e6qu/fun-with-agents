@@ -119,6 +119,7 @@ const SPECIAL_FILES = '/proc';
 interface Output {
   readonly stdout: (bytes: Uint8Array) => number;
   readonly stderr: (bytes: Uint8Array) => number;
+  readonly diagnostic: (message: string) => void;
   readonly collected: () => { readonly stdout: Uint8Array; readonly stderr: Uint8Array };
 }
 
@@ -142,6 +143,11 @@ function createOutput(capBytes: number, overflowed: () => void): Output {
   return {
     stdout: into(stdout),
     stderr: into(stderr),
+    // A diagnostic from the host must not turn a kill into an output violation.
+    diagnostic: (message) => {
+      const bytes = utf8Encode(message);
+      if (bytes.length <= capBytes - used) into(stderr)(bytes);
+    },
     collected: () => ({ stdout: concatBytes(stdout), stderr: concatBytes(stderr) }),
   };
 }
@@ -153,12 +159,11 @@ const PROGRAM_NAME = '<python>';
  * and returns its exit status: with processes (`processes.ts`), and threads
  * when given their switch (`threads.ts`), whose non-daemon threads it joins
  * once the main thread is done, as Python does; a failure there is reported
- * only when the main thread did not fail. `leave` is called as soon as the
- * program has ended, before anything is reported, so that reporting is not
- * interrupted.
+ * only when the main thread did not fail. Reporting and flushing can call
+ * program code too, so both stay under the interrupt check.
  */
 const DRIVER = `
-def __fwa_run(source, directory, leave, host, processes, threads, switch):
+def __fwa_run(source, directory, interrupted, host, processes, threads, switch):
     import linecache, os, sys, traceback, types
     import pyodide.webloop
     def no_event_loop(callback, delay):
@@ -188,34 +193,37 @@ def __fwa_run(source, directory, leave, host, processes, threads, switch):
         exec(compile(source, ${JSON.stringify(PROGRAM_NAME)}, "exec"), scope)
     except BaseException as error:
         failure = error
-    try:
-        if installed is not None:
-            try:
-                import threading
-                threading._shutdown()
-            except BaseException as error:
-                if failure is None:
-                    failure = error
-            finally:
-                installed.closed = True
-    finally:
-        leave()
+    if installed is not None:
+        try:
+            import threading
+            threading._shutdown()
+        except BaseException as error:
+            if failure is None:
+                failure = error
+        finally:
+            installed.closed = True
     status = 0
-    if isinstance(failure, SystemExit):
-        if failure.code is None:
-            status = 0
-        elif isinstance(failure.code, int):
-            status = failure.code & 0xFF
-        else:
-            print(failure.code, file=sys.stderr)
+    try:
+        # A stopped run must not format its exception through user code again.
+        if interrupted():
             status = 1
-    elif failure is not None:
-        traceback.print_exception(failure.with_traceback(failure.__traceback__.tb_next))
+        elif isinstance(failure, SystemExit):
+            if failure.code is None:
+                status = 0
+            elif isinstance(failure.code, int):
+                status = failure.code & 0xFF
+            else:
+                print(failure.code, file=sys.stderr)
+                status = 1
+        elif failure is not None:
+            traceback.print_exception(failure.with_traceback(failure.__traceback__.tb_next))
+            status = 1
+    except KeyboardInterrupt:
         status = 1
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.flush()
-        except Exception:
+        except (Exception, KeyboardInterrupt):
             if status == 0:
                 status = 120
     return status
@@ -230,7 +238,7 @@ __fwa_run
 type DriverArguments = [
   source: string,
   directory: string,
-  leave: () => void,
+  interrupted: () => boolean,
   host: ((message: string) => string) | undefined,
   processes: string,
   threads: string,
@@ -456,7 +464,7 @@ async function startInterpreter(options: PythonRunOptions, output: Output, watch
       const access = heap.get();
       if (access.kind === 'None') throw new Error('a library was opened before the interpreter heap was available');
       return access.value.bytes();
-    }, libraries);
+    }, libraries, output.diagnostic);
 
     wasm.instantiate(assets.module, imports).then((instance) => {
       const exported = instance.exports['memory'];
@@ -668,9 +676,7 @@ async function runProgram(options: PythonRunOptions, interpreter: Interpreter, o
     const parameters: DriverArguments = [
       options.code,
       pythonDirectory(options.cwd),
-      () => {
-        running = false;
-      },
+      () => watch.stop().kind === 'Some' || watch.killed(),
       options.hostCall.kind === 'Some' ? options.hostCall.value : undefined,
       PROCESSES_MODULE,
       THREADS_MODULE,
@@ -687,6 +693,11 @@ async function runProgram(options: PythonRunOptions, interpreter: Interpreter, o
     return status.kind === 'Some' ? { kind: 'Exited', code: status.value } : { kind: 'Crashed', detail: describe(thrown) };
   } finally {
     running = false;
+    // The usual traceback may itself be what was interrupted. Report the
+    // reason directly to the capped stream, without calling back into Python.
+    const stop = watch.stop();
+    if (stop.kind === 'Some' && stop.value === 'Memory') output.diagnostic('MemoryError\n');
+    else if (watch.killed() || (stop.kind === 'Some' && stop.value === 'Time')) output.diagnostic('KeyboardInterrupt\n');
   }
 }
 

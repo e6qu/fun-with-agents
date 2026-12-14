@@ -13,13 +13,6 @@ export function sandboxNameProblem(name: string): Option<string> {
 }
 
 /**
- * The longest path a Unix-domain socket may have on Linux, the end byte not
- * counted. A longer one cannot be listened on, so a sandbox whose socket would
- * be longer is refused when it is made.
- */
-export const SOCKET_PATH_LIMIT = 107;
-
-/**
  * The settings of the realm a sandbox runs, fixed when it is made from the
  * configuration given then (12: sandbox parameters). A session joins only a
  * sandbox whose settings are those of its own configuration.
