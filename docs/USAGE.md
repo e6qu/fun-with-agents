@@ -11,6 +11,33 @@ specify them. [HARNESS.md](HARNESS.md) says how the parts fit together, and
 alias fwa='node packages/hosts/host-node/src/cli/cli.ts'
 ```
 
+## Setting policy
+
+The agent always works unattended, including in `chat`. There is no approval switch. Each call
+runs if policy allows it. A denial names the rule, and the agent can continue with other work.
+For a batch job, give `fwa run` its prompt on the command line and use its exit code.
+
+Set policy directly by editing the JSON file you pass to `--config`. Each role has tools and
+path permissions. The `egress` rules control network requests and `project.protectedPaths`
+protects specific files. Run `fwa policy --config <file>` to check the file and print the rules.
+
+You can also ask the agent to edit a copy. For example, with `ANTHROPIC_API_KEY` set in the
+environment, these commands prepare a configuration that makes `notes.txt` read-only for all roles.
+Keep secret values out of the copy. The example uses environment variable names.
+
+```bash
+mkdir policy
+cp examples/config.claude.json policy/config.json
+fwa import ./policy --config examples/config.claude.json --dir ./editing
+fwa run --config examples/config.claude.json --dir ./editing \
+  "In config.json add notes.txt to project.protectedPaths as ReadOnly for all roles. Leave everything else unchanged."
+fwa export --to ./policy --config examples/config.claude.json --dir ./editing
+fwa policy --config ./policy/config.json
+```
+
+Editing a workspace file leaves the running agent's permissions unchanged. Select the exported
+file for a new run with `fwa run --config ./policy/config.json --dir ./fresh "Write draft.txt"`.
+
 ## Running a session
 
 ```bash

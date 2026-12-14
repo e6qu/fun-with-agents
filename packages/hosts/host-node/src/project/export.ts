@@ -3,9 +3,9 @@
 // computes what git needs that the pure patch module cannot: the SHA-1 of a
 // git blob, and zlib's deflate for a binary file's literal.
 
-import { createHash } from 'node:crypto';
-import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, constants, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { MISSING_BLOB, err, filePatch, hashBytes, isNonEmpty, manifestChanges, ok, protectsPath, textOf } from '@fwa/core';
 import type { FilePair, LayerId, ProjectProtectedPath, Result, Sha256 } from '@fwa/core';
@@ -45,19 +45,36 @@ function writeAll(descriptor: number, bytes: Uint8Array): void {
 }
 
 /** A file beside `path` that is written, made durable and renamed over it: `path` is whole or as it was, never half written. */
-async function replaceFile<T>(path: string, write: (descriptor: number) => Promise<Result<T, string>>): Promise<Result<T, string>> {
-  const temporary = join(dirname(path), `.${basename(path)}.fwa-export`);
-  const descriptor = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o644);
-  let written: Result<T, string>;
+async function replaceFile<T>(path: string, write: (descriptor: number) => Promise<Result<T, string>>, mode?: number): Promise<Result<T, string>> {
+  // A project may already contain a file with any fixed temporary name. Never
+  // truncate one, and keep the name short even for a 255-byte destination.
+  const temporary = join(dirname(path), `.fwa-export-${randomUUID()}`);
+  const descriptor = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode === undefined ? 0o644 : 0o600);
+  let renamed = false;
   try {
-    written = await write(descriptor);
-    fsyncSync(descriptor);
+    let written: Result<T, string>;
+    try {
+      written = await write(descriptor);
+      if (!written.ok) return written;
+      if (mode !== undefined) fchmodSync(descriptor, mode & 0o777);
+      fsyncSync(descriptor);
+    } finally {
+      closeSync(descriptor);
+    }
+    renameSync(temporary, path);
+    renamed = true;
+    return written;
   } finally {
-    closeSync(descriptor);
+    if (!renamed) unlinkSync(temporary);
   }
-  if (written.ok) renameSync(temporary, path);
-  else unlinkSync(temporary);
-  return written;
+}
+
+/** A conversation can contain private tool results. Only its owner gets access. */
+export function exportConversation(path: string, text: string): Promise<Result<null, string>> {
+  return replaceFile(path, async (descriptor) => {
+    writeAll(descriptor, new TextEncoder().encode(text));
+    return ok(null);
+  }, 0o600);
 }
 
 /** What `project.protectedPaths` asks of an export (30.1). */
@@ -242,10 +259,11 @@ export async function exportTo(project: Project, directory: string, limits: Impo
     }
     mkdirSync(dirname(target), { recursive: true });
     const content = pair.after.value;
+    const previous = lstatSync(target, { throwIfNoEntry: false });
     await replaceFile(target, async (descriptor) => {
       writeAll(descriptor, content);
       return ok(null);
-    });
+    }, previous?.mode);
   });
   return written.ok ? ok({ files, hidden: checked.value, leftOut: [...leftOut.entries()].map(([path, why]) => `${path}: ${why}`) }) : written;
 }

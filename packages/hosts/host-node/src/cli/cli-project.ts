@@ -5,7 +5,6 @@
 // never does.
 
 import { createHash } from 'node:crypto';
-import { renameSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import process from 'node:process';
 import { err, fileDiff, ok, statLine, statSummary } from '@fwa/core';
@@ -13,7 +12,7 @@ import type { FileChange, Option, Result } from '@fwa/core';
 import { MAIN_AGENT } from '@fwa/runtime';
 import type { TurnView } from '@fwa/runtime';
 import { piSessionText } from '../interop/pi/pi-session.ts';
-import { exportGuard, exportPatch, exportTo } from '../project/export.ts';
+import { exportConversation, exportGuard, exportPatch, exportTo } from '../project/export.ts';
 import { hiddenPatterns, readListed, scanDirectory } from '../project/scan.ts';
 import type { NodeSession } from '../session/open-session.ts';
 
@@ -154,8 +153,8 @@ export async function projectCommand(opened: NodeSession, command: ProjectComman
       // pi works in the directory it is started in: the user's project, which this process runs in, and not the sandbox's.
       const text = piSessionText(id, process.cwd(), opened.session.read(MAIN_AGENT, 0, Number.MAX_SAFE_INTEGER));
       // Written whole or not at all, like a patch.
-      writeFileSync(`${command.file}.tmp`, text);
-      renameSync(`${command.file}.tmp`, command.file);
+      const written = await exportConversation(command.file, text);
+      if (!written.ok) return failed(written.error);
       process.stdout.write(`wrote the conversation as a pi session to ${command.file}\n`);
       return 0;
     }

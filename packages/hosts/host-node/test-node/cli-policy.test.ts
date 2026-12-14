@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -39,6 +39,57 @@ function fwa(line: readonly string[], options: { readonly script?: readonly unkn
 function parsed(file: string): ReturnType<typeof parseConfig> {
   return parseConfig(readFileSync(file, 'utf8'), nodeToolRegistry().descriptors);
 }
+
+test('Y1, Y2: the agent can prepare a policy for a later run and keep working unattended after a denial', () => {
+  const parent = tempDirectory('cli-unattended');
+  const project = join(parent, 'policy');
+  mkdirSync(project);
+  const next = join(project, 'config.json');
+  const original = readFileSync(CONFIG, 'utf8');
+  writeFileSync(next, original);
+  const session = ['--config', CONFIG, '--dir', join(parent, 'editing')];
+  const imported = fwa(['import', project, ...session]);
+  assert.equal(imported.status, 0, imported.stderr);
+
+  const before = '"protectedPaths": [';
+  const after = before + '{"pattern":"notes.txt","effect":"ReadOnly","roles":{"kind":"All"}},';
+  const edited = fwa(['run', ...session, 'Make notes.txt read-only for future runs in config.json, then write notes.txt.'], {
+    script: [
+      { tool: 'read_file', input: { path: 'config.json' } },
+      { tool: 'edit_file', input: { path: 'config.json', old_text: before, new_text: after } },
+      { tool: 'write_file', input: { path: 'notes.txt', content: 'original grants' } },
+      { text: 'Done.' },
+    ],
+  });
+  assert.equal(edited.status, 0, edited.stderr);
+  assert.equal(readFileSync(next, 'utf8'), original);
+  const exported = fwa(['export', '--to', project, ...session]);
+  assert.equal(exported.status, 0, exported.stderr);
+  assert.equal(readFileSync(next, 'utf8'), original.replace(before, after));
+  assert.equal(readFileSync(join(project, 'notes.txt'), 'utf8'), 'original grants');
+
+  const report = fwa(['policy', '--config', next]);
+  assert.equal(report.status, 0, report.stderr);
+  assert.match(report.stdout, /"notes\.txt": read-only for every role/);
+  const fresh = ['--config', next, '--dir', join(parent, 'fresh')];
+  const reimported = fwa(['import', project, ...fresh]);
+  assert.equal(reimported.status, 0, reimported.stderr);
+  // The helper closes stdin. Neither the refusal nor the allowed alternative needs an answer.
+  const ran = fwa(['run', ...fresh, 'Write notes.txt or, if protected, draft.txt.'], {
+    script: [
+      { tool: 'write_file', input: { path: 'notes.txt', content: 'forbidden' } },
+      { tool: 'write_file', input: { path: 'draft.txt', content: 'allowed' } },
+      { text: 'Done.' },
+    ],
+  });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.match(ran.stderr, /denied: \/workspace\/notes\.txt is read-only/);
+  assert.doesNotMatch(ran.stderr + ran.stdout, /approval|confirm|\[y\/n\]/i);
+  const result = fwa(['export', '--to', project, ...fresh]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(join(project, 'notes.txt'), 'utf8'), 'original grants');
+  assert.equal(readFileSync(join(project, 'draft.txt'), 'utf8'), 'allowed');
+});
 
 test('Y2, 30.7: `fwa policy` prints every role, every egress rule and every secret by id, and never the variable that holds a secret', () => {
   const ran = fwa(['policy', '--config', CONFIG]);

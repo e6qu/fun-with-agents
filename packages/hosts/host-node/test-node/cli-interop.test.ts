@@ -239,8 +239,15 @@ test('29.5, F3: `run --events jsonl` writes every event as a frame of the client
 
 /** `chat` at a terminal: `script` gives it a pseudo-terminal, and what is written here is typed there. */
 function atTerminal(t: TestContext, model: FakeModel, line: readonly string[]): { readonly type: (text: string) => void; readonly until: (text: string, count?: number) => Promise<void>; readonly output: () => string; readonly ended: Promise<number | null> } {
-  const command = [process.execPath, '--import', FAKE, CLI, ...line].join(' ');
-  const child = spawn('script', ['-qfec', command, '/dev/null'], { cwd: ROOT, env: environment(model), stdio: ['pipe', 'pipe', 'pipe'] });
+  const command = [process.execPath, '--import', FAKE, CLI, ...line];
+  // BSD script takes argv directly and needs a pipe, not Node's socket pair,
+  // for stdin. exec keeps its exit status and lets us stop it on test failure.
+  const mac = process.platform === 'darwin';
+  const args = mac
+    ? ['-c', 'exec /usr/bin/script -qF /dev/null "$@" < <(cat)', 'script', ...command]
+    : ['-qfec', command.map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(' '), '/dev/null'];
+  const child = spawn(mac ? '/bin/bash' : 'script', args, { cwd: ROOT, env: environment(model), stdio: ['pipe', 'pipe', 'pipe'] });
+  if (mac) child.once('exit', () => child.stdin.end());
   t.after(() => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   });
@@ -248,6 +255,9 @@ function atTerminal(t: TestContext, model: FakeModel, line: readonly string[]): 
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk: string) => {
     output += chunk;
+  });
+  child.stderr.on('data', (chunk: Buffer) => {
+    output += chunk.toString('utf8');
   });
   const ended = new Promise<number | null>((done) => child.once('close', done));
   const until = async (text: string, count = 1): Promise<void> => {

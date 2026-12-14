@@ -15,7 +15,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -146,6 +146,7 @@ test('29.5, F3: the session fwa export --pi-session writes is opened by pi 1.9.1
   await client.stop();
 
   const exported = join(directory, 'work.jsonl');
+  writeFileSync(`${exported}.tmp`, 'unrelated');
   const ran = spawnSync(process.execPath, ['--import', FAKE, CLI, 'export', '--pi-session', exported, '--config', CONFIG, '--dir', directory, '--session', 'work'], {
     cwd: ROOT,
     env: { PATH: process.env['PATH'] ?? '', ANTHROPIC_API_KEY: KEY, FWA_FAKE_MODEL: 'say' },
@@ -154,6 +155,8 @@ test('29.5, F3: the session fwa export --pi-session writes is opened by pi 1.9.1
   });
   assert.equal(ran.status, 0, ran.stderr);
   const written = readFileSync(exported, 'utf8');
+  assert.equal(statSync(exported).mode & 0o777, 0o600);
+  assert.equal(readFileSync(`${exported}.tmp`, 'utf8'), 'unrelated');
 
   // pi's library: the header is of the version pi writes, so it migrates nothing, and the context is the conversation.
   const piSessions = join(directory, 'pi-sessions');

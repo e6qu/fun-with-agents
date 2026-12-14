@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +20,7 @@ const pyodide = dirname(require.resolve('pyodide/package.json'));
 export const host = hostUnderTest();
 
 export function tempDirectory(name: string): string {
-  return mkdtempSync(join(tmpdir(), `fwa-${name}-`));
+  return realpathSync(mkdtempSync(join(tmpdir(), `fwa-${name}-`)));
 }
 
 export function workspaceOptions(directory: string, prelude: string, overrides: Partial<NodeWorkspaceOptions> = {}): NodeWorkspaceOptions {

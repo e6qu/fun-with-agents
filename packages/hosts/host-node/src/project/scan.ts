@@ -107,11 +107,13 @@ export function scanDirectory(directory: string, limits: ImportLimits, hidden: r
     }
     const names = readdirSync(dir).sort();
     for (const name of names) {
+      // In a linked worktree .git is a file containing a host path.
+      if (isGitName(name)) continue;
       const full = join(dir, name);
       const path = base === '' ? name : `${base}/${name}`;
       const stats = lstatSync(full);
       if (stats.isDirectory()) {
-        if (isGitName(name) || isIgnored(here, path, true)) continue;
+        if (isIgnored(here, path, true)) continue;
         if (isHidden(path)) {
           leftHidden.push(`${path}/`);
           continue;

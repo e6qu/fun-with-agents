@@ -27,18 +27,24 @@ function walk(directory: string, accept: (path: string) => boolean): string[] {
   return out;
 }
 
+/** Finder can leave .DS_Store at either level. Only directories are packages. */
+function directories(parent: string): string[] {
+  return readdirSync(parent, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules')
+    .map((entry) => entry.name)
+    .sort();
+}
+
 /** Each package's directory beneath `packages/`, as `<component>/<package>` (D53). */
-function packageDirectories(): string[] {
-  return readdirSync(join(repoRoot, 'packages'))
-    .sort()
-    .flatMap((component) => readdirSync(join(repoRoot, 'packages', component)).sort().map((name) => `${component}/${name}`));
+export function packageDirectories(root: string): string[] {
+  return directories(root).flatMap((component) => directories(join(root, component)).map((name) => `${component}/${name}`));
 }
 
 /** Each package's `src`, and the `test` of the pure packages (17.2, V11). */
-function readSources(): SourceFile[] {
+function readSources(paths: readonly string[]): SourceFile[] {
   const files: SourceFile[] = [];
   const suites = new Set(SUITES_IN_SELF);
-  for (const directory of packageDirectories()) {
+  for (const directory of paths) {
     for (const part of suites.has(directory) ? ['src', 'test'] : ['src']) {
       const source = join(repoRoot, 'packages', directory, part);
       try {
@@ -56,8 +62,8 @@ function readSources(): SourceFile[] {
   return files;
 }
 
-function packages(): { name: string; version: string }[] {
-  return packageDirectories().map((directory) => {
+function packages(paths: readonly string[]): { name: string; version: string }[] {
+  return paths.map((directory) => {
     const manifest: unknown = JSON.parse(readFileSync(join(repoRoot, 'packages', directory, 'package.json'), 'utf8'));
     const read = (key: string): string => (typeof manifest === 'object' && manifest !== null && key in manifest ? String(Reflect.get(manifest, key)) : '');
     return { name: read('name'), version: read('version') };
@@ -72,10 +78,11 @@ export function readSelfSources(host: string, commit: (repository: string) => Op
   const root: unknown = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
   const version = typeof root === 'object' && root !== null && 'version' in root && typeof root.version === 'string' ? root.version : '0.0.0';
   const found = commit(repoRoot);
+  const paths = packageDirectories(join(repoRoot, 'packages'));
   return {
     identity: { name: 'fun-with-agents', version, commit: found.kind === 'Some' ? found.value : 'unversioned', host },
-    packages: packages(),
-    sources: readSources(),
+    packages: packages(paths),
+    sources: readSources(paths),
     design: readFileSync(join(repoRoot, 'docs/DESIGN.md'), 'utf8'),
   };
 }

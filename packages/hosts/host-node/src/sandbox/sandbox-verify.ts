@@ -11,7 +11,7 @@
 // such file) shows nothing, and is reported as a failed check.
 
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fields, parseJson, string, tagged } from '@fwa/codec';
 import type { Config } from '@fwa/runtime';
@@ -102,6 +102,9 @@ function containedStart(host: RuntimeHost, realm: RealmOptions): ContainmentChec
  * `scratch`, an empty directory the caller removes afterwards.
  */
 export function verifyContainment(host: RuntimeHost, config: Config, configFile: string, scratch: string): readonly ContainmentCheck[] {
+  // Node resolves the probe's entry path under the permission model. A parent
+  // symlink such as macOS /var would need access outside the scratch directory.
+  scratch = realpathSync(scratch);
   const realm = realmFor(config, scratch);
   mkdirSync(join(scratch, 'workspace'), { recursive: true, mode: 0o700 });
   const secrets = [...new Set(config.secrets.names.map((entry) => entry.variable))];

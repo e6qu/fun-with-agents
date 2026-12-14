@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -158,6 +158,7 @@ test('PJ1: a symbolic link that leaves the directory refuses the import, and the
   assert.ok(!hop.ok && /hop-target is a symbolic link that leads out/.test(hop.error));
 
   const plain = join(parent, 'plain');
+  write(plain, '.git', 'gitdir: /host/repository/.git/worktrees/linked\n');
   write(plain, 'a.txt', 'a\n');
   write(plain, 'b.txt', 'bb\n');
   const files = scanDirectory(plain, { ...LIMITS, maxFiles: 1 }, GUARD.hidden);
@@ -167,12 +168,15 @@ test('PJ1: a symbolic link that leaves the directory refuses the import, and the
   const total = scanDirectory(plain, { ...LIMITS, maxTotalBytes: 4 }, GUARD.hidden);
   assert.ok(!total.ok && /more than project\.import\.maxTotalBytes \(4\)/.test(total.error));
   assert.ok(scanDirectory(plain, { ...LIMITS, maxFiles: 2, maxTotalBytes: 5 }, GUARD.hidden).ok);
+  assert.deepEqual(scanned(plain).entries.map((entry) => entry.path), ['a.txt', 'b.txt']);
 });
 
 test('PJ1: `diff` shows the changes since the import; the patch, binary files included, applies with `git apply`; `export --to` writes them and refuses a directory changed since', async () => {
   const parent = tempDirectory('export');
   const source = join(parent, 'repo');
   repository(source);
+  chmodSync(join(source, 'README.md'), 0o700);
+  write(source, '.README.md.fwa-export', 'unrelated file\n');
   const scripted = scriptedProvider('anthropic', [
     reply(
       // PJ5: an imported file is read before it is changed.
@@ -214,7 +218,9 @@ test('PJ1: `diff` shows the changes since the import; the patch, binary files in
     const copy = join(parent, 'copy');
     cpSync(source, copy, { recursive: true, verbatimSymlinks: true });
     const patch = join(parent, 'changes.patch');
+    write(parent, '.changes.patch.fwa-export', 'unrelated patch\n');
     const files = await exportPatch(opened.session.project, patch, GUARD);
+    assert.equal(readFileSync(join(parent, '.changes.patch.fwa-export'), 'utf8'), 'unrelated patch\n');
     assert.deepEqual(files, { ok: true, value: { files: 6, hidden: [], leftOut: [] } });
     assert.match(readFileSync(patch, 'utf8'), /GIT binary patch\nliteral 3\n/);
     git(copy, 'apply', '--check', patch);
@@ -227,6 +233,8 @@ test('PJ1: `diff` shows the changes since the import; the patch, binary files in
 
     // Written into the directory itself, the changes give what the patch gave; written again, nothing changes.
     assert.deepEqual(await exportTo(opened.session.project, source, LIMITS, GUARD), { ok: true, value: { files: 6, hidden: [], leftOut: [] } });
+    assert.equal(lstatSync(join(source, 'README.md')).mode & 0o777, 0o700);
+    assert.equal(readFileSync(join(source, '.README.md.fwa-export'), 'utf8'), 'unrelated file\n');
     assert.deepEqual(tree(source), tree(copy));
     assert.deepEqual(await exportTo(opened.session.project, source, LIMITS, GUARD), { ok: true, value: { files: 6, hidden: [], leftOut: [] } });
     assert.deepEqual(tree(source), tree(copy));
@@ -366,7 +374,9 @@ test('30.1: an export never writes into .git, in any spelling, nor a path the di
       `sub/.git/config: ${inGit}`,
     ]);
     assert.equal(readFileSync(join(source, 'notes.md'), 'utf8'), 'kept\n');
-    for (const absent of ['.git/commondir', '.git/x', '.GIT', 'sub', '.venv', 'cache.pyc']) assert.equal(existsSync(join(source, absent)), false, absent);
+    // On a case-insensitive volume .GIT already names the repository's .git.
+    assert.equal(readdirSync(source).includes('.GIT'), false);
+    for (const absent of ['.git/commondir', '.git/x', '.git/hooks/post-checkout', 'sub', '.venv', 'cache.pyc']) assert.equal(existsSync(join(source, absent)), false, absent);
     git(source, 'status', '--porcelain');
     assert.equal(existsSync(marker), false, 'git ran nothing the session wrote');
 

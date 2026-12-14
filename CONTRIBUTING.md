@@ -30,6 +30,17 @@ npm ci --ignore-scripts --prefix packages/hosts/host-wasmtime/toolchain
 pip install --require-hashes -r packages/hosts/host-wasmtime/host/requirements.txt
 ```
 
+For the Node suite on macOS or Linux, start with the locked install and a writable wheel cache.
+The portable suite needs no separate operating system account. Run it from a checkout with
+room for the temporary session databases (about 12 GiB on the macOS test machine).
+
+```bash
+pnpm install --frozen-lockfile
+export FWA_PYODIDE_WHEEL_CACHE="$PWD/.toolchains/wheels"
+bash scripts/fetch-test-wheels.sh
+pnpm run test:portable
+```
+
 `fetch-test-wheels.sh` caches the numpy, scipy and libopenblas wheels the Python tests install
 (`FWA_PYODIDE_WHEEL_CACHE` moves the cache). `fetch-otelcol.sh` puts the OpenTelemetry Collector
 `test:otel` runs in `/opt/toolchains/otelcol/v<version>` (`FWA_OTELCOL_CACHE` moves it), after
@@ -109,6 +120,7 @@ that imports `node:` anything needs an entry of its own, out of reach of the bun
 |---|---|---|
 | `pnpm run typecheck` | `tsc` over the Node code, and over the DOM code of the web client, the browser host, the design system, the site and the accessibility tests | `check` |
 | `pnpm run lint` | `scripts/check-core.ts`: the rules for pure code above | `check` |
+| `pnpm run test:portable` | The Node suite except `evaluator-local.test.ts`, which requires a dedicated user and a clean commit. The Linux job runs that test too. | `macos` |
 | `pnpm run test` | Every `test/` and `test-node/` file, on Node, four at a time. `FWA_EVALUATION_USER` names a user of its own that `sudo -n` reaches, which the `Local` evaluator's end-to-end test runs the candidate as (W4), such as one made by `sudo useradd --system --no-create-home --shell /usr/sbin/nologin fwa-candidate`; every process of that user is killed after each run | `check` |
 | `sha256sum --check` | The committed QuickJS and WASI tool binaries match their pins | `check` |
 | `pnpm run budgets` | The budgets of [DESIGN 3.8](docs/DESIGN.md#38-budgets) (below) | `check` |

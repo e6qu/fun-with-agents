@@ -10,16 +10,26 @@ version="$(node -p "JSON.parse(require('node:fs').readFileSync(process.argv[1], 
 cache="${FWA_PYODIDE_WHEEL_CACHE:-/opt/toolchains/pyodide-cache/v${version}}"
 mkdir -p "$cache"
 
+# Use the same digest implementation on macOS and Linux. Older macOS releases
+# lack sha256sum, and newer ones do not accept GNU's long check flags.
+matches_pin() {
+  node -e '
+    const hash = require("node:crypto").createHash("sha256");
+    process.stdin.on("data", chunk => hash.update(chunk));
+    process.stdin.on("end", () => { if (hash.digest("hex") !== process.argv[1]) process.exitCode = 1; });
+  ' "$2" < "$1"
+}
+
 fetch() { # file sha256
   local file="$1" expected="$2"
-  if [ -f "$cache/$file" ] && echo "$expected  $cache/$file" | sha256sum --check --quiet --status; then
+  if [ -f "$cache/$file" ] && matches_pin "$cache/$file" "$expected"; then
     return
   fi
   # Downloaded beside the cache and moved in only once it matches its hash, so an
   # interrupted or wrong download never stays in the cache under the wheel's name.
   rm -f "$cache/$file.part"
   curl --fail --silent --show-error --location --output "$cache/$file.part" "https://cdn.jsdelivr.net/pyodide/v${version}/full/$file"
-  if ! echo "$expected  $cache/$file.part" | sha256sum --check --quiet; then
+  if ! matches_pin "$cache/$file.part" "$expected"; then
     rm -f "$cache/$file.part"
     echo "$file does not match its pinned hash" >&2
     exit 1

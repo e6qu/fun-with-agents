@@ -3,7 +3,6 @@
 // and `test-deno/containment.test.ts`, each run by its own runtime only.
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { truncateSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -12,6 +11,8 @@ import type { ExecRequest, FsRequest, LayerId, ToolDescriptor } from '@fwa/core'
 import { generatePrelude } from '@fwa/codemode';
 import type { HostCallRequest } from '@fwa/ports';
 import { NodeWorkspace } from '../src/index.ts';
+import { realmLockFiles } from '../src/realm/realm-lock.ts';
+import { processLockHeld } from '../src/sandbox/process-lock.ts';
 import { tempDirectory, workspaceOptions } from './support.ts';
 
 function must<T>(result: { ok: true; value: T } | { ok: false }): T {
@@ -271,40 +272,53 @@ test('S7: a program that waits its turn has its whole time once it starts', asyn
   }
 });
 
+// Count each launch, even a process that ends before the replies arrive.
+// The workspace lock tells us independently whether a realm is still alive.
+async function countedWorkspace(name: string) {
+  const options = workspaceOptions(tempDirectory(name), prelude);
+  const lock = realmLockFiles(options.realm.database).lock;
+  let starts = 0;
+  const opened = await NodeWorkspace.open({
+    ...options,
+    host: {
+      ...options.host,
+      confinement: (realm) => {
+        starts++;
+        return options.host.confinement(realm);
+      },
+    },
+  });
+  return { ...opened, starts: () => starts, alive: () => processLockHeld(lock) };
+}
+
 test('requests made together after the realm ended are served by one new realm', async () => {
-  const other = tempDirectory('realm-restart');
-  const restarted = await NodeWorkspace.open(workspaceOptions(other, prelude));
-  const realms = (): number =>
-    spawnSync('ps', ['--ppid', String(process.pid), '-o', 'args='], { encoding: 'utf8' })
-      .stdout.split('\n')
-      .filter((line) => line.includes(other)).length;
+  const restarted = await countedWorkspace('realm-restart');
   try {
-    assert.equal(realms(), 1);
+    assert.equal(restarted.starts(), 1);
+    assert.ok(restarted.alive());
     await restarted.workspace.terminate();
+    assert.ok(!restarted.alive());
     const stat = () => restarted.workspace.fs({ kind: 'Stat', layer: restarted.root, path: path('/') });
     const replies = await Promise.all([stat(), stat(), stat()]);
     assert.deepEqual(replies.map((reply) => reply.kind), ['Statted', 'Statted', 'Statted']);
-    assert.equal(realms(), 1, 'one realm, not one per waiting request');
+    assert.equal(restarted.starts(), 2, 'one restart for all waiting requests');
+    assert.ok(restarted.alive());
   } finally {
     await restarted.workspace.terminate();
   }
 });
 
 test('K1: telling an ended realm to kill a program, or a result for one, starts no new realm', async () => {
-  const other = tempDirectory('realm-ended');
-  const ended = await NodeWorkspace.open(workspaceOptions(other, prelude));
-  const realms = (): number =>
-    spawnSync('ps', ['--ppid', String(process.pid), '-o', 'args='], { encoding: 'utf8' })
-      .stdout.split('\n')
-      .filter((line) => line.includes(other)).length;
+  const ended = await countedWorkspace('realm-ended');
   try {
     await ended.workspace.terminate();
-    assert.equal(realms(), 0);
+    assert.ok(!ended.alive());
     const execution = must(EffectId.parse(`main#${++execCounter}:exec`));
     ended.workspace.kill(execution, 'EndRealm');
     ended.workspace.hostReturn(execution, 0, 0, { kind: 'Returned', content: jsonPayload('"r"') });
     await new Promise((resolve) => setTimeout(resolve, 500));
-    assert.equal(realms(), 0, 'a realm that has ended runs no program to tell');
+    assert.equal(ended.starts(), 1, 'a realm that has ended runs no program to tell');
+    assert.ok(!ended.alive());
   } finally {
     await ended.workspace.terminate();
   }

@@ -3,10 +3,19 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import process from 'node:process';
+import { sandboxPaths } from '../src/sandbox/sandbox-paths.ts';
 import { none, some } from '@fwa/core';
 import { joinedNotice, rewoundByOther, rewoundBySelf, sandboxNameProblem, settingsDifferences } from '../src/sandbox/pure/sandbox-rules.ts';
 import { nextTurn } from '../src/sandbox/pure/turns.ts';
 import type { Waiting } from '../src/sandbox/pure/turns.ts';
+
+test('28: sandbox socket paths fit the host limit in UTF-8 bytes, including the directory', () => {
+  const limit = process.platform === 'darwin' ? 103 : 107;
+  const root = '/é' + 'x'.repeat(limit - 3 - '/a/socket'.length);
+  assert.equal(sandboxPaths(root, 'a').socket, `${root}/a/socket`);
+  assert.throws(() => sandboxPaths(root, 'ab'), new RegExp(`${limit + 1} bytes long, and the platform allows ${limit}`));
+});
 
 function order(waiting: readonly Waiting<string>[], ring: readonly string[]): string[] {
   const served: string[] = [];

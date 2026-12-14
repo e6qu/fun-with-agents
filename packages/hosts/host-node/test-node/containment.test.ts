@@ -76,6 +76,17 @@ console.log(JSON.stringify(out));`,
   assert.deepEqual(JSON.parse(result.stdout), { grader: 'denied', heldOut: 'denied', readme: 'denied', design: 'denied', examples: 'denied', git: 'denied', ownCode: 'ALLOWED' });
 });
 
+test('S6: a variable in the confined realm still prevents startup', () => {
+  const { realm } = workspaceOptions(tempDirectory('unexpected-env'), '');
+  const result = spawnSync(host.binary, [...host.confinement(realm), host.realmModule, JSON.stringify(realm)], {
+    env: { ...host.environment(realm), FWA_UNEXPECTED: 'sentinel' },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /"kind":"Fault","detail":"containment: the environment is not empty/);
+  assert.doesNotMatch(result.stdout + result.stderr, /sentinel/);
+});
+
 test('the realm refuses to start when it is not contained (S6)', async () => {
   const other = tempDirectory('uncontained');
   const options = workspaceOptions(other, '');
