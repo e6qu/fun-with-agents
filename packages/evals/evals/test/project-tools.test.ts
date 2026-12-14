@@ -161,6 +161,21 @@ test('PJ3: images sent with a message and read with read_file are logged by hash
   }
 });
 
+// These tests check compiler results. Each call loads TypeScript into a fresh
+// engine and a project check can exceed the example's 50 s on a busy runner.
+// Bound each call separately, with room for cleanup before the tool deadline.
+function compilerFixture() {
+  const fixture = JSON.parse(config);
+  fixture.typecheck.wallMs = 120_000;
+  fixture.deadlines.runTool = 130_000;
+  return fixture;
+}
+
+function compilerAnswer(result: string | undefined): string {
+  assert.ok(result !== undefined && result.startsWith('Ok: '), result ?? 'missing typecheck result');
+  return result.slice('Ok: '.length);
+}
+
 test('30.3: typecheck runs the compiler in the sandbox over named files or a tsconfig and returns its diagnostics as data', async () => {
   const tsconfig = JSON.stringify({ compilerOptions: { strict: true, target: 'es2022', module: 'esnext', moduleResolution: 'bundler' }, include: ['src'] });
   const scripted = scriptedProvider('anthropic', [
@@ -176,13 +191,12 @@ test('30.3: typecheck runs the compiler in the sandbox over named files or a tsc
     reply(call('c7', 'typecheck', { files: ['src/b.ts'] }), call('c8', 'typecheck', { files: ['bad.ts'], project: 'tsconfig.json' })),
     reply(say('Done.')),
   ]);
-  const opened = await open(tempDirectory('typecheck'), config, scripted.provider);
+  const opened = await open(tempDirectory('typecheck'), JSON.stringify(compilerFixture()), scripted.provider);
   try {
     opened.session.send('Check the types.', 'Next');
-    // Each check loads the compiler into a fresh engine, which takes seconds; on a busy machine, more.
-    await settled(opened, 240_000);
+    await settled(opened, 420_000);
     const results = toolResults(scripted.requests[5]!.items);
-    const answer = (result: string | undefined): unknown => JSON.parse((result ?? '').replace(/^Ok: /, ''));
+    const answer = (result: string | undefined): unknown => JSON.parse(compilerAnswer(result));
     assert.deepEqual(answer(results[5]), {
       passed: false,
       files: 1,
@@ -205,7 +219,7 @@ test('30.3: typecheck runs the compiler in the sandbox over named files or a tsc
 });
 
 test('30.3: typecheck keeps to the configured number of files and of diagnostics', async () => {
-  const limited = JSON.parse(config);
+  const limited = compilerFixture();
   limited.typecheck.maxFiles = 1;
   limited.typecheck.maxDiagnostics = 1;
   const scripted = scriptedProvider('anthropic', [
@@ -220,13 +234,13 @@ test('30.3: typecheck keeps to the configured number of files and of diagnostics
   const opened = await open(tempDirectory('typecheck-limits'), JSON.stringify(limited), scripted.provider);
   try {
     opened.session.send('Check the types.', 'Next');
-    await settled(opened);
+    await settled(opened, 300_000);
     const results = toolResults(scripted.requests[2]!.items);
     assert.equal(
       results[3],
       'Error: the check loads more source files than one check may (typecheck.maxFiles is 1); check fewer files, or a tsconfig that includes fewer',
     );
-    const two = JSON.parse((results[4] ?? '').replace(/^Ok: /, ''));
+    const two = JSON.parse(compilerAnswer(results[4]));
     assert.deepEqual([two.passed, two.errors, two.total, two.diagnostics.length], [false, 2, 2, 1], 'two errors counted, one shown');
   } finally {
     await opened.workspace.terminate();
