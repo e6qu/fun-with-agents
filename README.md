@@ -47,7 +47,8 @@ ANTHROPIC_API_KEY=... fwa run --config examples/config.claude.json --dir ./sessi
 
 The configuration names the environment variable each secret is read from; only the egress proxy
 reads it. `examples/` has further configurations: OpenAI, a small model, decision models,
-self-improvement and the browser.
+self-improvement and the browser. The [model setup guide](docs/USAGE.md#model-sources) covers
+Kimi Code, GLM, Qwen, MiniMax, Amazon Bedrock, Google Vertex AI, Azure OpenAI and custom proxies.
 
 ## Using the command line
 

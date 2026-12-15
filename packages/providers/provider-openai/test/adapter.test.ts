@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { CallId, Count, EffectId, MicroUsd, ModelName, TokenCount, ToolName, hashBytes, textPayload, toBase64, utf8Decode } from '@fwa/core';
 import type { ImageRef, ModelRequest, Payload, ToolInvocation } from '@fwa/core';
 import { fields, string } from '@fwa/codec';
-import { PLACEHOLDER_KEY, openaiProvider } from '../src/index.ts';
+import { PLACEHOLDER_KEY, chatProvider, openaiProvider } from '../src/index.ts';
 
 function must<T>(result: { ok: true; value: T } | { ok: false }): T {
   if (result.ok) return result.value;
@@ -353,4 +353,122 @@ test('P6: what the SDK hands back is read as the vendor\'s JSON; a malformed fie
     assert.equal(result.ok, false, path);
     if (!result.ok) assert.deepEqual([result.error.kind, result.error.kind === 'ResponseUnparseable' && result.error.path], ['ResponseUnparseable', path]);
   }
+});
+
+test('a Responses proxy gets its configured prefix and cannot see direct OpenAI reasoning', async () => {
+  const model = { ...request.model, provider: 'responses' as const, baseUrl: 'https://proxy.example.org/team/v1' };
+  const sent: Request[] = [];
+  const result = await openaiProvider('responses').call({ ...request, model }, context(async (input, init) => {
+    sent.push(new Request(input, init));
+    return replyWith({ ...finished, usage: { input_tokens: 120, output_tokens: 30 } });
+  }, [], []));
+  assert.ok(result.ok, JSON.stringify(result));
+  assert.equal(sent[0]?.url, model.baseUrl + '/responses');
+  assert.doesNotMatch(await sent[0]!.text(), /encrypted_content|rs_1/);
+  assert.equal(result.value.parts[0]?.kind, 'Reasoning');
+});
+
+const usage = { prompt_tokens: 120, completion_tokens: 30, prompt_tokens_details: { cached_tokens: 10 } };
+const fn = { type: 'function', id: 'tool_1', function: { name: 'read_file', arguments: '{"path":"b.txt"}' } };
+const signed = { ...fn, extra_content: { google: { thought_signature: 'opaque-signature' } } };
+const assistant = { role: 'assistant', content: 'Reading', tool_calls: [signed] };
+const answer = { choices: [{ finish_reason: 'tool_calls', message: assistant }], usage };
+
+function chatNetwork(seen: Seen[], answer: () => Response): typeof fetch {
+  return async (input, init) => {
+    const req = new Request(input, init);
+    seen.push({ url: req.url, body: JSON.parse(await req.text()), headers: req.headers });
+    return answer();
+  };
+}
+
+test('Bedrock, Vertex AI and Azure use Chat Completions with bounded output, usage, replay and tool results', async () => {
+  for (const [provider, baseUrl, id] of [
+    ['bedrock', 'https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1', 'openai.gpt-oss-120b-1:0'],
+    ['vertex', 'https://us-central1-aiplatform.googleapis.com/v1beta1/projects/demo/locations/us-central1/endpoints/openapi', 'google/gemini-2.5-flash'],
+    ['azure', 'https://my-resource.services.ai.azure.com/openai/v1', 'team-deployment'],
+  ] as const) {
+    const model = { ...request.model, model: must(ModelName.parse(id)), provider, baseUrl };
+    const seen: Seen[] = [];
+    const deltas: string[] = [];
+    const parsed: [string, string][] = [];
+    const invoke = context(chatNetwork(seen, () => Response.json(answer)), deltas, parsed);
+    const adapter = chatProvider(provider);
+    const result = await adapter.call({ ...request, model }, invoke);
+    assert.ok(result.ok, JSON.stringify(result));
+    assert.equal(seen[0]?.url, baseUrl + '/chat/completions');
+    assert.equal(seen[0]?.body['model'], id);
+    assert.equal(seen[0]?.headers.get('idempotency-key'), invoke.idempotencyKey);
+    assert.equal(seen[0]?.body[provider === 'vertex' ? 'max_tokens' : 'max_completion_tokens'], 8000);
+    assert.match(JSON.stringify(seen[0]?.body['messages']), /"role":"tool","tool_call_id":"call_1"/);
+    assert.doesNotMatch(JSON.stringify(seen[0]?.body), /rs_1|sig-1/);
+    assert.deepEqual(result.value.usage, { input: 110, output: 30, cacheRead: 10, cacheWrite: 0 });
+    assert.equal(result.value.stop.kind, 'ToolUse');
+    assert.deepEqual(parsed, [['read_file', '{"path":"b.txt"}']]);
+    assert.deepEqual(deltas, ['Reading']);
+    await adapter.call({ ...request, model, items: [{ kind: 'Assistant', message: result.value }] }, invoke);
+    assert.match(JSON.stringify(seen[1]?.body), /opaque-signature/);
+  }
+});
+
+function chatSse(): Response {
+  const chunks = [
+    { choices: [{ index: 0, delta: { role: 'assistant', content: 'One', reasoning_content: 'first' }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { content: ' two', reasoning_content: ' second' }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ ...fn, index: 0, function: { name: 'read_file', arguments: '{"path":' } }] }, finish_reason: null }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '"b.txt"}' } }] }, finish_reason: 'tool_calls' }] },
+    { choices: [], usage },
+  ];
+  const data = chunks.map((chunk) => 'data: ' + JSON.stringify({ id: 'chatcmpl-demo', object: 'chat.completion.chunk', created: 1, model: 'test', ...chunk }) + '\n\n').join('');
+  return new Response(data + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+}
+
+test('Qwen and compatible proxies stream text and assemble split tool calls, reasoning and final usage', async () => {
+  for (const [provider, baseUrl] of [
+    ['qwen', 'https://demo.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1'],
+    ['chat-completions', 'https://proxy.example.net/team/v1'],
+  ] as const) {
+    const model = { ...request.model, provider, baseUrl };
+    const seen: Seen[] = [];
+    const deltas: string[] = [];
+    const parsed: [string, string][] = [];
+    const invoke = context(chatNetwork(seen, chatSse), deltas, parsed);
+    const adapter = chatProvider(provider);
+    const result = await adapter.call({ ...request, model }, invoke);
+    assert.ok(result.ok, JSON.stringify(result));
+    assert.deepEqual(deltas, ['One', ' two']);
+    assert.equal(seen[0]?.url, baseUrl + '/chat/completions');
+    assert.equal(seen[0]?.body['stream'], true);
+    assert.deepEqual(seen[0]?.body['stream_options'], { include_usage: true });
+    assert.equal(seen[0]?.body['max_tokens'], 8000);
+    assert.deepEqual(parsed, [['read_file', '{"path":"b.txt"}']]);
+    assert.deepEqual(result.value.usage, { input: 110, output: 30, cacheRead: 10, cacheWrite: 0 });
+    const items = [{ kind: 'Assistant' as const, message: result.value }];
+    await adapter.call({ ...request, model, items }, invoke);
+    assert.match(JSON.stringify(seen[1]?.body), /first second/);
+    await adapter.call({ ...request, model: { ...model, baseUrl: 'https://other.example.net' }, items }, invoke);
+    assert.doesNotMatch(JSON.stringify(seen[2]?.body), /first second/);
+  }
+});
+
+test('Chat Completions never runs a truncated or refused tool call or accepts missing usage', async () => {
+  const model = { ...request.model, provider: 'azure' as const, baseUrl: 'https://demo.openai.azure.com/openai/v1' };
+  const parsed: [string, string][] = [];
+  const adapter = chatProvider('azure');
+  for (const finish_reason of ['length', 'content_filter']) {
+    const invoke = context(chatNetwork([], () => Response.json({ choices: [{ finish_reason, message: assistant }], usage })), [], parsed);
+    const result = await adapter.call({ ...request, model }, invoke);
+    assert.ok(result.ok);
+    assert.equal(result.value.stop.kind, finish_reason === 'length' ? 'MaxOutputTokens' : 'Refusal');
+    assert.ok(result.value.parts.some((part) => part.kind === 'ToolUse' && part.invocation.kind === 'Invalid'));
+  }
+  for (const malformed of [
+    { choices: answer.choices }, { ...answer, usage: { ...usage, prompt_tokens: -1 } }, { choices: [], usage },
+    { choices: [{ finish_reason: 'tool_calls', message: { ...assistant, role: 'user' } }], usage },
+    { choices: [{ finish_reason: 'tool_calls', message: { ...assistant, refusal: true } }], usage },
+  ]) {
+    const result = await adapter.call({ ...request, model }, context(chatNetwork([], () => Response.json(malformed)), [], parsed));
+    assert.ok(!result.ok && result.error.kind === 'ResponseUnparseable');
+  }
+  assert.deepEqual(parsed, []);
 });

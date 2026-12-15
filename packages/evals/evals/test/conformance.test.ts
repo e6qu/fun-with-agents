@@ -40,8 +40,8 @@ import {
   workspaceConformanceCases,
 } from '@fwa/runtime/conformance';
 import type { ConformanceCase, EgressWorld } from '@fwa/runtime/conformance';
-import { PLACEHOLDER_KEY as ANTHROPIC_PLACEHOLDER, anthropicProvider } from '@fwa/provider-anthropic';
-import { PLACEHOLDER_KEY as OPENAI_PLACEHOLDER, openaiProvider } from '@fwa/provider-openai';
+import { PLACEHOLDER_KEY as ANTHROPIC_PLACEHOLDER, messageProviders } from '@fwa/provider-anthropic';
+import { PLACEHOLDER_KEY as OPENAI_PLACEHOLDER, openaiProviders } from '@fwa/provider-openai';
 import { compileQuickJs, wasiToolPins } from '@fwa/wasm-tools';
 import { DEFAULT_EXAMPLE, HOSTED_DECISION_SERVICE, exampleConfig, exampleDecisionHooks } from '../src/index.ts';
 import { host, tempDirectory } from './support.ts';
@@ -215,8 +215,8 @@ run(
 );
 
 // The vendors' SDKs behind the port, as both command lines give them to the session.
-run('anthropicProvider', modelProviderConformanceCases(anthropicProvider(), ANTHROPIC_PLACEHOLDER));
-run('openaiProvider', modelProviderConformanceCases(openaiProvider(), OPENAI_PLACEHOLDER));
+for (const provider of messageProviders()) run(provider.name + 'Provider', modelProviderConformanceCases(provider, ANTHROPIC_PLACEHOLDER));
+for (const provider of openaiProviders()) run(provider.name + 'Provider', modelProviderConformanceCases(provider, OPENAI_PLACEHOLDER));
 
 // The workspace realm: a confined process of this runtime.
 

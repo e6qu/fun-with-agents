@@ -74,14 +74,14 @@ New chunks written for a one-line edit in mid-file:
   keep the refresh token that replaces it (`egress/test/chatgpt-sign-in.test.ts`,
   `host-node/test-node/cli-chatgpt.test.ts`, `host-node/test/chatgpt-protocol.test.ts`,
   `evals/test/chatgpt-config.test.ts`). Node host only.
-- **Claude and OpenAI** through their official SDKs.
-- **One live compatibility check on Node 26.14.0 on macOS** used a temporary provider that
-  routed the Anthropic SDK's Messages requests through the session's egress proxy to
-  [Kimi Code](https://www.kimi.com/en/help/kimi-code/membership-guide)
-  (`kimi-for-coding`) and [Z.ai](https://docs.z.ai/devpack/tool/others)
-  (`glm-5.3-flash`). Each made three successful calls, wrote a file with `write_file`,
-  read it with `read_file` and returned the expected text. The CLI's provider list is
-  unchanged. This check covered no other tools or models.
+- [Model sources](USAGE.md#model-sources) include direct Anthropic and OpenAI, Kimi Code, GLM,
+  MiniMax, Qwen, Bedrock, Vertex AI, Azure OpenAI and compatible proxies. The conformance suite
+  replays recorded responses for all sources. Cloud authentication uses supplied keys or tokens.
+- **Live CLI checks on Node 26 on macOS** used the built-in adapters for
+  [Kimi Code](https://www.kimi.com/en/help/kimi-code/membership-guide) (`kimi-for-coding`) and
+  [Z.ai](https://docs.z.ai/devpack/tool/others) (`glm-5.3-flash`). Each wrote `check.txt` with
+  `write_file`, read it with `read_file` and returned `FWA-42`. Neither session directory contained
+  the API key. The cloud and custom proxy checks used simulated services.
 - **`fwa policy --config <file>` (30.7, Y2)**, a pure function (`runtime/src/config/policy-report.ts`);
   `chat` and `serve` print its summary. Every denial names its rule or missing grant
   (`test-node/cli-policy.test.ts`).

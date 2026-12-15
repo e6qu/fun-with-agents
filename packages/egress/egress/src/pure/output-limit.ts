@@ -12,8 +12,11 @@
 // serves calls to any of them.
 
 import { absurd } from '@fwa/core';
-import type { Count, EgressParameters, ProviderName, RoleDefinition, RoleName } from '@fwa/core';
+import type { Count, EgressParameters, RoleDefinition, RoleName } from '@fwa/core';
 import { pathAllowed } from './rules.ts';
+
+// The external egress server exposes only these two fixed routes.
+type ProviderName = 'anthropic' | 'openai';
 
 /** Where each vendor answers, and the request field that bounds a call's output, which its API names. */
 export interface EdgeTarget {

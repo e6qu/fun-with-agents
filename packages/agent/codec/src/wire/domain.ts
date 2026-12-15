@@ -25,6 +25,10 @@ import {
   MicroUsd,
   Millis,
   ModelName,
+  MODEL_SOURCES,
+  modelEndpoint,
+  some,
+  none,
   Probability,
   RoleName,
   SecretId,
@@ -41,6 +45,7 @@ import {
   utf8Decode,
 } from '@fwa/core';
 import type {
+  Option,
   ProtectedRule,
   ProtectedZone,
   NodeProgress,
@@ -668,7 +673,7 @@ export const toolDescriptor: Codec<ToolDescriptor> = fields<ToolDescriptor>({
   loading: oneOf(['Upfront', 'Deferred']),
 });
 
-export const providerName = oneOf(['anthropic', 'openai']);
+export const providerName = oneOf(MODEL_SOURCES);
 
 const modelPricing: Codec<ModelPricing> = fields<ModelPricing>({
   inputPerMillion: microUsd,
@@ -677,13 +682,25 @@ const modelPricing: Codec<ModelPricing> = fields<ModelPricing>({
   cacheWritePerMillion: microUsd,
 });
 
-export const modelRef: Codec<ModelRef> = fields<ModelRef>({
+const modelFields = fields<Omit<ModelRef, 'baseUrl'> & { readonly baseUrl: Option<string> }>({
+  baseUrl: optional(string),
   provider: providerName,
   model: modelName,
   maxOutputTokens: count,
   effort: oneOf(['low', 'medium', 'high', 'xhigh', 'max']),
   pricing: modelPricing,
 });
+
+// Keep the original wire representation of direct models and old sessions.
+export const modelRef: Codec<ModelRef> = refine(
+  modelFields,
+  ({ baseUrl, ...model }) => {
+    const endpoint = modelEndpoint(model.provider, baseUrl.kind === 'Some' ? baseUrl.value : undefined);
+    if (!endpoint.ok) return endpoint;
+    return ok(baseUrl.kind === 'None' ? model : { ...model, baseUrl: endpoint.value.baseUrl });
+  },
+  (model: ModelRef) => ({ ...model, baseUrl: model.baseUrl === undefined ? none : some(model.baseUrl) }),
+);
 
 const modelUsage: Codec<ModelUsage> = fields<ModelUsage>({
   input: tokenCount,
