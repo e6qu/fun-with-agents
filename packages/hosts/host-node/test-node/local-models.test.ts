@@ -75,7 +75,12 @@ test('missing servers, legacy LM Studio, empty MLX cache and nonlocal URLs', asy
 
 test('real CLI discovers a loopback server and runs a keyless tool loop with a pinned session', async () => {
   const requests: string[] = [];
-  let chats = 0;
+  const offered: string[][] = [];
+  const calls = [
+    { name: 'write_file', arguments: '{"path":"local.txt","content":"ok"}' },
+    { name: 'tool_search', arguments: '{"query":"stat"}' },
+    { name: 'stat', arguments: '{"path":"local.txt"}' },
+  ];
   let receivedKey = false;
   let toolResult = '';
   const server = createServer(async (req, res) => {
@@ -87,13 +92,15 @@ test('real CLI discovers a loopback server and runs a keyless tool loop with a p
     if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'default_model', owned_by: 'puny-local-ai' }] }));
     const body = JSON.parse(Buffer.concat(chunks).toString());
     if (body.model !== 'default_model' || body.stream || body.max_tokens !== 2048) return res.writeHead(400).end();
-    const first = chats++ === 0;
-    if (!first) toolResult = JSON.stringify(body.messages);
-    const message = first ? { role: 'assistant', content: null, tool_calls: [
-      { id: 't1', type: 'function', function: { name: 'write_file', arguments: '{"path":"local.txt","content":"ok"}' } },
+    if (body.chat_template_kwargs?.enable_thinking !== false) return res.writeHead(400).end();
+    const next = calls[offered.length];
+    offered.push(body.tools.map((entry: { function: { name: string } }) => entry.function.name));
+    toolResult = JSON.stringify(body.messages);
+    const message = next ? { role: 'assistant', content: null, tool_calls: [
+      { id: 't' + offered.length, type: 'function', function: next },
     ] } : { role: 'assistant', content: 'LOCAL-OK' };
     return res.end(JSON.stringify({
-      choices: [{ finish_reason: first ? 'tool_calls' : 'stop', message }],
+      choices: [{ finish_reason: next ? 'tool_calls' : 'stop', message }],
       usage: { prompt_tokens: 31, completion_tokens: 6 },
     }));
   });
@@ -110,10 +117,15 @@ test('real CLI discovers a loopback server and runs a keyless tool loop with a p
     const reply = await run(['run', '--local', '--dir', dir, 'Write local.txt.']);
     assert.match(reply.stdout, /LOCAL-OK/);
     assert.match(toolResult, /added \/workspace\/local.txt/);
+    assert.match(toolResult, /2 bytes/);
+    const initial = ['edit_file', 'glob', 'grep', 'list_dir', 'read_file', 'shell', 'tool_search', 'write_file'];
+    assert.deepEqual(offered[0], initial);
+    assert.deepEqual(offered[2], [...initial, 'stat'].sort());
     const resumed = await run(['run', '--local', '--dir', dir, 'Are you there?']);
     assert.match(resumed.stdout, /LOCAL-OK/);
+    assert.ok(offered[4]?.includes('stat'));
     assert.equal(receivedKey, false);
-    assert.deepEqual(requests, ['GET /v1/models', ...Array(3).fill('POST /v1/chat/completions')]);
+    assert.deepEqual(requests, ['GET /v1/models', ...Array(5).fill('POST /v1/chat/completions')]);
   } finally {
     server.close();
   }

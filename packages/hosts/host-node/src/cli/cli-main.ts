@@ -123,6 +123,10 @@ function describe(event: AgentEvent): string | undefined {
     case 'compaction':
       return `~ context compacted at ${event.contextTokens} tokens`;
     case 'error':
+      if (event.error.kind === 'ModelFailed' && event.error.failure.kind === 'ResponseUnparseable') {
+        const { path, expected } = event.error.failure;
+        return `! error: ModelFailed (${path} expected ${expected})`;
+      }
       return `! error: ${event.error.kind}${
         event.error.kind === 'ModelFailed' && event.error.failure.kind === 'ProviderError'
           ? ` (${event.error.failure.status} ${event.error.failure.detail})`

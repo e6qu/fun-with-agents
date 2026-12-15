@@ -58,7 +58,7 @@ function messagesOf(request: ModelRequest, context: ModelCallContext): ChatCompl
         if (content || calls.length > 0) messages.push({
           role: 'assistant', content: content || null,
           ...(calls.length ? { tool_calls: calls } : {}),
-          ...(reasoning ? { [isLocalSource(request.model.provider) ? 'reasoning' : 'reasoning_content']: reasoning } : {}),
+          ...(reasoning ? { reasoning_content: reasoning } : {}),
         });
         break;
       }
@@ -148,6 +148,10 @@ export function chatProvider(name: ChatSource): ModelProvider {
         const tools = toolsOf(request).map(({ name, description, parameters }) => ({ type: 'function' as const, function: { name, description, parameters } }));
         const body = {
           model: request.model.model, messages: messagesOf(request, context),
+          // MLX forwards these options to the model's template. In a short
+          // context, keep the reply budget for the answer and tool calls.
+          ...((name === 'mlx' || name === 'puny') && request.model.effort === 'low'
+            ? { chat_template_kwargs: { enable_thinking: false } } : {}),
           ...(tools.length ? { tools } : {}),
           ...(name === 'azure' || name === 'bedrock' ? { max_completion_tokens: maximum } : { max_tokens: maximum }),
         };

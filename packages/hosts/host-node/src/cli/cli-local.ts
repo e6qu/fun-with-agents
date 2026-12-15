@@ -17,7 +17,7 @@ export function chooseLocal(servers: readonly LocalServer[], requested?: string)
     const model = requested === undefined ? models[0] : models.find((id) => id === requested);
     if (!model) continue;
     return JSON.stringify({
-      provider, model, baseUrl: `http://127.0.0.1:${port}/v1`, maxOutputTokens: 2048, effort: 'medium',
+      provider, model, baseUrl: `http://127.0.0.1:${port}/v1`, maxOutputTokens: 2048, effort: 'low',
       pricing: { inputPerMillion: 0, outputPerMillion: 0, cacheReadPerMillion: 0, cacheWritePerMillion: 0 },
     });
   }

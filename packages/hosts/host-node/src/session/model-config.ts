@@ -23,6 +23,11 @@ export function modelConfig(text: string, variable?: string, auth?: string): str
   rule.pathExact = path;
   if (isLocalSource(model.provider)) {
     if (variable || auth) throw new Error('Local model routes do not take credentials');
+    for (const role of config.roles) {
+      if (!role.tools.includes('tool_search')) role.tools.push('tool_search');
+      role.instructions += ' Use tool_search to load any missing tool by name or keyword before calling it.';
+    }
+    config.compaction.thresholdTokens = 4096;
     config.egress.bindings = [];
     config.secrets.names = [];
   } else {

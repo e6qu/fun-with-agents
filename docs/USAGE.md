@@ -73,9 +73,13 @@ fwa run --config local.json --dir ./chosen "Write a unit test."
 fwa local --provider puny --port 8081 --config > puny.json
 ```
 
-The generated configuration uses the same role and tool policy as the starter example.
-Edit the file to change policy, output limits or pricing. Local prices start at zero and the
-agent still counts tokens. Tool permissions, including separate package registry grants,
+The local starter keeps the example's tool grants and adds `tool_search` to each role.
+When every role uses a local model and has `tool_search`, the first request offers up to
+eight tools. The model can load the rest by exact name or keyword within its role's grants.
+The starter requests compaction at 4,096 tokens and limits replies to 2,048 tokens. For
+MLX and Puny, `effort: "low"` asks the model template to turn off thinking. Set another
+effort to use the template default. Edit the configuration to adjust policy, limits or
+pricing. Local prices start at zero and the agent still counts tokens. Tool permissions, including separate package registry grants,
 remain in effect. Choosing a local model does not make every tool offline.
 
 Trust the processes listening on these ports before sending them workspace data. Local
