@@ -311,3 +311,11 @@ export function parsedArguments<T>(parse: () => T): Result<T, string> {
     throw cause;
   }
 }
+
+export const LOCAL_USAGE = `local models on the Node host:
+  fwa local [--provider ollama|lmstudio|mlx|puny [--port N]] [--json | --config [--model ID]]
+  fwa run  --local --dir <session directory> <prompt>
+  fwa chat --local --dir <session directory>
+
+List running servers on 127.0.0.1. --config writes a complete keyless configuration
+to stdout. --local selects the first available model and pins it in the session.`;

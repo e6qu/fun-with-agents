@@ -49,9 +49,18 @@ function page(message: string): string {
  * listener, or a line the person pastes. A request that is not this
  * sign-in's callback is answered and ignored.
  */
-function awaitCallback(port: number, attempt: SignInAttempt, redirect: string, clientId: Option<string>): Promise<Result<Callback, string>> {
+function awaitCallback(port: number, attempt: SignInAttempt, redirect: string, clientId: Option<string>, url: string): Promise<Result<Callback, string>> {
   return new Promise((resolve) => {
     let server: Server | undefined;
+    // Publishing the address is a readiness signal to both browsers and
+    // automated clients. A failed bind still permits a pasted callback.
+    const announce = (listening: boolean): void => {
+      if (settled) return;
+      const how = listening
+        ? `Waiting for the browser on ${redirect}. If it runs on another machine, paste here the address it ends at.`
+        : 'Paste here the address the browser ends at.';
+      process.stdout.write(`Open this address in a browser, sign in to ChatGPT and allow ${APPLICATION_NAME} to use your plan:\n\n  ${url}\n\n${how}\n`);
+    };
     const lines = createInterface({ input: process.stdin, terminal: false });
     const timer = setTimeout(() => {
       done({ ok: false, error: `no answer from the browser within ${String(WAIT_MS / 60_000)} minutes` });
@@ -83,10 +92,13 @@ function awaitCallback(port: number, attempt: SignInAttempt, redirect: string, c
         return;
       }
       response.statusCode = 200;
+      // Let the browser receive its page before closing the connections.
+      response.once('close', () => done(parsed));
       response.end(page(parsed.value.kind === 'Code' ? 'Signed in. You can close this tab and return to the terminal.' : 'Sign-in cancelled. You can close this tab.'));
-      done(parsed);
     });
+    server.once('listening', () => announce(true));
     server.on('error', (cause) => {
+      if (!server?.listening) announce(false);
       process.stderr.write(`could not listen on 127.0.0.1:${String(port)} (${cause.message}); paste the address the browser ends at instead\n`);
       server = undefined;
     });
@@ -115,8 +127,7 @@ async function login(file: string, port: number): Promise<number> {
   const attempt = newAttempt();
   const redirect = redirectUri(port);
   const url = authorizationUrl({ attempt, hostId, clientId, redirectUri: redirect, applicationName: APPLICATION_NAME });
-  process.stdout.write(`Open this address in a browser, sign in to ChatGPT and allow ${APPLICATION_NAME} to use your plan:\n\n  ${url}\n\nWaiting for the browser on ${redirect}. If it runs on another machine, paste here the address it ends at.\n`);
-  const callback = await awaitCallback(port, attempt, redirect, clientId);
+  const callback = await awaitCallback(port, attempt, redirect, clientId, url);
   if (!callback.ok) throw new Error(callback.error);
   if (callback.value.kind === 'Denied') {
     process.stderr.write('the sign-in was cancelled in the browser; nothing was kept\n');

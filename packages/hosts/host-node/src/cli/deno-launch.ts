@@ -81,6 +81,7 @@ function sessionPermissions(): readonly string[] {
   // reason, as it does on Node, and needs nothing to do so.
   if (parsed.kind !== 'Line') return NOTHING;
   const line = parsed.line;
+  if (line.local) throw new Error('--local needs the Node host');
   const config = parseConfig(readFileSync(line.config, 'utf8'), nodeToolRegistry().descriptors);
   if (!config.ok) throw new Error(describeConfigError(config.error));
   // `serve` is given the one address it was told to listen on and the variable that holds its token; nothing else is.

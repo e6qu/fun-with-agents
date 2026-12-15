@@ -8,7 +8,7 @@
 // binding that names a minted credential has its token from the mint, which
 // the host gives every proxy it makes (24.3).
 
-import { absurd, concatBytes, credentialInputs, HANDED_OUT_MAX_LIFETIME_MS, HTTP_METHODS, isNonEmpty, MediaType, none, OCTET_STREAM, some } from '@fwa/core';
+import { absurd, concatBytes, credentialInputs, HANDED_OUT_MAX_LIFETIME_MS, HTTP_METHODS, isNonEmpty, LOCAL_PATH, LOCAL_SUFFIX, MediaType, none, OCTET_STREAM, some } from '@fwa/core';
 import type {
   EgressCaller,
   EgressDenial,
@@ -68,11 +68,13 @@ export interface EgressUsageSnapshot {
   readonly perRole: readonly { readonly role: RoleName; readonly usage: EgressUsage }[];
 }
 
-/** Every option is required; nothing has a default (principle 3). */
+/** Without a dedicated local transport the proxy refuses loopback model routes. */
 export interface EgressProxyOptions {
   readonly parameters: EgressParameters;
   readonly secrets: Secrets;
   readonly transport: Transport;
+  /** Only a host with explicit local model routes supplies this transport. */
+  readonly localModels?: Transport;
   /** Where minted credentials' tokens come from: the host's one mint, shared by every proxy it makes. */
   readonly mint: CredentialMint;
   /** The counters to continue from: zero for a new session, the logged totals after a recovery. */
@@ -603,6 +605,14 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
     if (decision.kind === 'Deny') {
       return refuse({ kind: 'NotSent', request, rule: decision.rule, refusal: { kind: 'Denied', denial: decision.denial } });
     }
+    const local = request.url.host.endsWith(LOCAL_SUFFIX);
+    const send = local ? options.localModels : transport;
+    if (!send || (local && (request.caller.kind !== 'Model' || redirectsFollowed !== 0 ||
+      request.method !== 'POST' || request.url.path !== LOCAL_PATH || request.url.query !== '' || decision.binding.kind !== 'None'))) {
+      return refuse({ kind: 'NotSent', request, rule: some(decision.rule), refusal: {
+        kind: 'Denied', denial: { kind: 'MalformedUrl', url: formatHttpsUrl(request.url), detail: 'local routes accept only direct, keyless model requests on supported hosts' },
+      } });
+    }
     // A minted credential's token is had only for a request that would be sent with it.
     const credential = decision.binding.kind === 'Some' ? credentialOf(decision.binding.value.secret) : undefined;
     let minted: Option<MintedToken> = none;
@@ -664,7 +674,7 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
     sending(recordHop(patterns, sent({ kind: 'TransportFailed', detail: 'the hop was sent and its end was not recorded' })));
     let response: TransportResponse;
     try {
-      response = await transport({
+      response = await send({
         url: formatHttpsUrl(request.url),
         method: request.method,
         headers,
@@ -691,7 +701,7 @@ export function createEgressProxy(options: EgressProxyOptions): StreamingEgressP
       return refuse(sent({ kind: 'Denied', denial: { kind: 'PartialResponse' } }));
     }
 
-    const redirect: RedirectStep = redirects === 'Follow' ? redirectStep(request, status, response.headers) : { kind: 'NotRedirect' };
+    const redirect: RedirectStep = !local && redirects === 'Follow' ? redirectStep(request, status, response.headers) : { kind: 'NotRedirect' };
     if (redirect.kind !== 'NotRedirect') {
       try {
         await response.body.cancel();

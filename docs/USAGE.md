@@ -38,6 +38,57 @@ fwa policy --config ./policy/config.json
 Editing a workspace file leaves the running agent's permissions unchanged. Select the exported
 file for a new run with `fwa run --config ./policy/config.json --dir ./fresh "Write draft.txt"`.
 
+## Local models
+
+The Node CLI on macOS and Linux can discover running servers. Start the server with a
+tool-capable model. Discovery only reads metadata. It never launches a server or downloads
+weights. A server may load the selected model when it receives the first prompt.
+
+```bash
+fwa local
+fwa local --json
+fwa run --local --dir ./local-session "Write hello.py and read it back."
+fwa chat --local --dir ./local-session
+```
+
+`--local` selects the first available model in the following order. It saves the provider,
+model ID and loopback address in `local-model.json` in the session directory. A resumed run
+keeps that selection. If no model is available, the command fails without asking for input
+or falling back to a hosted API. Regular `--config` sessions skip discovery.
+
+| Provider | Port | Discovery and selection |
+| --- | --- | --- |
+| [Ollama](https://docs.ollama.com/api/tags) (`ollama`) | 11434 | Lists local tags and prioritizes [running models](https://docs.ollama.com/api/ps). Skips entries marked remote or tagged as cloud models. |
+| [LM Studio](https://lmstudio.ai/docs/developer/rest/list) (`lmstudio`) | 1234 | Prefers loaded LLM instances, skips embeddings and models marked as lacking tool training. Falls back to the [OpenAI-compatible catalog](https://lmstudio.ai/docs/developer/openai-compat) on older servers. |
+| [MLX LM](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/server.py) (`mlx`) | 8080 | Start `mlx_lm.server --model <model>` on a supported host. The agent checks `/health` and uses `default_model` to avoid loading a different model from the cache listing. |
+| [puny-local-ai](https://github.com/e6qu/puny-local-ai) (`puny`) | 8081 | Start `./bin/serve-qwen` on Apple Silicon. The agent recognizes Puny's `default_model` entry in `/v1/models` and uses the guarded server directly. |
+
+To choose a provider, model or custom port, generate a configuration. With multiple models
+in the same group, IDs sort alphabetically. Use the ID printed by `fwa local`.
+
+```bash
+fwa local --provider ollama --model qwen3:8b --config > local.json
+fwa policy --config local.json
+fwa run --config local.json --dir ./chosen "Write a unit test."
+fwa local --provider puny --port 8081 --config > puny.json
+```
+
+The local starter keeps the example's tool grants and adds `tool_search` to each role.
+When every role uses a local model and has `tool_search`, the first request offers up to
+eight tools. The model can load the rest by exact name or keyword within its role's grants.
+The starter requests compaction at 4,096 tokens and limits replies to 2,048 tokens. For
+MLX and Puny, `effort: "low"` asks the model template to turn off thinking. Set another
+effort to use the template default. Edit the configuration to adjust policy, limits or
+pricing. Local prices start at zero and the agent still counts tokens. Tool permissions, including separate package registry grants,
+remain in effect. Choosing a local model does not make every tool offline.
+
+Trust the processes listening on these ports before sending them workspace data. Local
+inference uses keyless HTTP Chat Completions on `127.0.0.1` with a reported usage count.
+Only a direct model POST can use the configured route. The egress policy and logs call it
+`<provider>-<port>.fwa-local.invalid`. The host maps that name to loopback without DNS,
+proxy settings, redirects or API keys. Tools cannot use the route to contact the server.
+Servers requiring authentication need a separately configured HTTPS proxy.
+
 ## Model sources
 
 Each role and the reviewer can use a different model. For direct Anthropic and OpenAI access,
@@ -94,7 +145,7 @@ grant and credential binding together in the configuration.
 For example, to switch the example to Kimi Code, set `provider` to `kimi`, set `model` to
 `kimi-for-coding`, remove `baseUrl`, update the prices and regenerate with `KIMI_API_KEY bearer`.
 
-- Supply an HTTPS base URL with a lowercase DNS host on the default port. Keep credentials,
+- For remote models, supply an HTTPS base URL with a lowercase DNS host on the default port. Keep credentials,
   query strings and fragments out of it. The session log records model addresses.
 - `bearer` sends an Authorization bearer token. `api-key` and `x-api-key` send the raw key in
   the named header. For Bedrock use a Bedrock API key. For Vertex AI or Microsoft Entra, have

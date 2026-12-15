@@ -669,3 +669,30 @@ test('a proxy is not created from parameters or counters it cannot work with', (
     /names role coder twice/,
   );
 });
+
+test('loopback model routes require an initial keyless model POST and never follow redirects', async () => {
+  const local = 'puny-8081.fwa-local.invalid';
+  const endpoint = 'https://' + local + '/v1/chat/completions';
+  const upstream = 'https://api.github.com/repos/acme/app';
+  const fake = fakeTransport(() => ({ status: 307, headers: [{ name: 'location', value: upstream }] }));
+  const remote = fakeTransport(() => ({ status: 307, headers: [{ name: 'location', value: endpoint }] }));
+  const rules = [rule('local', local, ['GET', 'POST'], '/'), rule('remote', 'api.github.com', ['POST'], '/')];
+  const options = { parameters: parameters({ rules, bindings: [] }), secrets, transport: remote.transport, mint: noMint, initialUsage: NO_USAGE, handedOut: [] };
+  const proxy = createEgressProxy({ ...options, localModels: fake.transport });
+  const tool = request('POST', endpoint);
+  assert.equal(caller.kind, 'Tool');
+  const model = { ...tool, caller: { ...caller, kind: 'Model' as const } };
+  assert.equal((await createEgressProxy(options).request(model, never)).kind, 'Denied');
+  const bound = createEgressProxy({ ...options, localModels: fake.transport,
+    parameters: parameters({ rules, bindings: [{ ...githubBinding, hosts: [host(local)] }] }) });
+  assert.equal((await bound.request(model, never)).kind, 'Denied');
+  for (const attempt of [tool, { ...model, method: 'GET' as const }, { ...model, url: request('POST', endpoint + '?x=1').url },
+    { ...model, url: request('POST', upstream).url }]) {
+    assert.equal((await proxy.request(attempt, never)).kind, 'Denied');
+  }
+  assert.equal(fake.sent.length, 0);
+  assert.equal(remote.sent.length, 1);
+  await proxy.request(model, never);
+  assert.equal(fake.sent.length, 1);
+  assert.equal(remote.sent.length, 1);
+});

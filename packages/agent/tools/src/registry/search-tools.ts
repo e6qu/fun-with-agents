@@ -36,7 +36,7 @@ export function matchDeferredTools(manifest: readonly ToolDescriptor[], query: s
 }
 
 /** `manifest` is every other tool of the host: the search covers those among them that are deferred. */
-export function toolSearch(manifest: readonly ToolDescriptor[]): CoreTool {
+export function toolSearch(manifest: readonly ToolDescriptor[], preferExact = false): CoreTool {
   return coreTool<SearchInput>(
     describe(
       'tool_search',
@@ -46,7 +46,11 @@ export function toolSearch(manifest: readonly ToolDescriptor[]): CoreTool {
     fields<SearchInput>({ query: string }, { query: 'Words to look for, such as a server name or what the tool does.' }),
     (input, _context, tool) => {
       if (wordsOf(input.query).length === 0) return err('query: give at least one word');
-      return ok({ kind: 'LoadTools', tool, query: input.query, tools: matchDeferredTools(manifest, input.query) });
+      const matches = matchDeferredTools(manifest, input.query);
+      // A local model looking up "stat" should not have to load every tool
+      // whose description happens to include "state" in the same turn.
+      const exact = preferExact ? matches.find((name) => name === input.query.trim()) : undefined;
+      return ok({ kind: 'LoadTools', tool, query: input.query, tools: exact === undefined ? matches : [exact] });
     },
   );
 }

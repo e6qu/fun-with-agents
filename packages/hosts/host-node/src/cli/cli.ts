@@ -9,7 +9,7 @@ import { egressCommand } from './cli-egress.ts';
 import { mcpCommand } from './cli-mcp.ts';
 import { relay } from './cli-relay.ts';
 import { serve } from './cli-serve.ts';
-import { INTEROP_USAGE, LOGIN_USAGE, RELAY_USAGE, SERVE_USAGE } from './usage.ts';
+import { INTEROP_USAGE, LOCAL_USAGE, LOGIN_USAGE, RELAY_USAGE, SERVE_USAGE } from './usage.ts';
 import { nodeHost } from '../hosts/node-host.ts';
 
 function exitWith(running: Promise<number>): void {
@@ -22,7 +22,9 @@ function exitWith(running: Promise<number>): void {
   );
 }
 
-if (process.argv[2] === 'mcp') {
+if (process.argv[2] === 'local') {
+  exitWith(import('./cli-local.ts').then(({ localCommand }) => localCommand(process.argv.slice(3))));
+} else if (process.argv[2] === 'mcp') {
   // Serves another agent over standard input and output (29.3): nothing but the protocol is written to standard output.
   exitWith(mcpCommand(nodeHost(), { kind: 'Node', binary: process.execPath }, process.argv.slice(3)));
 } else if (process.argv[2] === 'rpc' || process.argv[2] === 'acp') {
@@ -49,5 +51,5 @@ if (process.argv[2] === 'mcp') {
   exitWith(relay(process.argv.slice(3)));
 } else {
   // A `Local` evaluator's harness is a Node program: it runs on this same binary.
-  runCli(nodeHost(), { kind: 'Serves', usage: `${SERVE_USAGE}\n\n${RELAY_USAGE}\n\n${INTEROP_USAGE}\n\n${LOGIN_USAGE}`, serve }, { kind: 'Node', binary: process.execPath });
+  runCli(nodeHost(), { kind: 'Serves', usage: `${SERVE_USAGE}\n\n${RELAY_USAGE}\n\n${INTEROP_USAGE}\n\n${LOGIN_USAGE}\n\n${LOCAL_USAGE}`, serve }, { kind: 'Node', binary: process.execPath });
 }

@@ -11,7 +11,7 @@
 // The recordings are of the vendors' wire formats, as their documentation and
 // the adapters' own tests give them. No request leaves the process.
 
-import { CallId, Count, EffectId, MicroUsd, ModelName, TokenCount, ToolName, modelApi, textPayload } from '@fwa/core';
+import { CallId, Count, EffectId, MicroUsd, ModelName, TokenCount, ToolName, isLocalSource, modelApi, textPayload } from '@fwa/core';
 import type { ModelRequest, Payload, ProviderName, ToolInvocation } from '@fwa/core';
 import type { ModelCallContext, ModelProvider } from '@fwa/ports';
 import { branded, caseList, check, equal, fail, text } from './expect.ts';
@@ -125,7 +125,7 @@ function recordingFor(provider: ProviderName): Recording {
     case 'ChatCompletions': {
       const streaming = provider === 'qwen' || provider === 'chat-completions';
       return {
-        ...RECORDINGS.openai, endpoint: COMPATIBLE_BASE + '/chat/completions',
+        ...RECORDINGS.openai, endpoint: isLocalSource(provider) ? `https://${provider}-10400.fwa-local.invalid/v1/chat/completions` : COMPATIBLE_BASE + '/chat/completions',
         turn: () => chatTurn(streaming, 'tool_calls'), cut: () => chatTurn(streaming, 'length'),
       };
     }
@@ -138,8 +138,8 @@ function requestFor(provider: ProviderName): ModelRequest {
   return {
     model: {
       provider,
-      ...(provider === 'anthropic' || provider === 'openai' ? {} : { baseUrl: COMPATIBLE_BASE }),
-      model: branded(ModelName.parse, provider === 'anthropic' ? 'claude-opus-5-5' : 'gpt-test'),
+      ...(provider === 'anthropic' || provider === 'openai' ? {} : { baseUrl: isLocalSource(provider) ? 'http://127.0.0.1:10400/v1' : COMPATIBLE_BASE }),
+      model: branded(ModelName.parse, provider === 'anthropic' ? 'claude-opus-5-5' : isLocalSource(provider) ? 'default_model' : 'gpt-test'),
       maxOutputTokens: branded(Count.parse, 8000),
       effort: 'medium',
       pricing: { inputPerMillion: usd(1), outputPerMillion: usd(1), cacheReadPerMillion: usd(1), cacheWritePerMillion: usd(1) },

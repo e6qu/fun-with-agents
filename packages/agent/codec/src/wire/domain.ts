@@ -697,6 +697,12 @@ export const modelRef: Codec<ModelRef> = refine(
   ({ baseUrl, ...model }) => {
     const endpoint = modelEndpoint(model.provider, baseUrl.kind === 'Some' ? baseUrl.value : undefined);
     if (!endpoint.ok) return endpoint;
+    if ((model.provider === 'mlx' || model.provider === 'puny') && model.model !== 'default_model') {
+      return err({ brand: 'ModelName', expected: 'default_model for an active MLX server', found: model.model });
+    }
+    if (model.provider === 'ollama' && /[:-]cloud$/i.test(model.model)) {
+      return err({ brand: 'ModelName', expected: 'a local Ollama model', found: model.model });
+    }
     return ok(baseUrl.kind === 'None' ? model : { ...model, baseUrl: endpoint.value.baseUrl });
   },
   (model: ModelRef) => ({ ...model, baseUrl: model.baseUrl === undefined ? none : some(model.baseUrl) }),

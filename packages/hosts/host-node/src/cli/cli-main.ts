@@ -11,11 +11,11 @@ import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { client, parseJson } from '@fwa/codec';
-import { decisionsReport, describeDecisionFailure, describeDenial, err, none, ok, renderDecisionsReport, some, userLine, utf8Decode } from '@fwa/core';
+import { decisionsReport, describeDecisionFailure, describeDenial, err, isLocalSource, none, ok, renderDecisionsReport, some, userLine, utf8Decode } from '@fwa/core';
 import type { AgentEvent, DecisionRecord, ModelRef, Option, Priority, Result, StopReason, WorkspaceMove } from '@fwa/core';
 import { messageProviders } from '@fwa/provider-anthropic';
-import { openaiProviders } from '@fwa/provider-openai';
-import { MAIN_AGENT, chooseModel, expandUserCommand, modelChoiceName } from '@fwa/runtime';
+import { localProviders, openaiProviders } from '@fwa/provider-openai';
+import { MAIN_AGENT, chooseModel, expandUserCommand, modelChoiceName, policySummary } from '@fwa/runtime';
 import type { SessionNotice } from '@fwa/runtime';
 import { DECISIONS_USAGE, parseDecisionsCommand, renderDecisions } from './decisions-command.ts';
 import { noticeTurnEnd } from './turn-end.ts';
@@ -23,7 +23,6 @@ import { INTERRUPTED, NONCONFORMING_ANSWER, POLICY_USAGE, SANDBOX_USAGE, USAGE, 
 import { answerProblem, exitCodeOf, promptWithSchema, readAnswerSchema, readGoal } from './run-outcome.ts';
 import type { AnswerSchema } from './run-outcome.ts';
 import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
-import { policyHeader } from './cli-policy.ts';
 import { configuredEvaluation } from '../evaluation/evaluators.ts';
 import type { HarnessLauncher } from '../evaluation/local.ts';
 import { parseNodeSessionConfig } from '../session/node-config.ts';
@@ -124,6 +123,10 @@ function describe(event: AgentEvent): string | undefined {
     case 'compaction':
       return `~ context compacted at ${event.contextTokens} tokens`;
     case 'error':
+      if (event.error.kind === 'ModelFailed' && event.error.failure.kind === 'ResponseUnparseable') {
+        const { path, expected } = event.error.failure;
+        return `! error: ModelFailed (${path} expected ${expected})`;
+      }
       return `! error: ${event.error.kind}${
         event.error.kind === 'ModelFailed' && event.error.failure.kind === 'ProviderError'
           ? ` (${event.error.failure.status} ${event.error.failure.detail})`
@@ -161,17 +164,25 @@ export async function openForCommandLine(
   sandbox: Option<NamedSandbox>,
   notify: (notice: SessionNotice) => void,
   trace: boolean,
+  local = false,
 ): Promise<NodeSession> {
-  const configText = readFileSync(configFile, 'utf8');
+  if (local && host.name !== 'node') throw new Error('--local needs the Node host');
+  const configText = local ? await (await import('./cli-local.ts')).localSessionConfig(directory) : readFileSync(configFile, 'utf8');
+  const config = parseNodeSessionConfig(configText);
+  const models = [...config.roles.map((role) => role.model), config.reviewer];
+  const loopback = host.name === 'node' && models.some((model) => isLocalSource(model.provider))
+    ? { localModels: (await import('../session/local-models.ts')).localModelTransport(models) }
+    : {};
   const options: NodeSessionOptions = {
+    ...loopback,
     host,
     directory,
     session: 'main',
     configText,
     environment: process.env,
     fetch: globalThis.fetch,
-    providers: [...messageProviders(), ...openaiProviders()],
-    evaluation: configuredEvaluation(parseNodeSessionConfig(configText), { harness, environment: process.env, now: () => Date.now() }),
+    providers: [...messageProviders(), ...openaiProviders(), ...(host.name === 'node' ? localProviders() : [])],
+    evaluation: configuredEvaluation(config, { harness, environment: process.env, now: () => Date.now() }),
     telemetry: stderrTelemetry((text) => process.stderr.write(text), trace),
     notify,
   };
@@ -181,6 +192,7 @@ export async function openForCommandLine(
 type SessionCommand = 'run' | 'chat' | 'log' | 'record' | 'records' | 'decisions';
 
 interface LineBase {
+  readonly local?: boolean;
   readonly config: string;
   /** The session's directory: `--dir`, or with `--session <name>`, the directory of that name in it. */
   readonly directory: string;
@@ -323,6 +335,7 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
       options: {
         help: { type: 'boolean', short: 'h' },
         config: { type: 'string' },
+        local: { type: 'boolean' },
         dir: { type: 'string' },
         session: { type: 'string' },
         sandbox: { type: 'string' },
@@ -352,7 +365,8 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
   const known = word === 'serve' ? some<'serve' | SessionCommand | ProjectWord>('serve') : project.kind === 'Some' ? project : sessionCommand(word);
   if (known.kind === 'None') return wrong(`there is no command "${word}"`);
   const command = known.value;
-  if (values.config === undefined) return wrong(`\`${command}\` needs --config <file>`);
+  if (values.local && (values.config !== undefined || (command !== 'run' && command !== 'chat'))) return wrong('--local is for run or chat without --config');
+  if (values.config === undefined && !values.local) return wrong(`\`${command}\` needs --config <file>`);
   if (values.dir === undefined) return wrong(`\`${command}\` needs --dir <session directory>`);
   // Checked before it is joined to the directory: a name such as `../x` would name a session outside it.
   if (values.session !== undefined) {
@@ -375,7 +389,8 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
     if (problem.kind === 'Some') return wrong(problem.value);
   }
   const base: LineBase = {
-    config: values.config,
+    config: values.config ?? '',
+    ...(values.local ? { local: true } : {}),
     directory: values.session === undefined ? values.dir : join(values.dir, values.session),
     sandbox: !home && values.sandbox !== undefined && values.sandboxes !== undefined ? some({ name: values.sandbox, sandboxes: values.sandboxes }) : none,
     trace: values.trace === true,
@@ -643,7 +658,7 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     }
   };
 
-  const opened = await openForCommandLine(host, harness, line.config, line.directory, line.sandbox, notify, line.trace);
+  const opened = await openForCommandLine(host, harness, line.config, line.directory, line.sandbox, notify, line.trace, line.local);
   const finish = async (code: number): Promise<number> => {
     await opened.workspace.terminate();
     return code;
@@ -768,7 +783,7 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
   }
 
   // Y2: whoever chats sees first what the agent may do without asking.
-  process.stderr.write(policyHeader(line.config));
+  process.stderr.write(policySummary(opened.config).join('\n') + '\n');
   // At a terminal a line typed while a turn runs goes into it at once (steering). Input that is not a terminal is a
   // script: each line waits for the turn before it to end, as if typed after it.
   const live = process.stdin.isTTY === true;

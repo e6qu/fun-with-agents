@@ -5,7 +5,7 @@
 // the build is made of, from files on Node and Deno, from the app origin in
 // the browser. Nothing here touches a file, a process or the network.
 
-import { OFFLOAD_DIRECTORY, SessionId, WorkspacePath, none, some } from '@fwa/core';
+import { OFFLOAD_DIRECTORY, SessionId, WorkspacePath, isLocalSource, none, some } from '@fwa/core';
 import type { Identity, LayerId, Option } from '@fwa/core';
 import { generatePrelude, generateStubs } from '@fwa/codemode';
 import type { EgressProxy, RecoveredEgress } from '@fwa/egress';
@@ -67,14 +67,19 @@ export function hostToolRegistry(profile: HostProfile = RUN_TIME_PROFILE): ToolR
  * those its mode provides and no others (X10): in `off`, none exists for any
  * role, in the registry, the manifest, the stubs or the search.
  */
-function sessionRegistry(remote: readonly BuiltinTool<SessionToolHost>[], selfImprovement: readonly string[], profile: HostProfile): ToolRegistry<SessionToolHost> {
+function sessionRegistry(remote: readonly BuiltinTool<SessionToolHost>[], selfImprovement: readonly string[], profile: HostProfile, compact = false): ToolRegistry<SessionToolHost> {
   const typecheck = profile.typecheck;
   const own = ownTools()
     .filter((tool) => !SELF_IMPROVEMENT_TOOL_NAMES.includes(tool.descriptor.name) || selfImprovement.includes(tool.descriptor.name))
     .filter((tool) => !withheld(profile).includes(tool.descriptor.name))
     .map((tool) => (tool.descriptor.name === typecheckTool.descriptor.name && typecheck.kind === 'NotOnThisHost' ? typecheckRefused(typecheck.reason) : tool));
-  const tools: BuiltinTool<SessionToolHost>[] = [...own, ...remote];
-  return createRegistry<SessionToolHost>([...tools, toolSearch(tools.map((tool) => tool.descriptor))]);
+  // Local models may have an 8K window. Keep the grants unchanged and let
+  // tool_search load the larger definitions only when they are needed.
+  const upfront = ['read_file', 'write_file', 'edit_file', 'list_dir', 'glob', 'grep', 'shell'];
+  const builtins = compact ? own.map((tool): BuiltinTool<SessionToolHost> =>
+    upfront.includes(tool.descriptor.name) ? tool : { ...tool, descriptor: { ...tool.descriptor, loading: 'Deferred' } }) : own;
+  const tools: BuiltinTool<SessionToolHost>[] = [...builtins, ...remote];
+  return createRegistry<SessionToolHost>([...tools, toolSearch(tools.map((tool) => tool.descriptor), compact)]);
 }
 
 /**
@@ -284,7 +289,11 @@ async function agentSide(options: AssembleOptions, identity: Identity, programHo
   // A reopened session continues against the budgets it had already used (E9), and with the tokens it handed out known (E4.2).
   const recorded = recordedEgress(store, config);
   const egress = options.egress({ usage: withCatalogueUsage(recorded.usage, listed), handedOut: recorded.handedOut }, traces);
-  const tools = sessionRegistry(mcpTools(await remoteTools(config, store, egress, identity), { name: identity.name, version: identity.version }), selfImprovementToolNames(config.selfImprovement.mode), options.profile);
+  const compact = config.roles.every((role) => isLocalSource(role.model.provider) && role.tools.some((name) => name === 'tool_search'));
+  const tools = sessionRegistry(
+    mcpTools(await remoteTools(config, store, egress, identity), { name: identity.name, version: identity.version }),
+    selfImprovementToolNames(config.selfImprovement.mode), options.profile, compact,
+  );
 
   const documents: DocumentFile[] = [{ name: 'DESIGN.md', text: options.self.design }];
   const manifest = buildManifest({
