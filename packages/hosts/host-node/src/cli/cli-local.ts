@@ -1,15 +1,17 @@
 // Discovery is an explicit CLI operation, outside any session. An unattended
 // session pins the result so changes in catalog order never redirect a resume.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
-import { isLocalSource } from '@fwa/core';
-import { parseJson, wire } from '@fwa/codec';
+import { isLocalSource, modelEndpoint } from '@fwa/core';
+import { wire } from '@fwa/codec';
+import { parseSelection, readSelection, saveSelection } from '../session/local-selection.ts';
 import { discoverLocal } from '../session/local-models.ts';
 import type { LocalServer } from '../session/local-models.ts';
 import { modelConfig } from '../session/model-config.ts';
 import { makePrivateDirectory } from '../session/private-directory.ts';
+import { holdSessionDirectory } from '../session/session-lock.ts';
 import { LOCAL_USAGE } from './usage.ts';
 
 export function chooseLocal(servers: readonly LocalServer[], requested?: string): string {
@@ -24,23 +26,38 @@ export function chooseLocal(servers: readonly LocalServer[], requested?: string)
   throw new Error('No matching local model. Start a local server with a model and check "fwa local".');
 }
 
-export async function localSessionConfig(directory: string, discover: () => Promise<LocalServer[]> = discoverLocal): Promise<string> {
-  const file = join(directory, 'local-model.json');
-  let selection: string;
-  const pinned = existsSync(file);
-  if (pinned) {
-    selection = readFileSync(file, 'utf8');
-  } else {
-    if (existsSync(join(directory, 'session.sqlite'))) throw new Error('This session has no local model selection. Use its original --config.');
-    selection = chooseLocal(await discover());
+function requireNewSession(directory: string): void {
+  if (existsSync(join(directory, 'session.sqlite'))) {
+    throw new Error('This session has no local model selection. Use its original --config.');
   }
-  const parsed = parseJson(wire.modelRef, selection);
-  if (!parsed.ok || !isLocalSource(parsed.value.provider)) throw new Error('Invalid local model selection');
-  const config = modelConfig(selection);
+}
+
+export async function localSessionConfig(directory: string, discover: typeof discoverLocal = discoverLocal): Promise<string> {
+  const pinned = readSelection(directory);
+  if (!pinned) requireNewSession(directory);
+  const selection = pinned ?? parseSelection(chooseLocal(await discover()));
+  const { provider, model, baseUrl } = selection;
+  const endpoint = modelEndpoint(provider, baseUrl);
+  if (!isLocalSource(provider) || !endpoint.ok || endpoint.value.localPort === undefined) throw new Error('Invalid local model selection');
+  if (pinned) {
+    // A server can be replaced, or an Ollama tag can become a cloud alias.
+    // Check just the pinned endpoint before sending it any conversation.
+    const port = endpoint.value.localPort;
+    const servers = await discover(provider, port);
+    if (!servers.some((server) => server.provider === provider && server.port === port && server.models.some((name) => name === model))) {
+      throw new Error(`Pinned local model ${provider}/${model} is unavailable at ${endpoint.value.baseUrl}. Restore it or start a new session.`);
+    }
+  }
+  const config = modelConfig(wire.modelRef.encode(selection));
   makePrivateDirectory(directory);
-  if (!pinned) writeFileSync(file, selection + '\n', { flag: 'wx', mode: 0o600 });
-  const { provider, model, baseUrl } = parsed.value;
-  process.stderr.write(`Local model ${provider}/${model} at ${baseUrl}\n`);
+  if (!pinned) {
+    // A configured session could have claimed the directory during discovery.
+    // Keep the normal session lock through openSession.
+    holdSessionDirectory(directory);
+    requireNewSession(directory);
+    saveSelection(directory, selection);
+  }
+  process.stderr.write(`Local model ${provider}/${model} at ${endpoint.value.baseUrl}\n`);
   return config;
 }
 

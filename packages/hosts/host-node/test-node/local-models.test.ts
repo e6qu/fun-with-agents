@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
@@ -11,6 +11,7 @@ import { modelEndpoint } from '@fwa/core';
 import { chooseLocal, localSessionConfig } from '../src/cli/cli-local.ts';
 import { discoverLocal } from '../src/session/local-models.ts';
 import { modelConfig } from '../src/session/model-config.ts';
+import { letGoOfSessionDirectory } from '../src/session/session-lock.ts';
 import { tempDirectory } from '../test/support.ts';
 
 const cli = resolve(import.meta.dirname, '../src/cli/cli.ts');
@@ -31,7 +32,7 @@ test('metadata discovery prefers loaded models, skips remote and embedding entri
   const servers = await discoverLocal(undefined, undefined, async (port, path) => {
     const key = String(port) + path;
     assert.ok(fixtures.has(key), key);
-    return { json: fixtures.get(key), server: '' };
+    return { json: fixtures.get(key), server: port === 8080 ? 'BaseHTTP/0.6 Python/3' : '' };
   });
   assert.deepEqual(servers, [
     { provider: 'ollama', port: 11434, models: ['z:4b', 'a'] },
@@ -58,7 +59,7 @@ test('missing servers, legacy LM Studio, empty MLX cache and nonlocal URLs', asy
   await assert.rejects(discoverLocal('mlx', 65536));
   const lm = await discoverLocal('lmstudio', 3030, async (_, path) => path === '/v1/models' ? { json: { data: [{ id: 'test' }] }, server: '' } : undefined);
   assert.deepEqual(lm, [{ provider: 'lmstudio', port: 3030, models: ['test'] }]);
-  const mlx = await discoverLocal('mlx', 3030, async (_, path) => path === '/health' ? { json: { status: 'ok' }, server: 'BaseHTTP/0.6 Python/3' } : undefined);
+  const mlx = await discoverLocal('mlx', 3030, async (_, path) => ({ json: path === '/health' ? { status: 'ok' } : undefined, server: 'BaseHTTP/0.6 Python/3' }));
   assert.equal(mlx[0]?.models[0], 'default_model');
   for (const url of ['http://example.org:8080/v1', 'http://127.0.0.1:8888/other', 'http://127.0.0.1:80/v1?destination=x', 'http://localhost:0/v1', 'http://localhost:65536/v1', 'http://localhost@evil.example:8080/v1']) {
     assert.equal(modelEndpoint('mlx', url).ok, false);
@@ -111,8 +112,10 @@ test('real CLI discovers a loopback server and runs a keyless tool loop with a p
     assert.ok(address && typeof address !== 'string');
     const { stdout } = await run(['local', '--provider', 'puny', '--port', String(address.port), '--config']);
     const config = JSON.parse(stdout);
-    const dir = tempDirectory('local-cli');
+    const sessions = tempDirectory('local-cli');
+    const dir = join(sessions, 'work');
     const generated = await localSessionConfig(dir, async () => [{ provider: 'puny', port: address.port, models: ['default_model'] }]);
+    letGoOfSessionDirectory(dir);
     assert.deepEqual(JSON.parse(generated), config);
     const reply = await run(['run', '--local', '--dir', dir, 'Write local.txt.']);
     assert.match(reply.stdout, /LOCAL-OK/);
@@ -124,9 +127,95 @@ test('real CLI discovers a loopback server and runs a keyless tool loop with a p
     const resumed = await run(['run', '--local', '--dir', dir, 'Are you there?']);
     assert.match(resumed.stdout, /LOCAL-OK/);
     assert.ok(offered[4]?.includes('stat'));
+    await run(['sessions', 'fork', 'work', 'copy', '--dir', sessions]);
+    const fork = join(sessions, 'copy');
+    assert.equal(statSync(fork).mode & 0o077, 0);
+    assert.equal(statSync(join(fork, 'workspace')).mode & 0o077, 0);
+    assert.equal(statSync(join(fork, 'local-model.json')).mode & 0o077, 0);
+    assert.deepEqual(JSON.parse(readFileSync(join(fork, 'local-model.json'), 'utf8')), config.roles[0].model);
+    const continued = await run(['run', '--local', '--dir', fork, 'Continue in the copy.']);
+    assert.match(continued.stdout, /LOCAL-OK/);
+    writeFileSync(join(fork, 'local-model.json'), 'broken');
+    await assert.rejects(run(['sessions', 'fork', 'copy', 'corrupt', '--dir', sessions]), /Invalid local model selection/);
+    assert.equal(existsSync(join(sessions, 'corrupt')), false);
     assert.equal(receivedKey, false);
-    assert.deepEqual(requests, ['GET /v1/models', ...Array(5).fill('POST /v1/chat/completions')]);
+    const catalog = 'GET /v1/models';
+    const turn = 'POST /v1/chat/completions';
+    assert.deepEqual(requests, [catalog, catalog, turn, turn, turn, turn, catalog, turn, catalog, turn]);
   } finally {
     server.close();
   }
+});
+
+test('unrelated health endpoints and an explicitly different provider cannot claim a model', async () => {
+  const unrelated = async (_port: number, path: string) => path === '/health' ? { json: { status: 'ok' }, server: 'BaseHTTP/0.6 Python/3' } : undefined;
+  assert.deepEqual(await discoverLocal('mlx', 8080, unrelated), []);
+  const puny = async () => ({ json: { data: [{ id: 'default_model', owned_by: 'puny-local-ai' }] }, server: '' });
+  assert.deepEqual(await discoverLocal('mlx', 8081, puny), []);
+  assert.deepEqual(await discoverLocal('lmstudio', 8081, puny), []);
+  const mlx = async (_port: number, path: string) => ({ json: path === '/health' ? { status: 'ok' } : { object: 'list', data: [{ id: 'cached' }] }, server: 'BaseHTTP/0.6 Python/3' });
+  assert.deepEqual(await discoverLocal('puny', 8080, mlx), []);
+  assert.deepEqual(await discoverLocal('lmstudio', 8080, mlx), []);
+  assert.deepEqual(await discoverLocal(undefined, undefined, (port, path) => port === 1234 ? mlx(port, path) : Promise.resolve(undefined)),
+    [{ provider: 'mlx', port: 1234, models: ['default_model'] }]);
+});
+
+test('catalogs skip incompatible models even when loaded and tolerate legacy metadata', async () => {
+  const ollama = await discoverLocal('ollama', undefined, async (_, path) => ({
+    json: { models: path === '/api/ps' ? [{ name: 'embed' }] : [
+      { name: 'embed', capabilities: ['embedding'] }, { name: 'image', capabilities: ['image'] },
+      { name: 'text-only', capabilities: ['completion'] }, { name: 'legacy' },
+      { name: 'coder', capabilities: ['completion', 'tools'] },
+    ] }, server: '',
+  }));
+  assert.deepEqual(ollama[0]?.models, ['coder', 'legacy']);
+  const studio = await discoverLocal('lmstudio', undefined, async (_, path) => path === '/v1/models' ? {
+    json: { data: [{ id: 'embed', type: 'embedding' }, { id: 'decision', type: 'decision' }, { id: 'llm' }] }, server: '',
+  } : undefined);
+  assert.deepEqual(studio[0]?.models, ['llm']);
+});
+
+test('a symlink cannot supply the pinned model and a missing pin never starts discovery on resume', async () => {
+  const dir = tempDirectory('local-pin');
+  const pin = join(dir, 'local-model.json');
+  writeFileSync(join(dir, 'other'), chooseLocal([{ provider: 'puny', port: 8081, models: ['default_model'] }]));
+  symlinkSync('other', pin);
+  await assert.rejects(localSessionConfig(dir, async () => assert.fail('unexpected discovery')), /local model selection/);
+  const old = tempDirectory('local-old');
+  writeFileSync(join(old, 'session.sqlite'), '');
+  await assert.rejects(localSessionConfig(old, async () => assert.fail('unexpected discovery')), /original --config/);
+  assert.equal(existsSync(join(old, 'local-model.json')), false);
+});
+
+test('resume checks only the pinned address and refuses a cloud alias without replacing the pin', async () => {
+  const dir = tempDirectory('local-recheck');
+  const pin = join(dir, 'local-model.json');
+  const selection = { provider: 'ollama' as const, port: 10101, models: ['my-model'] };
+  const initial = await localSessionConfig(dir, async () => [selection]);
+  const before = readFileSync(pin, 'utf8');
+  const visited: string[] = [];
+  await assert.rejects(localSessionConfig(dir, (provider, port) => discoverLocal(provider, port, async (address, path) => {
+    visited.push(String(address) + path);
+    return { server: '', json: { models: [{ name: 'other' }, { name: 'my-model', remote_host: 'cloud' }] } };
+  })), /Pinned local model ollama\/my-model is unavailable/);
+  assert.deepEqual(visited.sort(), ['10101/api/ps', '10101/api/tags']);
+  assert.equal(readFileSync(pin, 'utf8'), before);
+  assert.equal(await localSessionConfig(dir, async () => [{ ...selection, models: ['other', 'my-model'] }]), initial);
+  letGoOfSessionDirectory(dir);
+});
+
+test('discovery cannot overwrite a concurrent selection or attach one to a newly created configured session', async () => {
+  const dir = tempDirectory('local-race');
+  const start = (model: string) => localSessionConfig(dir, async () => [{ provider: 'ollama', port: 11434, models: [model] }]);
+  const results = await Promise.allSettled([start('first'), start('second')]);
+  assert.deepEqual(results.map((result) => result.status), ['fulfilled', 'rejected']);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'local-model.json'), 'utf8')).model, 'first');
+  letGoOfSessionDirectory(dir);
+  const configured = tempDirectory('local-concurrent');
+  await assert.rejects(localSessionConfig(configured, async () => {
+    writeFileSync(join(configured, 'session.sqlite'), '');
+    return [{ provider: 'ollama', port: 11434, models: ['other'] }];
+  }), /original --config/);
+  assert.equal(existsSync(join(configured, 'local-model.json')), false);
+  letGoOfSessionDirectory(configured);
 });
