@@ -9,6 +9,8 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -106,21 +108,32 @@ test('24.4: a sign-in that is missing, open to others, issued another client ID 
   assert.match(within.stderr, /is inside .*four; keep it where no session can reach it/);
 });
 
-test('24.4: `login chatgpt` signs in through the loopback callback, keeps only the refresh token, and prints the client ID to configure', async () => {
+for (const busy of [false, true]) test(`24.4: ChatGPT sign-in through ${busy ? 'paste when the port is busy' : 'the loopback callback'} keeps only the refresh token and prints the client ID`, async (t) => {
   const parent = tempDirectory('chatgpt-login');
   const file = join(parent, 'keys', 'chatgpt-sign-in.json');
-  const port = 20_000 + (process.pid % 20_000);
+  const reservation = createServer().listen(0, '127.0.0.1');
+  t.after(() => { if (reservation.listening) reservation.close(); });
+  await once(reservation, 'listening');
+  const bound = reservation.address();
+  assert.ok(bound && typeof bound !== 'string');
+  const port = bound.port;
+  if (!busy) await new Promise<void>((done) => reservation.close(() => done()));
   const child = spawn(process.execPath, ['--import', FAKE, CLI, 'login', 'chatgpt', '--sign-in', file, '--port', String(port)], {
     cwd: root,
     env: { PATH: process.env['PATH'] ?? '', FWA_FAKE_CHATGPT_CLIENT: CLIENT_ID },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
+  t.after(() => { if (child.exitCode === null) child.kill(); });
   let stdout = '';
   let stderr = '';
   child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString('utf8')));
   child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString('utf8')));
-  const exited = new Promise<number | null>((done) => child.on('exit', done));
-  for (let waited = 0; !stdout.includes('Waiting for the browser') && waited < 30_000; waited += 50) await new Promise((wait) => setTimeout(wait, 50));
+  const exited = new Promise<number | null>((done) => child.on('close', done));
+  const ready = busy ? 'Paste here the address' : 'Waiting for the browser';
+  while (!stdout.includes(ready) && !child.stdout.readableEnded) {
+    await once(child.stdout, 'data', { signal: AbortSignal.timeout(30_000) });
+  }
+  assert.ok(stdout.includes(ready), stderr);
   const address = /https:\/\/auth\.openai\.com\/api\/accounts\/authorize\?\S+/.exec(stdout)?.[0];
   assert.ok(address !== undefined, stdout + stderr);
   const asked = new URL(address).searchParams;
@@ -134,12 +147,18 @@ test('24.4: `login chatgpt` signs in through the loopback callback, keeps only t
   const state = asked.get('state') ?? '';
   const nonce = asked.get('nonce') ?? '';
 
-  // Another sign-in's return is turned away, and the listener goes on waiting.
-  const stray = await fetch(`http://127.0.0.1:${String(port)}/auth/callback?code=code-x&state=not-this-one&client_id=${CLIENT_ID}`);
-  assert.equal(stray.status, 400);
-  // The browser comes back as OpenAI sends it: with the code, the state and the client ID it issued.
-  const back = await fetch(`http://127.0.0.1:${String(port)}/auth/callback?code=code-${nonce}&state=${state}&client_id=${CLIENT_ID}`);
-  assert.equal(back.status, 200);
+  const callback = `http://127.0.0.1:${port}/auth/callback?code=code-${nonce}&state=${state}&client_id=${CLIENT_ID}`;
+  if (busy) {
+    assert.doesNotMatch(stdout, /Waiting for the browser/);
+    child.stdin.end(callback + '\n');
+  } else {
+    // Another sign-in's return is turned away, and the listener goes on waiting.
+    const stray = await fetch(`http://127.0.0.1:${port}/auth/callback?code=code-x&state=not-this-one&client_id=${CLIENT_ID}`);
+    assert.equal(stray.status, 400);
+    const back = await fetch(callback);
+    assert.equal(back.status, 200);
+    assert.match(await back.text(), /Signed in/);
+  }
   assert.equal(await exited, 0, stderr);
   assert.match(stdout, /Signed in as person@example\.com/);
   assert.match(stdout, new RegExp(`Client ID: ${CLIENT_ID}`));
