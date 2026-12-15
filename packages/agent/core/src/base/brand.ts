@@ -88,7 +88,7 @@ export type SecretId = Brand<string, 'SecretId'>;
 export const SecretId = stringBrand('SecretId', /^[A-Za-z][A-Za-z0-9_-]{0,63}$/, 'a secret id');
 
 export type ModelName = Brand<string, 'ModelName'>;
-export const ModelName = stringBrand('ModelName', /^[A-Za-z0-9][A-Za-z0-9_.:\/-]{0,127}$/, 'a model name');
+export const ModelName = stringBrand('ModelName', /^[A-Za-z0-9][A-Za-z0-9_.:@\/-]{0,127}$/, 'a model name');
 
 export type Sha256 = Brand<string, 'Sha256'>;
 export const Sha256 = stringBrand('Sha256', /^[0-9a-f]{64}$/, '64 lower-case hex digits');

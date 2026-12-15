@@ -15,6 +15,7 @@ import { none, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import type { client } from '@fwa/codec';
 import { createCredentialMint, createEgressProxy, fetchTransport, signalRedactor } from '@fwa/egress';
+import type { Transport } from '@fwa/egress';
 import { checkSignIns, nodeSecretStore } from '../sign-in/sign-in-store.ts';
 import { openNodeSqlStore } from '@fwa/facts/node';
 import { MAIN_AGENT, RealmClient } from '@fwa/runtime';
@@ -53,6 +54,8 @@ export interface NodeSessionOptions {
   readonly environment: { readonly [name: string]: string | undefined };
   /** The network transport under the egress proxy. Nothing else in the agent opens a connection (E1). */
   readonly fetch: typeof fetch;
+  /** An explicit loopback transport for keyless model calls on the Node CLI. */
+  readonly localModels?: Transport;
   readonly providers: readonly ModelProvider[];
   /**
    * Where the session's signals also go, besides its signal files (design
@@ -203,7 +206,10 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
     store,
     facts: factStore.value,
     egress: (recovered) => {
-      const proxy = createEgressProxy({ parameters: config.egress, secrets, transport, mint, initialUsage: recovered.usage, handedOut: recovered.handedOut });
+      const proxy = createEgressProxy({
+        parameters: config.egress, secrets, transport, mint, initialUsage: recovered.usage, handedOut: recovered.handedOut,
+        ...(options.localModels ? { localModels: options.localModels } : {}),
+      });
       // In a named sandbox the other sessions' tokens are looked for too, and this one's are passed to them (E4.2).
       return tokens.kind === 'Some' ? tokens.value.through(proxy, recovered.handedOut) : proxy;
     },

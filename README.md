@@ -50,6 +50,10 @@ reads it. `examples/` has further configurations: OpenAI, a small model, decisio
 self-improvement and the browser. The [model setup guide](docs/USAGE.md#model-sources) covers
 Kimi Code, GLM, Qwen, MiniMax, Amazon Bedrock, Google Vertex AI, Azure OpenAI and custom proxies.
 
+For a [local model](docs/USAGE.md#local-models), start Ollama, LM Studio, MLX LM or
+puny-local-ai, then run `fwa local` to see the available models. Use
+`fwa run --local --dir ./local-session "Write hello.py"` to select one automatically.
+
 ## Using the command line
 
 `fwa help` lists every command and its options. [docs/USAGE.md](docs/USAGE.md) covers them all: the

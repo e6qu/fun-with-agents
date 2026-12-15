@@ -77,6 +77,9 @@ New chunks written for a one-line edit in mid-file:
 - [Model sources](USAGE.md#model-sources) include direct Anthropic and OpenAI, Kimi Code, GLM,
   MiniMax, Qwen, Bedrock, Vertex AI, Azure OpenAI and compatible proxies. The conformance suite
   replays recorded responses for all sources. Cloud authentication uses supplied keys or tokens.
+- [Local models](USAGE.md#local-models) on the Node CLI include Ollama, LM Studio,
+  MLX LM and puny-local-ai. Tests use metadata fixtures and a temporary loopback server
+  for a keyless tool call and session resumption.
 - **Live CLI checks on Node 26 on macOS** used the built-in adapters for
   [Kimi Code](https://www.kimi.com/en/help/kimi-code/membership-guide) (`kimi-for-coding`) and
   [Z.ai](https://docs.z.ai/devpack/tool/others) (`glm-5.3-flash`). Each wrote `check.txt` with

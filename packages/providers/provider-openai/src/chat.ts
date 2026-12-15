@@ -1,12 +1,16 @@
 // Chat Completions for compatible model services. Requests are stateless,
 // including the per-call reasoning metadata required by some tool models.
 import type { ChatCompletionMessageParam, ChatCompletionMessageFunctionToolCall } from 'openai/resources/chat/completions';
-import { CallId, err, jsonPayload, modelEndpoint, ok, toBase64 } from '@fwa/core';
+import { CallId, LOCAL_SOURCES, err, isLocalSource, jsonPayload, modelEndpoint, ok, toBase64 } from '@fwa/core';
 import type { AssistantMessage, AssistantPart, CHAT_SOURCES, ImageRef, ModelFailure, ModelRequest, Result, StopCause } from '@fwa/core';
 import type { ModelCallContext, ModelProvider } from '@fwa/ports';
 import { CUT_OFF, REFUSED, failureOf, isRecord, sdk, textOf, toolsOf, unparseable, usageOf } from './common.ts';
 
-type ChatSource = (typeof CHAT_SOURCES)[number];
+type ChatSource = (typeof CHAT_SOURCES)[number] | (typeof LOCAL_SOURCES)[number];
+
+export function localProviders(): ModelProvider[] {
+  return LOCAL_SOURCES.map(chatProvider);
+}
 
 function messagesOf(request: ModelRequest, context: ModelCallContext): ChatCompletionMessageParam[] {
   const messages: ChatCompletionMessageParam[] = [{ role: 'system', content: request.system }];
@@ -54,7 +58,7 @@ function messagesOf(request: ModelRequest, context: ModelCallContext): ChatCompl
         if (content || calls.length > 0) messages.push({
           role: 'assistant', content: content || null,
           ...(calls.length ? { tool_calls: calls } : {}),
-          ...(reasoning ? { reasoning_content: reasoning } : {}),
+          ...(reasoning ? { [isLocalSource(request.model.provider) ? 'reasoning' : 'reasoning_content']: reasoning } : {}),
         });
         break;
       }
@@ -103,7 +107,7 @@ function parseChat(raw: unknown, request: ModelRequest, context: ModelCallContex
   const parts: AssistantPart[] = [];
   const save = (metadata: { reasoning: string } | { call: string; signature: string }) =>
     parts.push({ kind: 'Reasoning', provider, content: jsonPayload(JSON.stringify({ baseUrl, model, ...metadata })) });
-  const thought = reasoning || message['reasoning_content'];
+  const thought = reasoning || message['reasoning_content'] || (isLocalSource(provider) && message['reasoning']);
   if (typeof thought === 'string' && thought) save({ reasoning: thought });
   const text = message['content'];
   if (typeof text === 'string' && text) parts.push({ kind: 'Text', text });
@@ -136,7 +140,8 @@ export function chatProvider(name: ChatSource): ModelProvider {
     call: async (request, context) => {
       const endpoint = modelEndpoint(name, request.model.baseUrl);
       if (!endpoint.ok || name !== request.model.provider) return err({ kind: 'UnsupportedCapability', capability: 'Chat Completions endpoint for this provider' });
-      const client = sdk(endpoint.value.baseUrl, context);
+      const local = isLocalSource(name);
+      const client = sdk(local ? `https://${endpoint.value.host}/v1` : endpoint.value.baseUrl, context);
       const maximum = request.model.maxOutputTokens;
       const options = { signal: context.signal, headers: { 'Idempotency-Key': context.idempotencyKey, authorization: null } };
       try {
@@ -147,7 +152,7 @@ export function chatProvider(name: ChatSource): ModelProvider {
           ...(name === 'azure' || name === 'bedrock' ? { max_completion_tokens: maximum } : { max_tokens: maximum }),
         };
         // These endpoints can omit billed usage or tool metadata from a stream.
-        if (name === 'bedrock' || name === 'vertex' || name === 'azure') {
+        if (local || name === 'bedrock' || name === 'vertex' || name === 'azure') {
           const answer = parseChat(await client.chat.completions.create(body, options), request, context, '');
           if (answer.ok) for (const part of answer.value.parts) if (part.kind === 'Text') context.onDelta(part.text);
           return answer;

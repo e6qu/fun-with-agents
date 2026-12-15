@@ -15,6 +15,7 @@ import type { AssistantMessage, AssistantPart, ContextItem, ImageRef, ModelFailu
 import type { ModelCallContext, ModelProvider } from '@fwa/ports';
 
 export { chatProvider };
+export { localProviders } from './chat.ts';
 export { API_HOST, PLACEHOLDER_KEY } from './common.ts';
 
 function reasoningItem(content: Payload, model: ModelRef): ResponseInputItem | undefined {

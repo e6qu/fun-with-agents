@@ -1,12 +1,12 @@
 // Which models the user may switch the main agent to (9.3). The configuration
 // is the list: a model is one of the choices when a role names it, for a
 // provider this host has an adapter for, whose address the main agent's role
-// may reach under its egress rules, and at whose address a secret is bound to
-// that role, so the call carries a key. Nothing else is read, so a switch can
+// may reach under its egress rules with a matching key for remote calls
+// and no binding for local calls. Nothing else is read, so a switch can
 // name no model, provider or key the configuration does not already hold, and
 // reaches no host the role's rules do not allow.
 
-import { err, modelEndpoint, ok } from '@fwa/core';
+import { err, isLocalSource, modelEndpoint, ok } from '@fwa/core';
 import type { EgressRule, ModelRef, NonEmptyArray, ProviderName, Result, RoleDefinition, RoleName, SecretBinding } from '@fwa/core';
 import { bindingCovers, pathAllowed } from '@fwa/egress';
 
@@ -80,9 +80,14 @@ export function modelOffer(roles: NonEmptyArray<RoleDefinition>, limits: OfferLi
     if (!limits.adapters.includes(model.provider)) notOffered.push({ model, reason: `this host has no adapter for provider ${model.provider}` });
     else if (!roleReachesProvider(limits.rules, limits.role, model.provider, model.baseUrl)) {
       notOffered.push({ model, reason: `no egress rule lets role "${limits.role}" send to ${model.provider} (POST https://${target.host}${target.path})` });
-    } else if (keysForProvider(limits.bindings, limits.role, model.provider, model.baseUrl).length === 0) {
-      notOffered.push({ model, reason: `no secret is bound to role "${limits.role}" at ${target.host}, so a call to ${model.provider} would carry no key` });
-    } else choices.push(model);
+    } else {
+      const bound = keysForProvider(limits.bindings, limits.role, model.provider, model.baseUrl).length > 0;
+      if (isLocalSource(model.provider) && bound) {
+        notOffered.push({ model, reason: `a local model request to ${target.host} cannot carry a bound secret` });
+      } else if (!isLocalSource(model.provider) && !bound) {
+        notOffered.push({ model, reason: `no secret is bound to role "${limits.role}" at ${target.host}, so a call to ${model.provider} would carry no key` });
+      } else choices.push(model);
+    }
   }
   return { choices, notOffered };
 }

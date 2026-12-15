@@ -1,11 +1,11 @@
 // The same starter files the CLI accepts, using a local network double only.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MODEL_SOURCES } from '@fwa/core';
+import { MODEL_SOURCES, isLocalSource } from '@fwa/core';
 import { wire } from '@fwa/codec';
 import { modelOffer } from '@fwa/runtime';
 import { messageProviders } from '@fwa/provider-anthropic';
-import { chatProvider, openaiProviders } from '@fwa/provider-openai';
+import { chatProvider, localProviders, openaiProviders } from '@fwa/provider-openai';
 import { modelConfig } from '../../../../scripts/model-config.ts';
 import { parseNodeSessionConfig } from '../../../hosts/host-node/src/session/node-config.ts';
 import { log, open, settled, tempDirectory } from '../test/support.ts';
@@ -17,9 +17,19 @@ const model = {
 };
 
 test('every configured source has a matching adapter, exact egress rule, credential and durable model reference', () => {
-  const adapters = [...messageProviders(), ...openaiProviders()].map((provider) => provider.name);
+  const adapters = [...messageProviders(), ...openaiProviders(), ...localProviders()].map((provider) => provider.name);
   assert.deepEqual(adapters, [...MODEL_SOURCES]);
   for (const provider of MODEL_SOURCES) {
+    if (isLocalSource(provider)) {
+      const input = { ...model, provider, model: 'default_model', baseUrl: 'http://127.0.0.1:10400/v1' };
+      const config = parseNodeSessionConfig(modelConfig(JSON.stringify(input)));
+      const selection = { role: config.roles[0].name, adapters, rules: config.egress.rules, bindings: config.egress.bindings };
+      assert.deepEqual(modelOffer(config.roles, selection).choices, [input]);
+      assert.equal(modelOffer(config.roles, { ...selection, rules: [] }).choices.length, 0);
+      assert.deepEqual(config.egress.bindings, []);
+      assert.throws(() => modelConfig(JSON.stringify(input), 'TEAM_API_KEY', 'bearer'), /credentials/);
+      continue;
+    }
     const baseUrl = ['anthropic', 'openai', 'kimi', 'glm', 'minimax'].includes(provider) ? undefined : model.baseUrl + '/';
     const config = parseNodeSessionConfig(modelConfig(JSON.stringify({ ...model, provider, baseUrl }), 'TEAM_API_KEY', 'bearer'));
     const root = config.roles[0];
