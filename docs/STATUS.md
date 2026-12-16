@@ -79,9 +79,11 @@ New chunks written for a one-line edit in mid-file:
   replays recorded responses for all sources. Cloud authentication uses supplied keys or tokens.
 - [Local models](USAGE.md#local-models) on the Node CLI include Ollama, LM Studio,
   MLX LM and puny-local-ai. Tests use metadata fixtures and a temporary loopback server
-  for keyless tool calls and session resumption. A live macOS run with Puny serving
+  for keyless tool calls, session resumption and concurrent startup. Live macOS runs with Puny serving
   Qwen3.5-4B-4bit in an 8K context verified automatic selection, writing and reading
-  a file, and loading `stat` through `tool_search`. Live Ollama discovery saw an empty catalog.
+  a file, loading `stat` through `tool_search` and reading the file from a fork with the
+  same local model selection. Live discovery also recognized raw MLX LM on a custom
+  port and saw an empty Ollama catalog. LM Studio was tested with fixtures.
 - **Live CLI checks on Node 26 on macOS** used the built-in adapters for
   [Kimi Code](https://www.kimi.com/en/help/kimi-code/membership-guide) (`kimi-for-coding`) and
   [Z.ai](https://docs.z.ai/devpack/tool/others) (`glm-5.3-flash`). Each wrote `check.txt` with

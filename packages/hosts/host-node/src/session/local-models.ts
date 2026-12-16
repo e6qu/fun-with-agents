@@ -83,7 +83,10 @@ const probe: Probe = async (port, path) => {
       if (size > 1024 * 1024) return undefined;
       chunks.push(chunk);
     }
-    return { json: JSON.parse(Buffer.concat(chunks).toString('utf8')), server: String(response.headers['server'] ?? '') };
+    // Older mlx_lm.server releases can return a successful but empty
+    // response when they have no HF cache. Keep that distinct from a 404.
+    const json: unknown = size === 0 ? undefined : JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return { json, server: String(response.headers['server'] ?? '') };
   } catch {
     return undefined;
   }
@@ -93,17 +96,32 @@ function modelIds(ids: readonly unknown[]): string[] {
   return [...new Set(ids.filter((id): id is string => typeof id === 'string' && ModelName.is(id)))].sort();
 }
 
+// Older Ollama versions omit capabilities. When known, the model needs
+// both text completion and tool calling for an agent session.
+function ollamaModels(tags: unknown): string[] | undefined {
+  if (!record(tags) || !Array.isArray(tags['models'])) return undefined;
+  const ids = tags['models'].filter(record).filter((entry) => {
+    if (entry['remote_host'] || entry['remote_model']) return false;
+    const capabilities = entry['capabilities'];
+    return capabilities == null || (Array.isArray(capabilities) &&
+      capabilities.includes('completion') && capabilities.includes('tools'));
+  }).map((entry) => entry['name'] ?? entry['model']);
+  return modelIds(ids).filter((id) => !/[:-]cloud$/i.test(id));
+}
+
+function studioLLM(entry: Record<string, unknown>): boolean {
+  const capabilities = entry['capabilities'];
+  return !record(capabilities) || capabilities['trained_for_tool_use'] !== false;
+}
+
 async function inspect(provider: LocalSource, port: number, get: Probe): Promise<LocalServer | undefined> {
   if (provider === 'ollama') {
     const [catalog, running] = await Promise.all([get(port, '/api/tags'), get(port, '/api/ps')]);
-    const tags = catalog?.json;
-    if (!record(tags) || !Array.isArray(tags['models'])) return undefined;
-    const ids = tags['models'].filter(record).filter((entry) => !entry['remote_host'] && !entry['remote_model'])
-      .map((entry) => entry['name'] ?? entry['model']);
+    const models = ollamaModels(catalog?.json);
+    if (!models) return undefined;
     const active = running?.json;
     const loaded = new Set(record(active) && Array.isArray(active['models'])
       ? active['models'].filter(record).map((entry) => entry['name'] ?? entry['model']) : []);
-    const models = modelIds(ids).filter((id) => !/[:-]cloud$/i.test(id));
     models.sort((a, b) => Number(loaded.has(b)) - Number(loaded.has(a)));
     return { provider, port, models };
   }
@@ -113,9 +131,7 @@ async function inspect(provider: LocalSource, port: number, get: Probe): Promise
       const loaded: unknown[] = [];
       const available: unknown[] = [];
       for (const entry of native['models'].filter(record)) {
-        if (entry['type'] !== 'llm') continue;
-        const capabilities = entry['capabilities'];
-        if (record(capabilities) && capabilities['trained_for_tool_use'] === false) continue;
+        if (entry['type'] !== 'llm' || !studioLLM(entry)) continue;
         const instances = entry['loaded_instances'];
         if (Array.isArray(instances) && instances.length) loaded.push(...instances.filter(record).map((instance) => instance['id']));
         else available.push(entry['key']);
@@ -123,21 +139,25 @@ async function inspect(provider: LocalSource, port: number, get: Probe): Promise
       return { provider, port, models: [...new Set([...modelIds(loaded), ...modelIds(available)])] };
     }
   }
-  const catalog = (await get(port, '/v1/models'))?.json;
+  const response = await get(port, '/v1/models');
+  if (!response) return undefined;
+  const catalog = response.json;
   const models = record(catalog) && Array.isArray(catalog['data']) ? catalog['data'].filter(record) : undefined;
-  if (provider === 'lmstudio') {
-    return models && { provider, port, models: modelIds(models.map((entry) => entry['id'])) };
-  }
-  // MLX lists its cache, not necessarily the active model. Sending a cache
-  // ID can unload the running model or trigger a download.
   if (models?.some((entry) => entry['id'] === 'default_model' && entry['owned_by'] === 'puny-local-ai')) {
     return { provider: 'puny', port, models: ['default_model'] };
   }
-  const health = await get(port, '/health');
-  if (!health || !record(health.json) || health.json['status'] !== 'ok') return undefined;
-  // With no HF cache, mlx_lm.server can send an empty model listing.
-  if (!models && !health.server.startsWith('BaseHTTP/')) return undefined;
-  return { provider: 'mlx', port, models: ['default_model'] };
+  // MLX lists its cache, not necessarily the active model. Sending a cache
+  // ID can unload the running model or trigger a download. Check for the
+  // Python HTTP handler before falling back to the legacy Studio catalog.
+  if (response.server.startsWith('BaseHTTP/')) {
+    if (catalog !== undefined && !models) return undefined;
+    const health = await get(port, '/health');
+    if (!health || !record(health.json) || health.json['status'] !== 'ok') return undefined;
+    return { provider: 'mlx', port, models: ['default_model'] };
+  }
+  if (provider !== 'lmstudio' || !models) return undefined;
+  const compatible = models.filter((entry) => (entry['type'] === undefined || entry['type'] === 'llm') && studioLLM(entry));
+  return { provider, port, models: modelIds(compatible.map((entry) => entry['id'])) };
 }
 
 export async function discoverLocal(provider?: LocalSource, port?: number, get: Probe = probe): Promise<LocalServer[]> {
@@ -146,5 +166,5 @@ export async function discoverLocal(provider?: LocalSource, port?: number, get: 
   }
   const sources = provider ? [provider] : LOCAL_SOURCES;
   const found = await Promise.all(sources.map((source) => inspect(source, port ?? LOCAL_PORTS[source], get)));
-  return found.filter((entry): entry is LocalServer => entry !== undefined);
+  return found.filter((entry): entry is LocalServer => entry !== undefined && (provider === undefined || entry.provider === provider));
 }

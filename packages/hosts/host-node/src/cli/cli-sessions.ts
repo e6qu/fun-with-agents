@@ -21,6 +21,7 @@ import { sessionNameProblem } from './cli-main.ts';
 import { INTEROP_USAGE, parsedArguments } from './usage.ts';
 import { readSessionStore, sessionReading } from '../session/read-session.ts';
 import { readSqliteStore } from '../session/sqlite-store.ts';
+import { readSelection, saveSelection } from '../session/local-selection.ts';
 import { holdSessionDirectory } from '../session/session-lock.ts';
 import { processLockHeld } from '../sandbox/process-lock.ts';
 
@@ -108,9 +109,14 @@ function forkSession(directory: string, from: string, to: string): number {
   } finally {
     placed.close();
   }
-  mkdirSync(join(target, 'workspace'), { recursive: true });
+  const selection = readSelection(source);
+  // Claim the name exclusively before the cleanup block. A concurrent fork
+  // must never copy into or remove a directory another process created.
+  mkdirSync(target, { mode: 0o700 });
   holdSessionDirectory(target);
   try {
+    mkdirSync(join(target, 'workspace'), { mode: 0o700 });
+    if (selection) saveSelection(target, selection);
     for (const database of DATABASES) {
       const file = join(source, database);
       if (!existsSync(file)) continue;

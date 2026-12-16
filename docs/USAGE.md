@@ -47,20 +47,24 @@ weights. A server may load the selected model when it receives the first prompt.
 ```bash
 fwa local
 fwa local --json
-fwa run --local --dir ./local-session "Write hello.py and read it back."
-fwa chat --local --dir ./local-session
+fwa run --local --dir ./sessions --session work "Write hello.py and read it back."
+fwa sessions fork work copy --dir ./sessions
+fwa chat --local --dir ./sessions --session copy
 ```
 
 `--local` selects the first available model in the following order. It saves the provider,
-model ID and loopback address in `local-model.json` in the session directory. A resumed run
-keeps that selection. If no model is available, the command fails without asking for input
-or falling back to a hosted API. Regular `--config` sessions skip discovery.
+model ID and loopback address in `local-model.json` in the session directory. A fork
+inherits its own copy even if the server is offline. On resume, `--local` checks only
+the saved endpoint. If the ID is missing or now marked as remote, the run stops before
+sending the conversation. Restore the model or start a new session. The agent never
+prompts for a replacement or falls back to a hosted API. Sessions using `--config`
+skip discovery and these catalog checks.
 
 | Provider | Port | Discovery and selection |
 | --- | --- | --- |
-| [Ollama](https://docs.ollama.com/api/tags) (`ollama`) | 11434 | Lists local tags and prioritizes [running models](https://docs.ollama.com/api/ps). Skips entries marked remote or tagged as cloud models. |
+| [Ollama](https://docs.ollama.com/api/tags) (`ollama`) | 11434 | Prioritizes [running models](https://docs.ollama.com/api/ps). Skips remote and cloud tags. When the [catalog reports capabilities](https://github.com/ollama/ollama/blob/main/api/types.go), requires both completion and tool calling. |
 | [LM Studio](https://lmstudio.ai/docs/developer/rest/list) (`lmstudio`) | 1234 | Prefers loaded LLM instances, skips embeddings and models marked as lacking tool training. Falls back to the [OpenAI-compatible catalog](https://lmstudio.ai/docs/developer/openai-compat) on older servers. |
-| [MLX LM](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/server.py) (`mlx`) | 8080 | Start `mlx_lm.server --model <model>` on a supported host. The agent checks `/health` and uses `default_model` to avoid loading a different model from the cache listing. |
+| [MLX LM](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/server.py) (`mlx`) | 8080 | Start `mlx_lm.server --model <model>` directly. The agent checks the Python server header, `/v1/models` and `/health`. It uses `default_model` to avoid loading a different model from the cache listing. |
 | [puny-local-ai](https://github.com/e6qu/puny-local-ai) (`puny`) | 8081 | Start `./bin/serve-qwen` on Apple Silicon. The agent recognizes Puny's `default_model` entry in `/v1/models` and uses the guarded server directly. |
 
 To choose a provider, model or custom port, generate a configuration. With multiple models
@@ -82,8 +86,11 @@ effort to use the template default. Edit the configuration to adjust policy, lim
 pricing. Local prices start at zero and the agent still counts tokens. Tool permissions, including separate package registry grants,
 remain in effect. Choosing a local model does not make every tool offline.
 
-Trust the processes listening on these ports before sending them workspace data. Local
-inference uses keyless HTTP Chat Completions on `127.0.0.1` with a reported usage count.
+Trust the processes listening on these ports before sending them workspace data.
+Catalog checks cannot verify which weights a server uses for an ID such as `default_model`.
+Raw MLX LM can report healthy even without a default model, so supply `--model` at startup.
+
+Local inference uses keyless HTTP Chat Completions on `127.0.0.1` with a reported usage count.
 Only a direct model POST can use the configured route. The egress policy and logs call it
 `<provider>-<port>.fwa-local.invalid`. The host maps that name to loopback without DNS,
 proxy settings, redirects or API keys. Tools cannot use the route to contact the server.

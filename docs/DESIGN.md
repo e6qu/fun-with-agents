@@ -4872,7 +4872,8 @@ PJ9, as built (the turn-end notice is in 30.3):
     open, whether its log ends mid-turn, and its last event.
   - `fwa sessions fork <name> <new> --dir <dir>` copies a session that is not open and
     not mid-turn: log, workspace with every layer and turn snapshot, and facts, each
-    database copied whole by SQLite (`VACUUM INTO`). The fork is at the latest turn, and
+    database copied whole by SQLite (`VACUUM INTO`). A private fork directory also
+    receives the validated `--local` model selection, if present. The fork is at the latest turn, and
     its `turns` and `rewind` (30.4) work on its own copy. A session in a named sandbox is
     refused: its workspace is the sandbox's.
 - **`run`'s prompt from standard input.** Given no prompt, `run` reads all of standard
