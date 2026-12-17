@@ -4324,8 +4324,8 @@ see them.
 - Calls run one at a time in arrival order; `notifications/cancelled` drops a waiting
   call or stops the running one.
 - A role that may spawn agents is refused: a spawned agent would need a real model.
-- The role a directory is first served with is kept in `<dir>/mcp-serve-role`; another
-  role is refused there.
+- The server records the role in `<dir>/mcp-serve-role` under the session lock before
+  creating the database. A fork inherits the role. Both directories refuse a different role.
 - With `--sandbox`, the realm is a named sandbox (section 28), so several clients, or a
   client and a session of this harness, share one working tree.
 - With `--project <dir>`, the directory is imported (30.1) before the first call, once: a
@@ -4873,7 +4873,7 @@ PJ9, as built (the turn-end notice is in 30.3):
   - `fwa sessions fork <name> <new> --dir <dir>` copies a session that is not open and
     not mid-turn: log, workspace with every layer and turn snapshot, and facts, each
     database copied whole by SQLite (`VACUUM INTO`). A private fork directory also
-    receives the validated `--local` model selection, if present. The fork is at the latest turn, and
+    receives the validated `--local` model selection and MCP role when present. The fork is at the latest turn, and
     its `turns` and `rewind` (30.4) work on its own copy. A session in a named sandbox is
     refused: its workspace is the sandbox's.
 - **`run`'s prompt from standard input.** Given no prompt, `run` reads all of standard

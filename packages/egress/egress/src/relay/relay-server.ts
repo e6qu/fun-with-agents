@@ -26,6 +26,7 @@
 import { parseJson } from '@fwa/codec';
 import { none, some } from '@fwa/core';
 import type { EgressParameters, EgressRecord, Option } from '@fwa/core';
+import { bearerToken } from '../pure/headers.ts';
 import { createEgressProxy } from '../proxy/proxy.ts';
 import type { StreamingEgressProxy } from '../proxy/proxy.ts';
 import type { CredentialMint } from '../proxy/mint.ts';
@@ -136,8 +137,7 @@ export async function relayHandler(options: RelayOptions): Promise<(request: Req
       return new Response(null, { status: 204, headers: { ...cors, 'access-control-allow-methods': 'POST', 'access-control-allow-headers': 'authorization, content-type, traceparent', 'access-control-max-age': '600' } });
     }
     if (request.method !== 'POST') return refuse(405, 'a call is a POST', cors);
-    const authorization = request.headers.get('authorization');
-    const presented = authorization !== null && authorization.startsWith('Bearer ') ? authorization.slice('Bearer '.length) : undefined;
+    const presented = bearerToken(request.headers.get('authorization'));
     if (presented === undefined || !sameBytes(await digest(presented), expected)) return refuse(401, 'the relay token is missing or wrong', { ...cors, 'www-authenticate': 'Bearer' });
     if (open >= options.maxConcurrent) return refuse(429, 'the relay has as many calls open as it allows', cors);
 

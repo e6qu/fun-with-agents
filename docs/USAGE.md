@@ -495,7 +495,8 @@ does `spawn` and `spawn_workflow`.
 on Node or, through the launcher, on Deno:
 
 ```bash
-FWA_TOKEN=$(openssl rand -hex 24) ANTHROPIC_API_KEY=... fwa serve --config examples/config.claude.json --dir ./session --listen 127.0.0.1:8080 --token-env FWA_TOKEN --follow-queue 10000
+export FWA_TOKEN=$(openssl rand -hex 24)
+fwa serve --config examples/config.claude.json --dir ./session --listen 127.0.0.1:8080 --token-env FWA_TOKEN --follow-queue 10000
 ```
 
 Open `http://127.0.0.1:8080/#token=<the token>`, or the page without it and give it the token. It is
@@ -507,6 +508,26 @@ is one workbench: the side bar shows the agents as a tree (Alt+1) or the files (
 chat and tabs for diffs, files, the Graph, Logs, Traces, Metrics and Decisions; the Review side bar
 (Ctrl+Alt+B) has Changes, Turns and the Plan; the bottom panel (Ctrl+\`) has the agent's runs and
 your shells. Each has an address, such as `#agent/<id>` or `#agent/<id>/graph`.
+
+**HTTP API.** Set the model credentials required by your configuration before starting
+the server. In a client shell with the same `FWA_TOKEN` (at least 32 characters), read
+the session or follow the main conversation. The last command sends a real prompt and
+can incur provider charges.
+
+```bash
+api=http://127.0.0.1:8080/v3
+curl -fsS -H "Authorization: Bearer $FWA_TOKEN" "$api/session"
+curl -fsS -H "Authorization: Bearer $FWA_TOKEN" "$api/conversations/main/events?from=0&limit=10"
+curl -fsS -H "Authorization: Bearer $FWA_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"text":"List the workspace files.","images":[],"priority":"Next"}' "$api/messages"
+```
+
+A successful send returns HTTP 204. Read `GET /v3/conversations/main/follow?from=0`
+with `curl -N` and the same header for server-sent events. Resume at the next sequence
+number. The [HTTP handler](../packages/agent/runtime/src/client/client-http.ts) lists
+the routes and the [client codecs](../packages/agent/codec/src/client/client.ts) define
+their payloads. In multi-session mode use `/v3/home` for the index and
+`/sessions/<name>/v3/` for each session.
 
 **Many sessions.** With `--sessions`, `serve` serves every session in `--dir`, each at
 `/sessions/<name>/`, and lists them at `/`. With `--sandboxes <directory>`, its named
@@ -642,6 +663,53 @@ fwa sessions fork work try-other --dir ./sessions
 | `sessions` | Lists and forks the sessions in a directory of sessions |
 
 `mcp serve`, `egress serve`, `rpc`, `acp`, `sessions` and `relay` run on Node only.
+
+### Serving tools over MCP
+
+Point an MCP client at the `mcp serve` command above. It uses standard input and
+output for JSON-RPC, with diagnostics on standard error. Use absolute paths and add
+`--project /path/to/project` to import a project once. Keep the session directory
+outside the project. The served role runs under its tool grants, path rules, hooks
+and limits without approval prompts. It needs no model key. A role with `spawn`,
+`spawn_workflow` or `plan` cannot be served.
+
+Close the client before using `fwa sessions fork served copy --dir .` on the example
+above. Serve the copy with `--dir ./copy` and the same role. To connect OpenCode 2,
+see the [verified configuration](INTEROP.md#opencode-2).
+
+### Using remote MCP tools
+
+The agent can call selected tools on an HTTPS Streamable HTTP server. This example
+uses `jq` to add one tool to the lead role, which already has `tool_search`. Replace
+the example host, path and remote name with those of your server. Running `policy`
+checks the configuration offline.
+
+```bash
+jq '
+  .sources += [{source:"tracker", style:"Direct"}] |
+  .extensions.mcp.servers += [{
+    name:"tracker", url:"https://mcp.example.com/mcp", source:"tracker", listAs:"lead",
+    tools:[{name:"issue_get", remote:"issues.get", access:"ReadOnly"}]
+  }] |
+  (.roles[] | select(.name == "lead").tools) += ["issue_get"] |
+  .egress.rules += [{
+    id:"tracker", roles:["lead"], host:"mcp.example.com", methods:["POST"], pathExact:"/mcp"
+  }]
+' examples/config.claude.json > tracker.json
+fwa policy --config tracker.json
+```
+
+The server name, source and local tool name must be unique in their respective
+lists. Declare one calling style per source. With `Direct`, search for `issue_get`
+using `tool_search` to load its definition. `CodeMode` makes calls available through
+the generated programming interface. Grant the listing role and each caller an
+egress rule for the endpoint. If credentials are needed, configure a secret binding
+restricted to those roles, host, method and path.
+
+The agent fetches the catalog at session creation and reuses the saved definitions
+on resume. Start a fresh session to pick up schema changes. An unavailable or
+ambiguous configured tool stops creation. A legacy session that expires with HTTP
+404 gets one reconnect and retry. A request for interactive input fails the call.
 
 ## The coding benchmark
 

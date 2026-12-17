@@ -16,6 +16,7 @@
 
 import { err, isNonEmpty, none, ok, some, utf8Decode } from '@fwa/core';
 import type { EgressDenial, EgressResponse, HttpHeader, NonEmptyArray, Option, Result } from '@fwa/core';
+import { readJson } from '@fwa/codec';
 import { describeDenial, headerValue } from '@fwa/egress';
 import { headerSafe } from './mcp-headers.ts';
 
@@ -209,12 +210,11 @@ function malformed(path: string, expected: string, input: unknown): McpFault {
 }
 
 function parseText(text: string, path: string): Result<unknown, McpFault> {
-  try {
-    const value: unknown = JSON.parse(text);
-    return ok(value);
-  } catch {
-    return err({ kind: 'Malformed', path, expected: 'JSON text', found: text.length > 40 ? `"${text.slice(0, 40)}…"` : `"${text}"` });
-  }
+  const parsed = readJson(text);
+  if (parsed.ok) return parsed;
+  const { expected } = parsed.error;
+  const preview = text.length > 40 ? `"${text.slice(0, 40)}…"` : `"${text}"`;
+  return err({ kind: 'Malformed', path, expected, found: expected === 'JSON text' ? preview : parsed.error.found });
 }
 
 /** The `data` of each event in a buffered event stream, in order. Comments and other fields are ignored. */
@@ -267,7 +267,7 @@ function readError(error: unknown): Result<RpcErrorBody, McpFault> {
   if (!isBag(error)) return err(malformed('$.error', 'a structure', error));
   const code = error['code'];
   const text = error['message'];
-  if (typeof code !== 'number') return err(malformed('$.error.code', 'a number', code));
+  if (typeof code !== 'number' || !Number.isSafeInteger(code)) return err(malformed('$.error.code', 'an integer', code));
   if (typeof text !== 'string') return err(malformed('$.error.message', 'text', text));
   return ok({ code, message: text, data: error['data'] });
 }
@@ -283,7 +283,11 @@ function findAnswer(response: EgressResponse, id: number): Result<Option<Answer>
   const messages = messagesOf(response);
   if (!messages.ok) return messages;
   for (const message of messages.value) {
-    if (!isBag(message) || message['id'] !== id) continue;
+    // In a legacy event stream the server can send requests using its own
+    // IDs. Only responses belong to the client's request ID space.
+    if (!isBag(message) || message['id'] !== id || 'method' in message) continue;
+    if (message['jsonrpc'] !== '2.0') return err(malformed('$.jsonrpc', '"2.0"', message['jsonrpc']));
+    if ('result' in message && 'error' in message) return err(malformed('$', 'either a result or an error', message));
     if (message['error'] !== undefined) {
       const error = readError(message['error']);
       return error.ok ? ok(some({ kind: 'Error', error: error.value })) : error;
@@ -351,13 +355,13 @@ function choose(supported: readonly string[]): Result<Discovered, McpFault> {
 /**
  * Reads the answer to the discovery probe. A server that answers it, or
  * answers with an error only a modern server sends, is modern, and the client
- * does not fall back. Anything else a server could say, an empty body, a
- * status 400, 404 or 405, another error, means it predates the probe, and the
- * client falls back to the handshake: the protocol says the fallback must not
- * hang on one error code. A failure of the server itself is a fault.
+ * does not fall back. A legacy server can reject the probe in several ways.
+ * Authentication, authorization, rate limits and server failures are final.
  */
 export function readDiscovery(response: EgressResponse, id: number): Result<Discovered, McpFault> {
   const legacy: Result<Discovered, McpFault> = ok({ kind: 'Legacy' });
+  // A handshake cannot fix missing credentials, a denial or a rate limit.
+  if ([401, 403, 429].includes(response.status)) return err({ kind: 'HttpStatus', status: response.status });
   if (response.status !== 200 && (response.status < 400 || response.status >= 500)) return err({ kind: 'HttpStatus', status: response.status });
   const answer = findAnswer(response, id);
   if (!answer.ok) return response.status === 200 ? answer : legacy;
@@ -448,7 +452,7 @@ function readBlock(input: unknown, path: string): Result<ResultBlock, McpFault> 
   return ok({ kind: 'Text', text });
 }
 
-export function readCallResult(response: EgressResponse, id: number): Result<CallResult, McpFault> {
+export function readCallResult(response: EgressResponse, id: number, era?: McpEra): Result<CallResult, McpFault> {
   return answerTo(response, id, (result, path): Result<CallResult, McpFault> => {
     if (!isBag(result)) return err(malformed(path, 'a structure', result));
     const done = complete(result, path);
@@ -462,7 +466,10 @@ export function readCallResult(response: EgressResponse, id: number): Result<Cal
       content.push(block.value);
     }
     const structured = result['structuredContent'];
-    if (structured !== undefined && !isBag(structured)) return err(malformed(`${path}.structuredContent`, 'a structure', structured));
+    // 2026-07-28 allows any JSON value, including null. Older revisions
+    // require an object. A caller parsing a standalone message has no era.
+    const modern = era ? era.kind === 'Modern' : result['resultType'] === 'complete';
+    if (!modern && structured !== undefined && !isBag(structured)) return err(malformed(`${path}.structuredContent`, 'a structure', structured));
     const isError = result['isError'];
     if (isError !== undefined && typeof isError !== 'boolean') return err(malformed(`${path}.isError`, 'true or false', isError));
     return ok({ content, structured: structured === undefined ? none : some(JSON.stringify(structured)), isError: isError === true });

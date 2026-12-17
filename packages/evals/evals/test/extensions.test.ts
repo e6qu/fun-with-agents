@@ -298,6 +298,8 @@ test('configuration: the extensions section is checked against the rest before a
     return 'accepted';
   };
   const server = (settings: ReturnType<typeof trackerConfig>) => settings.extensions.mcp.servers[0];
+  assert.match(await refused((s) => s.sources.push({ source: 'tracker', style: 'CodeMode' })), /tool source "tracker" has more than one calling style/);
+  assert.match(await refused((s) => (server(s).tools[0].remote = ' ')), /tool "issue_get" has an empty remote name/);
   const other = [{ name: 'page_get', remote: 'pages.get', access: 'ReadOnly' }];
   assert.equal(await refused(() => {}), 'accepted');
   assert.match(await refused((s) => s.extensions.mcp.servers.push({ ...server(s), source: 'other', tools: other })), /extensions\.mcp server "tracker" is declared twice/);

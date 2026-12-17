@@ -264,6 +264,13 @@ test('29.3: a client that starts with initialize is served by that handshake, an
   assert.deepEqual(said(await again.ask('tools/call', call('read_file', { path: 'a.txt' }))), { text: 'one', isError: false });
   assert.equal((await again.close()).code, 0);
 
+  const fork = spawnSync(process.execPath, [CLI, 'sessions', 'fork', 'session', 'copy', '--dir', directory], { env: ENV, encoding: 'utf8' });
+  assert.equal(fork.status, 0, fork.stderr);
+  assert.equal(readFileSync(join(directory, 'copy', 'mcp-serve-role'), 'utf8'), 'implementer\n');
+  const copy = serve(configFile, join(directory, 'copy'), 'implementer');
+  assert.deepEqual(said(await copy.ask('tools/call', call('read_file', { path: 'a.txt' }))), { text: 'one', isError: false });
+  assert.equal((await copy.close()).code, 0);
+
   // By another role: refused, before anything is opened.
   const other = spawnSync(process.execPath, [CLI, 'mcp', 'serve', '--config', configFile, '--dir', sessionDir, '--role', 'reader'], { cwd: root, env: ENV, encoding: 'utf8', input: '' });
   assert.equal(other.status, 1);
@@ -386,4 +393,22 @@ test('29.3, 30.1: --project imports a directory into the served session before t
   const refused = spawnSync(process.execPath, [CLI, 'mcp', 'serve', '--config', configFile, '--dir', imported, '--role', 'implementer'], { cwd: root, env: ENV, encoding: 'utf8', input: '' });
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /not made by fwa mcp serve; use a new directory \(with --project <dir> to import a project into it\)/);
+});
+
+test('policy and mcp serve load the configured hooks file and enforce its tool denials', async () => {
+  const directory = tempDirectory('mcp-hooks-file');
+  const file = config(directory);
+  const path = join(directory, 'hooks.json');
+  writeFileSync(path, JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Write', hooks: [{ type: 'command', command: 'echo denied-by-hook >&2; exit 2' }] }] } }));
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), hooksFile: { kind: 'File', path } }));
+  const policy = spawnSync(process.execPath, [CLI, 'policy', '--config', file], { env: ENV, encoding: 'utf8' });
+  assert.equal(policy.status, 0, policy.stderr);
+  const client = serve(file, join(directory, 'work'), 'implementer');
+  try {
+    const result = said(await client.ask('tools/call', call('write_file', { path: 'file.txt', content: 'hello' })));
+    assert.equal(result.isError, true);
+    assert.match(result.text, /denied-by-hook/);
+  } finally {
+    await client.close();
+  }
 });

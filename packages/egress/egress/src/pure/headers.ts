@@ -3,6 +3,12 @@
 import { none, some, utf8Encode } from '@fwa/core';
 import type { HttpHeader, Option } from '@fwa/core';
 
+// RFC 9110 and RFC 6750: the scheme is case-insensitive, followed by
+// one or more spaces. Leave the token itself unchanged.
+export function bearerToken(authorization: string | null): string | undefined {
+  return authorization === null ? undefined : /^Bearer +(.+)$/i.exec(authorization)?.[1];
+}
+
 export function sameHeaderName(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }

@@ -162,6 +162,7 @@ test('the server refuses what it should, and serves the web client without a tok
     assert.deepEqual((await refusal(served, '/v3/session')).status, 401);
     assert.equal((await refusal(served, '/v3/session', { headers: { authorization: 'Bearer not-the-token-not-the-token-not-the-token' } })).error.kind, 'Unauthorized');
     assert.equal((await refusal(served, '/v3/session', { headers: { authorization: `Basic ${TOKEN}` } })).status, 401);
+    assert.equal((await fetch(`${served.base}/v3/session`, { headers: { authorization: `bEaReR  ${TOKEN}` } })).status, 200);
     // Without the token a request changes nothing.
     assert.equal((await refusal(served, '/v3/messages', { method: 'POST', body: client.sendRequest.encode({ text: 'hi', images: [], priority: 'Next', trace: none }) })).status, 401);
     assert.equal(served.opened.session.logEnd(MAIN_AGENT), 0);

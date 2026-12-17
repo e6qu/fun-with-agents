@@ -32,7 +32,7 @@
 
 import { APPLICATION_JSON, none, some } from '@fwa/core';
 import type { EffectId, EgressCaller, EgressDenial, EgressRecord, HttpHeader, MicroUsd, ModelPricing, Option, RoleName } from '@fwa/core';
-import { decideOutputLimit, describeDenial, EDGE_TARGETS, parseHttpsUrl } from '../pure/index.ts';
+import { bearerToken, decideOutputLimit, describeDenial, EDGE_TARGETS, parseHttpsUrl } from '../pure/index.ts';
 import type { GivenOutputLimit, OutputLimitDecision, RoleOutputLimits } from '../pure/index.ts';
 import { refusedByHook } from '../proxy/gated.ts';
 import type { EgressGate } from '../proxy/gated.ts';
@@ -184,8 +184,7 @@ async function bodyBytes(request: Request, limit: number): Promise<Uint8Array | 
 function presentedToken(headers: Headers): string | undefined {
   const key = headers.get('x-api-key');
   if (key !== null) return key;
-  const authorization = headers.get('authorization');
-  return authorization !== null && authorization.startsWith('Bearer ') ? authorization.slice('Bearer '.length) : undefined;
+  return bearerToken(headers.get('authorization'));
 }
 
 type ErrorKind = 'Authentication' | 'Permission' | 'Invalid' | 'NotFound' | 'TooLarge' | 'Busy' | 'Upstream';

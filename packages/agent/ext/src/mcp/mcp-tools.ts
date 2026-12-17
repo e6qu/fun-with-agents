@@ -47,6 +47,7 @@ export const storedCatalogueCodec: Codec<StoredCatalogue> = fields<StoredCatalog
 /** Why a configured tool cannot be offered. */
 export type ToolRejection =
   | { readonly kind: 'NotOffered' }
+  | { readonly kind: 'Ambiguous' }
   | { readonly kind: 'DescriptionTooLong'; readonly bytes: number; readonly limit: number }
   | { readonly kind: 'InputSchemaMalformed'; readonly error: ParseError }
   /** A tool's arguments are a structure of named fields; a schema that says anything else cannot be offered to a model. */
@@ -64,6 +65,8 @@ function describeRejection(rejection: ToolRejection): string {
   switch (rejection.kind) {
     case 'NotOffered':
       return 'the server does not list it';
+    case 'Ambiguous':
+      return 'the server lists that name more than once';
     case 'DescriptionTooLong':
       return `its description is ${rejection.bytes} bytes, over extensions.mcp.maxDescriptionBytes (${rejection.limit})`;
     case 'InputSchemaMalformed':
@@ -98,7 +101,9 @@ export interface McpToolEntry {
 }
 
 function admit(server: McpServerConfig, tool: McpToolConfig, listed: readonly RemoteTool[], maxDescriptionBytes: number): Result<McpToolEntry, ToolRejection> {
-  const remote = listed.find((candidate) => candidate.name === tool.remote);
+  const matches = listed.filter((candidate) => candidate.name === tool.remote);
+  if (matches.length > 1) return err({ kind: 'Ambiguous' });
+  const remote = matches[0];
   if (remote === undefined) return err({ kind: 'NotOffered' });
   const bytes = utf8Encode(remote.description).length;
   if (bytes > maxDescriptionBytes) return err({ kind: 'DescriptionTooLong', bytes, limit: maxDescriptionBytes });

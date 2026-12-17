@@ -16,7 +16,7 @@ import { join, resolve } from 'node:path';
 import { client, fields, list, parseJson, string } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { Option } from '@fwa/core';
-import { CLIENT_API_PREFIX, ClientService, NoticeFanout, clientChannelHandler, clientHttpHandler, tokenDigest, tokenMatches } from '@fwa/runtime';
+import { CLIENT_API_PREFIX, ClientService, NoticeFanout, authorizedClient, clientChannelHandler, clientHttpHandler, tokenDigest, tokenMatches } from '@fwa/runtime';
 import type { ChannelCarrier, ChannelEnd, Observer, SessionNotice } from '@fwa/runtime';
 import { processLockHeld } from '../sandbox/process-lock.ts';
 import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
@@ -74,7 +74,8 @@ function problemOf(cause: unknown): string {
 }
 
 function refuse(error: client.ClientError, status: number): Response {
-  return new Response(client.clientError.encode(error), { status, headers: JSON_HEADERS });
+  const headers = status === 401 ? { ...JSON_HEADERS, 'www-authenticate': 'Bearer' } : JSON_HEADERS;
+  return new Response(client.clientError.encode(error), { status, headers });
 }
 
 /** The body of a request, or none when it is longer than `max` bytes. */
@@ -93,7 +94,7 @@ async function boundedText(request: Request, max: number): Promise<string | unde
     }
     chunks.push(chunk.value);
   }
-  return new TextDecoder().decode(Buffer.concat(chunks));
+  return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
 }
 
 export class SessionsHome {
@@ -201,13 +202,16 @@ export class SessionsHome {
   /** The home's part of the client protocol: GET reads it, POST asks it. Everything else under the prefix is a session's. */
   async handle(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
-    const header = request.headers.get('authorization') ?? '';
-    const presented = header.startsWith('Bearer ') ? header.slice('Bearer '.length) : '';
-    if (!(await tokenMatches(presented, await this.expected))) return refuse({ kind: 'Unauthorized', detail: 'the server refused that token' }, 401);
+    if (!(await authorizedClient(request, await this.expected))) return refuse({ kind: 'Unauthorized', detail: 'the server refused that token' }, 401);
     if (path !== HOME_PATH) return refuse({ kind: 'NotFound', detail: `this server keeps many sessions: each one's protocol is under /sessions/<name>${CLIENT_API_PREFIX}` }, 404);
     if (request.method === 'GET') return new Response(client.home.encode(await this.home()), { status: 200, headers: JSON_HEADERS });
     if (request.method !== 'POST') return refuse({ kind: 'BadRequest', detail: `${HOME_PATH} is read with GET and asked with POST` }, 405);
-    const text = await boundedText(request, client.MAX_HTTP_BODY_BYTES);
+    let text: string | undefined;
+    try {
+      text = await boundedText(request, client.MAX_HTTP_BODY_BYTES);
+    } catch {
+      return refuse({ kind: 'BadRequest', detail: 'the body must be UTF-8 text' }, 400);
+    }
     if (text === undefined) return refuse({ kind: 'BadRequest', detail: `the request is longer than ${client.MAX_HTTP_BODY_BYTES} bytes` }, 413);
     const parsed = parseJson(client.homeRequest, text);
     if (!parsed.ok) return refuse({ kind: 'BadRequest', detail: `the request does not parse at ${parsed.error.path}: expected ${parsed.error.expected}` }, 400);
@@ -217,9 +221,7 @@ export class SessionsHome {
   /** A request to a session's protocol, its path already without `/sessions/<name>`. A session not open here is opened. */
   async api(name: string, request: Request): Promise<Response> {
     // Checked before anything is opened: a page without the token opens nothing.
-    const header = request.headers.get('authorization') ?? '';
-    const presented = header.startsWith('Bearer ') ? header.slice('Bearer '.length) : '';
-    if (!(await tokenMatches(presented, await this.expected))) return refuse({ kind: 'Unauthorized', detail: 'the server refused that token' }, 401);
+    if (!(await authorizedClient(request, await this.expected))) return refuse({ kind: 'Unauthorized', detail: 'the server refused that token' }, 401);
     if (!this.isSession(name)) return refuse({ kind: 'NotFound', detail: `there is no session called ${name}` }, 404);
     let served: Served;
     try {

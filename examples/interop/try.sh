@@ -18,6 +18,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 pids=()
+# Invoked indirectly by the EXIT trap.
+# shellcheck disable=SC2329
 cleanup() {
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
   wait 2>/dev/null || true
@@ -109,11 +111,20 @@ fi
 opencode=$(found OPENCODE opencode)
 if [ -n "$opencode" ]; then
   dir=$(project opencode)
-  fill "$here/opencode/opencode.json" opencode-implementer >"$dir/opencode.json"
+  version=$(cd "$dir" && env -i PATH="$PATH" HOME="$work/opencode-home" "$opencode" --version 2>/dev/null | head -1)
+  case "$version" in
+    "opencode v2."*|v2.*|2.*)
+      template="opencode-v2"
+      run_args=(run --standalone --auto --model fwa-edge/claude-opus-5-5) ;;
+    *)
+      template=opencode
+      run_args=(run) ;;
+  esac
+  fill "$here/$template/opencode.json" opencode-implementer >"$dir/opencode.json"
   prepare opencode-implementer
   said=$(cd "$dir" && env -i PATH="$PATH" HOME="$work/opencode-home" NO_PROXY=127.0.0.1 FWA_EDGE_TOKEN="$TOKEN" \
-    "$opencode" run "write hello.txt" 2>&1) || true
-  check "opencode $("$opencode" --version 2>/dev/null | head -1): model through egress serve, write_file through mcp serve" "$said" opencode-implementer config.claude.json
+    "$opencode" "${run_args[@]}" "write hello.txt" </dev/null 2>&1) || true
+  check "opencode ${version#opencode }: model through egress serve, write_file through mcp serve" "$said" opencode-implementer config.claude.json
 fi
 
 qwen=$(found QWEN qwen)

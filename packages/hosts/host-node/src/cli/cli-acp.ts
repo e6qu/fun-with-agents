@@ -9,7 +9,7 @@
 // session's signals, under the span of the prompt that started them (OB2).
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
@@ -22,7 +22,8 @@ import type { HarnessLauncher } from '../evaluation/local.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 import { AcpAgent } from '../interop/acp/acp-agent.ts';
 import { buildVersion, openProcessSignals, stderrTelemetry } from '../observability/process-signals.ts';
-import { parseSessionConfig } from '../session/assemble-session.ts';
+import { makePrivateDirectory } from '../session/private-directory.ts';
+import { parseNodeSessionConfig } from '../session/node-config.ts';
 
 /** Runs `fwa acp` with the arguments after its name, until the editor closes standard input. Returns the exit code. */
 export async function acpCommand(host: RuntimeHost, harness: HarnessLauncher, args: readonly string[]): Promise<number> {
@@ -56,8 +57,8 @@ export async function acpCommand(host: RuntimeHost, harness: HarnessLauncher, ar
   const sessions = options.value.directory;
 
   const configText = readFileSync(options.value.config, 'utf8');
-  const config = parseSessionConfig(configText);
-  mkdirSync(sessions, { recursive: true });
+  const config = parseNodeSessionConfig(configText);
+  makePrivateDirectory(sessions);
   const secretStore = nodeSecretStore(config.secrets, process.env);
   const signals = openProcessSignals({
     settings: config.observability,

@@ -20,7 +20,7 @@ import { webClientAssets } from '../server/ui-assets.ts';
 import { SessionsHome } from '../server/home.ts';
 import { makeSandbox, startSandbox } from '../sandbox/sandbox-launch.ts';
 import { sandboxSettingsOf } from '../sandbox/sandbox-client.ts';
-import { parseSessionConfig } from '../session/assemble-session.ts';
+import { parseNodeSessionConfig } from '../session/node-config.ts';
 
 /** How long a WebSocket client has to present the token. A fixed part of the protocol's service, not a setting. */
 const HELLO_DEADLINE_MS = 10_000;
@@ -67,7 +67,7 @@ export async function serve(runtime: RuntimeHost, harness: HarnessLauncher, line
     throw cause;
   }
   // Y2: whoever starts the server sees first what the agent may do without asking.
-  process.stderr.write(policyHeader(line.config));
+  process.stderr.write(policyHeader(opened.config));
   // A server runs for long: its memory is sampled while it does (OB3).
   const stopSampling = sampleMemoryEvery(opened.signals.observer('host'));
   process.stderr.write(`serving the session in ${line.directory} at http://${host.includes(':') ? `[${host}]` : host}:${server.port}/ (the token is in ${tokenEnv})\n`);
@@ -87,7 +87,7 @@ async function serveHome(runtime: RuntimeHost, harness: HarnessLauncher, line: S
   const { host, port, followQueue } = line.serve;
   if (runtime.name !== 'node') throw new Error('`serve --sessions` runs on Node: the Deno launcher grants one session directory, and a server of many opens and makes them by name');
   const configText = readFileSync(line.config, 'utf8');
-  const config = parseSessionConfig(configText);
+  const config = parseNodeSessionConfig(configText);
   // The server's own signals, beside each session's: what failed while no session was being answered is logged here.
   const secretStore = nodeSecretStore(config.secrets, process.env);
   const signals = openProcessSignals({
@@ -138,7 +138,7 @@ async function serveHome(runtime: RuntimeHost, harness: HarnessLauncher, line: S
     await home.close();
     throw cause;
   }
-  process.stderr.write(policyHeader(line.config));
+  process.stderr.write(policyHeader(config));
   const stopSampling = sampleMemoryEvery(signals.observer('host'));
   const where = sandboxes.kind === 'Some' ? `, with the workspaces in ${sandboxes.value},` : '';
   process.stderr.write(`serving the sessions in ${line.directory}${where} at http://${host.includes(':') ? `[${host}]` : host}:${server.port}/ (the token is in ${line.serve.tokenEnv})\n`);

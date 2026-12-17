@@ -25,6 +25,7 @@ with the project the agent works on. Everything needs Node 26 as `node`.
 | Claude Code | `claude-code/.mcp.json` | `--mcp-config`; the proxy through `ANTHROPIC_BASE_URL` |
 | pi | `pi/models.json`, `pi/mcp.json` | pi's agent directory (`~/.pi/agent`, or `--agent-dir`) |
 | opencode (V1, `opencode-ai`) | `opencode/opencode.json` | The project directory |
+| OpenCode 2 | [opencode-v2/opencode.json](opencode-v2/opencode.json) | The project directory |
 | Qwen Code | `qwen-code/settings.json` | The project's `.qwen/settings.json` |
 | Codex CLI | `codex/config.toml` | `$CODEX_HOME/config.toml` |
 
@@ -88,7 +89,9 @@ first served with.
   to a model the configuration prices.
 - **pi**: `"exposure": "direct"` in `mcp.json`, so the tools are declared as ordinary
   tools rather than behind pi's codemode tool; `--no-builtin-tools`.
-- **opencode**: `"permission": {"*": "deny", "fwa_*": "allow"}`; `small_model` set to a
+- **OpenCode 2** uses `mcp.servers.fwa` with `codemode: false`, ordered permissions
+  and a custom Anthropic-compatible provider. See [the V2 walkthrough](../../docs/INTEROP.md#opencode-2).
+- **opencode V1** uses `"permission": {"*": "deny", "fwa_*": "allow"}` and `small_model` set to a
   priced model too.
 - **Qwen Code**: `"alwaysLoadTools": true` on the server, or its tools sit behind
   `tool_search`; its own tools in `permissions.deny`; `--approval-mode yolo` for a
@@ -105,6 +108,10 @@ The fake model asks for one call of the served `write_file`, then says back the 
 answer and the key it was sent. For each agent the served session imports a project
 through `--project`, and the script exports it after, and checks that the file reached
 the project on disk and that the key came back redacted.
+
+The OpenCode 2 example passed with OpenCode 2.5.1 and Node 26 on macOS, including
+the file export and credential redaction checks. `try.sh` selects the V1 or V2
+example from the executable's version. Set `OPENCODE=opencode2` if needed.
 
 It was run on 2026-12-03 on Linux and Node 26, and passed with:
 

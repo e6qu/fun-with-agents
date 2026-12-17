@@ -15,35 +15,30 @@ export const MAX_LINE_UNITS = 2 * 1024 * 1024;
  * `MAX_LINE_UNITS` rejects: a client that sends one is not speaking the
  * protocol, and holding it would hold whatever it sends.
  */
-export function readLines(input: Readable, line: (text: string) => void): Promise<void> {
+export async function readLines(input: Readable, line: (text: string) => void): Promise<void> {
   const decoder = new StringDecoder('utf8');
   let pending = '';
-  return new Promise((resolve, reject) => {
-    const take = (text: string): void => {
-      pending += text;
-      for (;;) {
-        const end = pending.indexOf('\n');
-        if (end < 0) break;
-        const whole = pending.slice(0, end);
-        pending = pending.slice(end + 1);
-        line(whole.endsWith('\r') ? whole.slice(0, -1) : whole);
-      }
-      if (pending.length > MAX_LINE_UNITS) {
-        input.destroy();
-        reject(new Error(`a line on standard input is longer than ${MAX_LINE_UNITS} characters`));
-      }
-    };
-    input.on('data', (chunk: Buffer | string) => {
-      take(typeof chunk === 'string' ? chunk : decoder.write(chunk));
-    });
-    input.once('end', () => {
-      take(decoder.end());
-      if (pending !== '') line(pending.endsWith('\r') ? pending.slice(0, -1) : pending);
-      pending = '';
-      resolve();
-    });
-    input.once('error', reject);
-  });
+  const checkLength = (length: number): void => {
+    if (length > MAX_LINE_UNITS) throw new Error(`a line on standard input is longer than ${MAX_LINE_UNITS} characters`);
+  };
+  const emit = (raw: string): void => {
+    const text = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    checkLength(text.length);
+    line(text);
+  };
+  for await (const chunk of input) {
+    pending += typeof chunk === 'string' ? chunk : decoder.write(chunk);
+    for (;;) {
+      const end = pending.indexOf('\n');
+      if (end < 0) break;
+      emit(pending.slice(0, end));
+      pending = pending.slice(end + 1);
+    }
+    // A CR can arrive in a separate chunk from the LF.
+    checkLength(pending.length - (pending.endsWith('\r') ? 1 : 0));
+  }
+  pending += decoder.end();
+  if (pending !== '') emit(pending);
 }
 
 /**
