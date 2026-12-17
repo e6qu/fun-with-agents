@@ -121,7 +121,12 @@ export async function callTool(
   const id = connection.nextId++;
   const answered = await post(endpoint, via, some(connection.era), callToolRequest(id, name, argumentsJson, connection.era, connection.client, headers.value));
   if (!answered.ok) return answered;
-  return readCallResult(answered.value, id);
+  // A legacy session's HTTP 404 takes precedence over any RPC error in
+  // its body. A modern 404 may instead mean that a method is unknown.
+  if (answered.value.status === 404 && connection.era.kind === 'Legacy' && connection.era.session.kind === 'Some') {
+    return err({ kind: 'HttpStatus', status: 404 });
+  }
+  return readCallResult(answered.value, id, connection.era);
 }
 
 /**
@@ -157,7 +162,7 @@ export class McpSessions {
   }
 
   async call(endpoint: McpEndpoint, via: McpVia, name: string, argumentsJson: string, params: readonly ParamHeader[]): Promise<Result<CallResult, McpFault>> {
-    const key = `${endpoint.name}\n${via.role}`;
+    const key = JSON.stringify([endpoint.name, endpoint.url.host, endpoint.url.path, endpoint.url.query, via.role]);
     const connection = await this.connection(endpoint, via, key);
     if (!connection.ok) return connection;
     const first = await callTool(endpoint, via, connection.value, name, argumentsJson, params);

@@ -156,7 +156,7 @@ test('29.4, I5: a streamed Anthropic call goes out with the role\'s key in place
 test('29.4: an OpenAI call that is not streamed is charged from its usage, with the cached input priced as such, and the key is never returned', async () => {
   const body = { id: 'resp_1', object: 'response', output: [{ type: 'message', content: [{ type: 'output_text', text: `the key was ${MODEL_KEY}` }] }], usage: { input_tokens: 300, input_tokens_details: { cached_tokens: 100 }, output_tokens: 40 } };
   const e = await edge(() => ({ status: 200, headers: [{ name: 'content-type', value: 'application/json' }], body: JSON.stringify(body) }));
-  const response = await e.handler(call('/openai/v1/responses', { model: 'gpt-test', max_output_tokens: 100, input: 'hi' }, { authorization: `Bearer ${TOKEN}` }));
+  const response = await e.handler(call('/openai/v1/responses', { model: 'gpt-test', max_output_tokens: 100, input: 'hi' }, { authorization: `bEaReR  ${TOKEN}` }));
   assert.equal(response.status, 200);
   const returned = await response.text();
   // The vendor said the key back; it is redacted before the client sees it (E7).

@@ -5,21 +5,19 @@
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
-import { describeConfigError, parseConfig, policyReport, policySummary } from '@fwa/runtime';
+import { policyReport, policySummary } from '@fwa/runtime';
 import type { Config } from '@fwa/runtime';
 import { POLICY_USAGE, parsedArguments } from './usage.ts';
-import { nodeToolRegistry } from '../session/open-session.ts';
+import { parseNodeSessionConfig } from '../session/node-config.ts';
 
 /** The configuration in `file`, parsed against this host's tools, or an exception that says what is wrong with it. */
 export function readPolicyConfig(file: string): Config {
-  const parsed = parseConfig(readFileSync(file, 'utf8'), nodeToolRegistry().descriptors);
-  if (!parsed.ok) throw new Error(describeConfigError(parsed.error));
-  return parsed.value;
+  return parseNodeSessionConfig(readFileSync(file, 'utf8'));
 }
 
-/** The lines `chat` and `serve` print before they start, read from the same file the session is opened with. */
-export function policyHeader(file: string): string {
-  return `${policySummary(readPolicyConfig(file)).join('\n')}\n`;
+/** The lines `chat` and `serve` print before they start, from the configuration that was opened. */
+export function policyHeader(config: Config): string {
+  return `${policySummary(config).join('\n')}\n`;
 }
 
 /** Runs `fwa policy` and returns its exit code. */

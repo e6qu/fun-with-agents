@@ -28,7 +28,7 @@ import { nodeHost } from '../hosts/node-host.ts';
 import { buildVersion, openProcessSignals, sampleMemoryEvery, stderrTelemetry } from '../observability/process-signals.ts';
 import { startHttpServer } from '../server/server.ts';
 import type { RunningServer } from '../server/server.ts';
-import { parseSessionConfig } from '../session/assemble-session.ts';
+import { parseNodeSessionConfig } from '../session/node-config.ts';
 import { processHookThread } from '../session/hook-thread.ts';
 import { INTEROP_USAGE, parsedArguments } from './usage.ts';
 
@@ -85,7 +85,7 @@ function egressHooks(config: Config): { readonly hooks: Hooks; readonly definiti
 /** Starts the proxy. A configuration it cannot serve the role from is refused before anything listens. */
 export async function startEgressServe(options: EgressServeStart): Promise<RunningServer> {
   if (!isLoopback(options.host)) throw new Error(`--listen: ${options.host} is not a loopback address; fwa egress serve listens on this machine alone (127.0.0.1, ::1 or localhost)`);
-  const config = parseSessionConfig(options.configText);
+  const config = parseNodeSessionConfig(options.configText);
   const role = config.roles.find((candidate) => candidate.name === options.role)?.name;
   if (role === undefined) throw new Error(`--role: the configuration has no role "${options.role}"; it has ${config.roles.map((candidate) => `"${candidate.name}"`).join(', ')}`);
   // The configuration is refused when it reads unless every role has one (`checkOutputLimits`).

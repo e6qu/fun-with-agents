@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { cpuUsage } from 'node:process';
 import { after, test } from 'node:test';
 import { LayerId, Millis, WorkspacePath, concatBytes, none, some, utf8Decode, utf8Encode } from '@fwa/core';
 import type { Option, ProtectedZone, SyncFs } from '@fwa/core';
@@ -670,9 +671,13 @@ test('24.1 fetch: a tree of many files with the same content is written in time 
   const names = Array.from({ length: count }, (_, at) => `f${String(at).padStart(6, '0')}`);
   const { pack, commit } = forged(treeBytes(names.map((name) => ['100644', name, blob] as const)));
   const ws = workspace();
-  const started = performance.now();
+  // Checkout is synchronous. Count the process's work, including system
+  // calls, so competing CI jobs cannot spend this test's CPU budget.
+  const started = cpuUsage();
   const reply = checkout(ws, '/into', pack, commit);
-  assert.ok(performance.now() - started < 12_000, `${Math.round(performance.now() - started)} ms`);
+  const { user, system } = cpuUsage(started);
+  const cpuMs = (user + system) / 1000;
+  assert.ok(cpuMs > 0 && cpuMs < 12_000, `${Math.round(cpuMs)} ms of CPU time`);
   assert.equal(reply.kind, 'CheckedOut', JSON.stringify(reply).slice(0, 300));
   assert.equal(readText(ws.view, `/into/${names[count - 1] ?? ''}`), 'content\n');
 });

@@ -148,7 +148,7 @@ node /path/to/fun-with-agents/packages/hosts/host-node/src/cli/cli.ts mcp serve 
   --dir /path/to/sessions/<name> --project /path/to/project
 ```
 
-- It serves the role's tools (27 for `implementer`) over MCP on standard input and output. Each
+- It serves the role's tools (28 for `implementer` in the Claude example) over MCP on standard input and output. Each
   call runs in the sandbox, is checked by the role's policy, hooks and bounds, and is written to the
   session log (`fwa log --config <file> --dir <dir>`).
 - It needs no key: it never calls a model. A role that holds `spawn`, `spawn_workflow` or `plan` is
@@ -245,6 +245,41 @@ Limitations, for every harness below:
 - A skill's scripts run with the other harness's own shell if it has one on; with its tools off, a
   skill can only use the served tools.
 
+## OpenCode 2
+
+The [V2 example](../examples/interop/opencode-v2/opencode.json) connects OpenCode
+to the served tools and routes its selected model through the Anthropic proxy.
+
+1. Start the [Anthropic proxy](#common-set-up) on port 8411. Give OpenCode the
+   same `FWA_EDGE_TOKEN` in its environment. Keep the vendor key in the proxy process.
+2. Merge the V2 example into the client project's `opencode.json`. Replace the three
+   path prefixes with absolute paths for this checkout, the sessions directory and
+   the project to import. Keep the sessions outside the imported project.
+3. Use `opencode debug config --standalone` in that project to check the resolved
+   settings. The command can show private settings, so keep its output local.
+4. With the proxy running, try an unattended run. This command uses your configured
+   model and can incur charges.
+
+```bash
+opencode run --standalone --auto --model fwa-edge/claude-opus-5-5 \
+  "Use fwa_read_file to read README.md and summarize the project."
+```
+
+The [MCP configuration](https://opencode.ai/docs/mcp-servers/) places the command
+under `mcp.servers.fwa`. Setting `codemode` to `false` exposes individual tools.
+The [permission rules](https://opencode.ai/docs/permissions/) deny other tools and
+then allow `fwa_*`. Check any agent-specific overrides. The
+[custom provider](https://opencode.ai/docs/providers/) reads the proxy token from
+the environment. If you already have a provider, you can copy just `mcp` and
+`permissions` and select your own model. Only calls routed through the proxy
+receive its egress checks and accounting.
+
+On macOS with OpenCode 2.5.1, `mcp list --standalone` reported no servers even
+when `run --standalone` connected. Verify with a tool call and `fwa log` for the
+served directory. With a scripted local model the client received all 28
+`fwa_*` tools and read an imported file. The [interop script](../examples/interop/try.sh)
+also verified a write, export and key redaction through the proxy without paid inference.
+
 ## opencode
 
 **Its extension points** (opencode 1.19.6, the `opencode-ai` package; a V2 with a different
@@ -289,9 +324,6 @@ Verified (by `try.sh`, opencode 1.19.6):
 Not verified:
 
 - The OpenAI route (`"openai"` provider with `baseURL` at `http://127.0.0.1:8412/openai/v1`).
-- opencode V2 (`@opencode/cli` 2.4.4): its documentation puts servers under `mcp.servers` and
-  providers under `providers`. One attempt ended in "No MCP servers configured" and was not
-  pursued. Use V1 for now.
 - Its interactive mode, `opencode serve`, and its plugins.
 
 Limitations:
@@ -699,13 +731,13 @@ Verified against 2026.1.26, the last release before 2026-07-28: the server refus
 client set up a 2025-11-25 session with `initialize`, and sent the session id it was given on every
 later request, with nothing of the body repeated in headers.
 
-Not verified:
-
-- Setting up a new session when a server answers 404 for a forgotten one, as the protocol asks.
-  2.4.1 speaks 2026-07-28 to us, which has no sessions. 2026.1.26, restarted, answers a forgotten
-  session with 400; our client takes that as the failure it says it is, and the call fails naming
-  the status. The test records this.
-- Any other server, and any server across a real network.
+The [client tests](../packages/agent/ext/test/mcp.test.ts) simulate an expired
+[legacy session](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports).
+HTTP 404 with a session ID triggers one reconnect and retry, including when the body
+contains a JSON-RPC error. The restarted 2026.1.26 reference server returns HTTP 400
+instead, so that call fails with its status. The tests also cover
+[modern structured results](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)
+containing arrays, scalars and JSON null. Servers across a real network remain unverified.
 
 ### `fwa mcp serve` and the MCP SDK client
 

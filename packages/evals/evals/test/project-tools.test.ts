@@ -177,7 +177,9 @@ function compilerAnswer(result: string | undefined): string {
 }
 
 test('30.3: typecheck runs the compiler in the sandbox over named files or a tsconfig and returns its diagnostics as data', async () => {
-  const tsconfig = JSON.stringify({ compilerOptions: { strict: true, target: 'es2022', module: 'esnext', moduleResolution: 'bundler' }, include: ['src'] });
+  // The fixture uses only ECMAScript. Checking the default DOM declarations
+  // as well can exhaust the sandbox deadline on a busy macOS runner.
+  const tsconfig = JSON.stringify({ compilerOptions: { strict: true, target: 'es2022', lib: ['es2022'], module: 'esnext', moduleResolution: 'bundler' }, include: ['src'] });
   const scripted = scriptedProvider('anthropic', [
     reply(call('c0', 'shell', { command: 'mkdir src' })),
     reply(

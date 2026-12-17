@@ -16,6 +16,7 @@
 // name it (31, OB2). A request whose `_meta` carries a W3C `traceparent`
 // continues the client's trace, and the turn a call runs in is inside it.
 
+import { readJson } from '@fwa/codec';
 import { none, parseTraceparent } from '@fwa/core';
 import type { SignalAttribute, SpanStatus, TraceContext } from '@fwa/core';
 import { MCP_LEGACY_VERSIONS, MCP_PROTOCOL_VERSION, MCP_PROTOCOL_VERSIONS } from '@fwa/ext';
@@ -135,15 +136,15 @@ export class McpStdioServer {
   /** Handles one line from the client. A call's answer is written when the call ends. */
   receive(line: string): void {
     if (line.trim() === '') return;
-    let message: unknown;
-    try {
-      message = JSON.parse(line);
-    } catch {
+    const parsed = readJson(line);
+    if (!parsed.ok) {
+      if (parsed.error.expected !== 'JSON text') return this.fail(NO_SPAN, null, INVALID_REQUEST, 'Invalid request: message nested too deeply');
       // What the line held is not logged: it is the client's, and only its shape is wrong.
       this.observe.warn('a line from the MCP client is not JSON');
       this.fail(NO_SPAN, null, PARSE_ERROR, 'Parse error: a line is not JSON');
       return;
     }
+    const message = parsed.value;
     if (!isBag(message)) {
       this.observe.warn('a message from the MCP client is not a JSON object');
       this.fail(NO_SPAN, null, INVALID_REQUEST, 'Invalid request: a message is a JSON object');
@@ -151,15 +152,23 @@ export class McpStdioServer {
     }
     const id = message['id'];
     const method = message['method'];
-    const hasId = typeof id === 'string' || typeof id === 'number';
+    const hasId = typeof id === 'string' || (typeof id === 'number' && Number.isSafeInteger(id));
+    if (!hasId && 'id' in message) {
+      return this.fail(NO_SPAN, null, INVALID_REQUEST, 'Invalid request: the id must be a string or a safe integer');
+    }
+    // An answer from the client to a request: this server sends none, so there is nothing to match it to.
+    if (hasId && method === undefined && ('result' in message || 'error' in message)) return;
+    // A duplicate is a different request. Do not consume a cancellation
+    // belonging to the original call when reporting the invalid ID.
+    if (hasId && this.running.has(JSON.stringify(id))) {
+      return this.send({ jsonrpc: '2.0', id, error: { code: INVALID_REQUEST, message: 'Invalid request: a request with this id is still running' } });
+    }
     if (message['jsonrpc'] !== '2.0' || typeof method !== 'string') {
-      // An answer from the client to a request: this server sends none, so there is nothing to match it to.
-      if (hasId && method === undefined && ('result' in message || 'error' in message)) return;
       this.observe.warn('a message from the MCP client is not a JSON-RPC 2.0 request');
       this.fail(NO_SPAN, hasId ? id : null, INVALID_REQUEST, 'Invalid request: "jsonrpc" must be "2.0" and "method" a string');
       return;
     }
-    const params = message['params'] ?? {};
+    const params = 'params' in message ? message['params'] : {};
     if (!isBag(params)) {
       this.observe.warn(`the params of an MCP ${method} are not an object`, [['mcp.method.name', method]]);
       if (hasId) this.fail(NO_SPAN, id, INVALID_PARAMS, 'Invalid params: "params" must be an object');
@@ -178,7 +187,7 @@ export class McpStdioServer {
     if (typeof target !== 'string' && typeof target !== 'number') return;
     const key = JSON.stringify(target);
     // A request that has been answered already, or never existed, is not remembered: its id may be used again.
-    if (!this.running.has(key)) return;
+    if (!this.running.has(key) || this.cancelled.has(key)) return;
     this.cancelled.add(key);
     this.tools.cancel(key);
   }
@@ -238,11 +247,10 @@ export class McpStdioServer {
 
   private call(end: End, trace: TraceContext, id: RequestId, era: Era, params: Bag): void {
     const name = params['name'];
-    const args = params['arguments'] ?? {};
+    const args = 'arguments' in params ? params['arguments'] : {};
     if (typeof name !== 'string' || name === '') return this.fail(end, id, INVALID_PARAMS, 'Invalid params: "name" must be a tool name');
     if (!isBag(args)) return this.fail(end, id, INVALID_PARAMS, 'Invalid params: "arguments" must be an object');
     const key = JSON.stringify(id);
-    if (this.running.has(key)) return this.fail(end, id, INVALID_REQUEST, 'Invalid request: a request with this id is still running');
     const done = this.tools.call(name, JSON.stringify(args), key, trace).then(
       // A tool's own error is answered as a result, and its span says it failed, as the MCP conventions have it.
       (result) => this.answer(result.isError ? toolFailed(end) : end, id, this.result(era, { content: [{ type: 'text', text: result.text }], isError: result.isError })),

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { connect } from 'node:net';
 import { test } from 'node:test';
 import { memoryTelemetry, observer } from '@fwa/runtime';
-import { startServer } from '../src/server/server.ts';
+import { startHttpServer, startServer } from '../src/server/server.ts';
 
 /** Sends `head` as written and gives everything the server answers before it closes, or within five quiet seconds. */
 async function exchange(port: number, head: string): Promise<string> {
@@ -144,6 +144,32 @@ test('21.4: a kept-alive connection left idle past the time the server advertise
     assert.equal(closed, false, 'the server has not closed the connection');
     socket.write('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
     await answered(2);
+  } finally {
+    socket.destroy();
+    await server.close();
+  }
+});
+
+test('a disconnect while an API handler opens a session releases the late response stream', { timeout: 10000 }, async () => {
+  let started = (): void => undefined;
+  let cancelled = (): void => undefined;
+  const opening = new Promise<void>((done) => { started = done; });
+  const closed = new Promise<void>((done) => { cancelled = done; });
+  const server = await startHttpServer({
+    host: '127.0.0.1', port: 0, maxConnections: 2,
+    log: observer(memoryTelemetry(100), 'server', Date.now),
+    handler: async (request) => {
+      started();
+      await new Promise<void>((done) => request.signal.addEventListener('abort', () => done(), { once: true }));
+      return new Response(new ReadableStream({ cancel: cancelled }));
+    },
+  });
+  const socket = connect(server.port, '127.0.0.1');
+  try {
+    socket.write('GET /v3/session HTTP/1.1\r\nHost: localhost\r\n\r\n');
+    await opening;
+    socket.destroy();
+    await closed;
   } finally {
     socket.destroy();
     await server.close();

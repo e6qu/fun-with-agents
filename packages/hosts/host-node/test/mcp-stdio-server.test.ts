@@ -179,3 +179,30 @@ test('31, OB2: each request is a server span; a call continues the client\'s tra
   const logs = h.signals().flatMap((signal) => (signal.kind === 'Log' ? [signal] : []));
   assert.deepEqual(logs.map((log) => [log.level, log.message]), [['warn', 'a line from the MCP client is not JSON']]);
 });
+
+test('invalid request IDs, null arguments and duplicate IDs cannot dispatch calls or interfere with cancellation', async () => {
+  const h = harness();
+  h.server.receive('['.repeat(10000) + ']'.repeat(10000));
+  assert.equal(errorCode(last(h)), -32600);
+  for (const id of [null, 1.5, true, {}, Number.MAX_SAFE_INTEGER + 1]) {
+    h.send({ id, method: 'tools/call', params: { _meta: META, name: 'echo' } });
+    assert.equal(errorCode(last(h)), -32600);
+    assert.equal(last(h)['id'], null);
+  }
+  h.send({ id: 7, method: 'tools/call', params: { _meta: META, name: 'echo', arguments: null } });
+  assert.equal(errorCode(last(h)), -32602);
+  assert.equal(h.open.size, 0);
+  h.send({ id: 8, method: 'tools/call', params: { _meta: META, name: 'echo' } });
+  h.send({ id: 8, method: 'tools/list', params: { _meta: META } });
+  assert.equal(errorCode(last(h)), -32600);
+  h.send({ id: null, method: 'notifications/cancelled', params: { requestId: 8 } });
+  assert.equal(h.cancelled.length, 0);
+  h.send({ method: 'notifications/cancelled', params: { requestId: 8 } });
+  h.send({ method: 'notifications/cancelled', params: { requestId: 8 } });
+  assert.equal(h.cancelled.length, 1);
+  const before = h.written.length;
+  h.send({ id: 8, method: 'tools/list', params: { _meta: META } });
+  await h.server.settled();
+  assert.equal(h.written.length, before + 1);
+  assert.equal(errorCode(last(h)), -32600);
+});

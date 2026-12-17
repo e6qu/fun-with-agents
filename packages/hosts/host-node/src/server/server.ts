@@ -97,6 +97,12 @@ function toRequest(incoming: IncomingMessage, authority: string, abort: AbortSig
 }
 
 async function send(response: Response, outgoing: ServerResponse): Promise<void> {
+  // A session can take time to open. If the client left before its
+  // response was ready, the close event has already fired.
+  if (outgoing.destroyed) {
+    await response.body?.cancel();
+    return;
+  }
   const headers: { [name: string]: string } = {};
   response.headers.forEach((value, name) => {
     headers[name] = value;

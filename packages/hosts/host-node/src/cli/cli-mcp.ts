@@ -14,7 +14,7 @@
 // imported once: a session whose latest import is that directory is served as
 // it is, and one whose latest import is another directory is refused.
 
-import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
@@ -27,17 +27,17 @@ import { McpBridge } from '../mcp/mcp-bridge.ts';
 import { McpStdioServer } from '../mcp/mcp-stdio-server.ts';
 import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
 import type { NamedSandbox } from '../sandbox/sandbox-client.ts';
-import { parseSessionConfig } from '../session/assemble-session.ts';
+import { parseNodeSessionConfig } from '../session/node-config.ts';
 import { openNodeSession, openNodeSessionInSandbox } from '../session/open-session.ts';
 import type { NodeSession, NodeSessionOptions } from '../session/open-session.ts';
 import { stderrTelemetry } from '../observability/process-signals.ts';
 import { describeStop } from './cli-main.ts';
 import { importDirectory } from './cli-project.ts';
+import { makePrivateDirectory } from '../session/private-directory.ts';
+import { holdSessionDirectory } from '../session/session-lock.ts';
+import { readServedRole, saveMetadata } from '../session/session-metadata.ts';
 import { serveLines } from './cli-stdio.ts';
 import { INTEROP_USAGE, parsedArguments } from './usage.ts';
-
-/** The file in a session directory that names the role `mcp serve` made the session with. */
-const ROLE_FILE = 'mcp-serve-role';
 
 /** Tools that start another agent, which would need a model to run: a role holding one is not served. */
 const SPAWNING = ['spawn', 'spawn_workflow', 'plan'];
@@ -50,7 +50,7 @@ const SPAWNING = ['spawn', 'spawn_workflow', 'plan'];
 export function servedConfig(configText: string, role: string): string {
   const raw: unknown = JSON.parse(configText);
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('the configuration is not a JSON object');
-  const config = parseSessionConfig(configText);
+  const config = parseNodeSessionConfig(configText);
   const found = config.roles.find((candidate) => candidate.name === role);
   if (found === undefined) throw new Error(`--role: the configuration has no role "${role}"; it has ${config.roles.map((candidate) => `"${candidate.name}"`).join(', ')}`);
   const spawning = found.tools.filter((tool) => SPAWNING.includes(tool));
@@ -60,21 +60,17 @@ export function servedConfig(configText: string, role: string): string {
 
 /** Refuses a session directory made for another role, or made by another command. */
 function checkRole(directory: string, role: string): void {
-  const file = join(directory, ROLE_FILE);
-  if (existsSync(file)) {
-    const recorded = readFileSync(file, 'utf8').trim();
+  makePrivateDirectory(directory);
+  holdSessionDirectory(directory);
+  const recorded = readServedRole(directory);
+  if (recorded !== undefined) {
     if (recorded !== role) throw new Error(`the session in ${directory} was made by fwa mcp serve for role "${recorded}"; serve it with --role ${recorded}, or use a new directory`);
     return;
   }
   if (existsSync(join(directory, 'session.sqlite'))) throw new Error(`the session in ${directory} was not made by fwa mcp serve; use a new directory (with --project <dir> to import a project into it)`);
-}
-
-function recordRole(directory: string, role: string): void {
-  const file = join(directory, ROLE_FILE);
-  if (existsSync(file)) return;
-  // Written whole or not at all: a crash between the two leaves no half-written role.
-  writeFileSync(`${file}.tmp`, `${role}\n`);
-  renameSync(`${file}.tmp`, file);
+  // Record the role before creating a database, so interrupted startup
+  // never leaves a session that the same MCP client cannot reopen.
+  saveMetadata(directory, 'mcp-serve-role', role);
 }
 
 /** Imports `project` into the session unless its latest import is that directory; refuses one whose latest import is another. */
@@ -165,13 +161,12 @@ export async function mcpCommand(host: RuntimeHost, harness: HarnessLauncher, ar
     environment: process.env,
     fetch: globalThis.fetch,
     providers: bridge.providers(),
-    evaluation: configuredEvaluation(parseSessionConfig(configText), { harness, environment: process.env, now: () => Date.now() }),
+    evaluation: configuredEvaluation(parseNodeSessionConfig(configText), { harness, environment: process.env, now: () => Date.now() }),
     // Standard output is the protocol's: warnings and errors go to standard error, and every signal to the signal files (31).
     telemetry: stderrTelemetry((text) => process.stderr.write(text), false),
     notify: bridge.notify,
   };
   const opened = line.sandbox.kind === 'Some' ? await openNodeSessionInSandbox(options, line.sandbox.value) : await openNodeSession(options);
-  recordRole(line.directory, line.role);
   if (line.project.kind === 'Some') await importOnce(opened, line.project.value, line.directory);
   bridge.attach(opened.session);
 

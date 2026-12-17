@@ -54,7 +54,15 @@ test('32.6: a session is opened only for a page with the token; one that is not 
 test('32.6: the home refuses a wrong token, a name that could leave the directory, a session that exists, a workspace without --sandboxes, and a pin on what is not there; a pin is kept in pins.json and survives a file that does not parse', async () => {
   const served = await serveHome('home-refusals', scriptedProvider('anthropic', []).provider);
   try {
-    assert.equal((await fetch(`${served.base}/v3/home`)).status, 401);
+    const homeUrl = `${served.base}/v3/home`;
+    const unauthorized = await fetch(homeUrl);
+    assert.equal(unauthorized.status, 401);
+    assert.equal(unauthorized.headers.get('www-authenticate'), 'Bearer');
+    assert.equal((await fetch(homeUrl, { headers: { authorization: `bearer  ${TOKEN}` } })).status, 200);
+    const invalid = new Uint8Array([...new TextEncoder().encode('{"kind":"NewSession","name":"'), 255, ...new TextEncoder().encode('"}')]);
+    const badBody = await fetch(homeUrl, { method: 'POST', headers: auth, body: invalid });
+    assert.equal(badBody.status, 400);
+    assert.match(await badBody.text(), /UTF-8/);
     assert.equal((await fetch(`${served.base}/v3/home`, { headers: { authorization: 'Bearer nope' } })).status, 401);
     assert.equal((await fetch(`${served.base}/v3/session`, { headers: auth })).status, 404, 'the home is no session');
     assert.equal((await fetch(`${served.base}/v3/home`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{"kind":"Frob"}' })).status, 400);
@@ -197,7 +205,7 @@ test('32.6, 21.4: each session has its page, protocol and channel under /session
     assert.equal((await fetch(`${served.base}/sessions/work/elsewhere`)).status, 404);
     assert.equal((await fetch(`${served.base}/sessions/work/v3/session`)).status, 401);
 
-    const info = await fetch(`${served.base}/sessions/work/v3/session`, { headers: auth });
+    const info = await fetch(`${served.base}/sessions/work/v3/session`, { headers: { authorization: `bearer ${TOKEN}` } });
     assert.equal(info.status, 200);
     const sent = await fetch(`${served.base}/sessions/work/v3/messages`, {
       method: 'POST',

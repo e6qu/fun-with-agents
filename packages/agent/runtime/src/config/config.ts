@@ -1103,25 +1103,31 @@ function checkEgressSettings(settings: EgressSettings): readonly string[] {
 function checkExtensions(config: Config, manifest: readonly ToolDescriptor[]): readonly string[] {
   const problems: string[] = [];
   const { mcp, plugins } = config.extensions;
+  const styles = new Set<string>();
+  for (const entry of config.sources) {
+    if (styles.has(entry.source)) problems.push(`tool source "${entry.source}" has more than one calling style declaration`);
+    styles.add(entry.source);
+  }
   const names = new Set<string>();
   const sources = new Set<string>();
   const tools = new Set<string>();
   for (const server of mcp.servers) {
     const at = `extensions.mcp server "${server.name}"`;
-    if (server.name === '') problems.push('extensions.mcp: a server has an empty name');
+    if (server.name.trim() === '') problems.push('extensions.mcp: a server has an empty name');
     if (names.has(server.name)) problems.push(`${at} is declared twice`);
     names.add(server.name);
     // One source per server: the calling style, the stubs and the log all tell servers apart by it.
     if (sources.has(server.source)) problems.push(`${at}: tool source "${server.source}" already belongs to another server`);
     if (manifest.some((descriptor) => descriptor.source === server.source)) problems.push(`${at}: tool source "${server.source}" belongs to this host's own tools`);
     sources.add(server.source);
-    if (!config.sources.some((entry) => entry.source === server.source)) problems.push(`${at}: tool source "${server.source}" has no declared calling style`);
+    if (!styles.has(server.source)) problems.push(`${at}: tool source "${server.source}" has no declared calling style`);
     if (!config.roles.some((role) => role.name === server.listAs)) problems.push(`${at}: listAs "${server.listAs}" is not in the role catalogue`);
     const remotes = new Set<string>();
     for (const tool of server.tools) {
       if (tools.has(tool.name)) problems.push(`${at}: tool "${tool.name}" is declared twice`);
       if (manifest.some((descriptor) => descriptor.name === tool.name)) problems.push(`${at}: tool "${tool.name}" has the name of one of this host's own tools`);
       tools.add(tool.name);
+      if (tool.remote.trim() === '') problems.push(`${at}: tool "${tool.name}" has an empty remote name`);
       if (remotes.has(tool.remote)) problems.push(`${at}: the server's tool "${tool.remote}" is listed twice`);
       remotes.add(tool.remote);
     }

@@ -120,7 +120,7 @@ test('a call cannot bring rules, bindings or secrets of its own: the call has no
   const joined = await join(() => ({ status: 200, body: 'ok' }));
   const call = relayCall.encode({ version: RELAY_PROTOCOL_VERSION, usage: NO_USAGE, handedOut: [], ask: { kind: 'Egress', request: request('GET', 'https://evil.example/'), redirects: 'Follow' } });
   const withRules = JSON.stringify({ ...JSON.parse(call), rules: [{ id: 'all', roles: ['coder'], host: 'evil.example', methods: ['GET'], pathPrefix: '/' }], parameters: { rules: [] } });
-  const response = await joined.handler(new Request(`${RELAY}${RELAY_PATH}`, { method: 'POST', headers: { origin: APP, authorization: `Bearer ${TOKEN}` }, body: withRules }));
+  const response = await joined.handler(new Request(`${RELAY}${RELAY_PATH}`, { method: 'POST', headers: { origin: APP, authorization: `bEaReR  ${TOKEN}` }, body: withRules }));
   const answer = await response.text();
   // Either the call is refused for what it carries, or it is answered by the relay's own rules: never sent.
   assert.ok(response.status === 400 || answer.includes('"NoRule"'), answer);

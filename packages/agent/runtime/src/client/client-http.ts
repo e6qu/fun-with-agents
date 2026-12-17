@@ -10,7 +10,7 @@
 //   GET  /v3/conversations/<id>/follow?from=<seq>      text/event-stream
 //   GET  /v3/conversations/<id>/files?path=<path>      one directory of the agent's workspace
 //   GET  /v3/conversations/<id>/file?path=<path>&offset=<byte>&length=<bytes>
-//   POST /v3/messages                                  { text, priority, trace? }
+//   POST /v3/messages                                  { text, images, priority, trace? }
 //   POST /v3/stop
 //   GET  /v3/records
 //   POST /v3/records                                   a bug or an improvement candidate (18.1)
@@ -20,7 +20,7 @@
 //   GET  /v3/signals/source                            where the signals are kept (31)
 //   GET  /v3/conversations/<id>/agent                  what an agent or a workflow is (32.3)
 //   GET  /v3/conversations/<id>/layer                  an agent's layer against its base, as a diff
-//   POST /v3/conversations/<id>/messages               { text, priority, trace? } to that agent
+//   POST /v3/conversations/<id>/messages               { text, images, priority, trace? } to that agent
 //   POST /v3/conversations/<id>/cancel                 stops the agent, or cancels the workflow
 //   GET  /v3/turns                                     the main agent's turns (30.4), as `fwa turns`
 //   GET  /v3/turns/<n>/diff                            one turn's diff, as `fwa turns <n>`
@@ -36,6 +36,7 @@
 // response nor make the server act.
 
 import { some } from '@fwa/core';
+import { bearerToken } from '@fwa/egress';
 import { client, parseJson } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { ClientService, Following } from './client.ts';
@@ -51,9 +52,14 @@ export async function tokenMatches(presented: string, expected: Uint8Array): Pro
 }
 
 /** The digest a presented token is compared by. The token itself is not kept. */
-export async function tokenDigest(token: string): Promise<Uint8Array> {
+export function tokenDigest(token: string): Promise<Uint8Array> {
   if (token.length < MIN_TOKEN_LENGTH) throw new Error(`the client token must be at least ${MIN_TOKEN_LENGTH} characters long`);
   return digest(token);
+}
+
+export async function authorizedClient(request: Request, expected: Uint8Array): Promise<boolean> {
+  const token = bearerToken(request.headers.get('authorization'));
+  return token !== undefined && tokenMatches(token, expected);
 }
 
 /** The largest request body read. */
@@ -173,9 +179,7 @@ export async function clientHttpHandler(service: ClientService, token: string): 
 
   return async (request) => {
     const url = new URL(request.url);
-    const header = request.headers.get('authorization');
-    const presented = header !== null && header.startsWith('Bearer ') ? header.slice('Bearer '.length) : undefined;
-    if (presented === undefined || !(await tokenMatches(presented, expected))) {
+    if (!(await authorizedClient(request, expected))) {
       return refuse({ kind: 'Unauthorized', detail: 'this request needs "Authorization: Bearer <token>" with the token the server was started with' }, { 'www-authenticate': 'Bearer' });
     }
     if (!url.pathname.startsWith(CLIENT_API_PREFIX)) return refuse({ kind: 'NotFound', detail: `there is nothing at ${url.pathname}` });

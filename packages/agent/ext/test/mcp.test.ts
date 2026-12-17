@@ -166,7 +166,7 @@ test('A5: a modern server that speaks no revision this client speaks is refused,
   assert.deepEqual(future.seen.map((request) => request.rpc), ['server/discover']);
 });
 
-test('A5: what the probe reads: a modern answer or modern error stays modern, anything else from a 4xx or another error falls back, a server failure is a fault', () => {
+test('A5: what the probe reads: a modern answer or modern error stays modern, legacy refusals fall back, authentication and service failures are final', () => {
   const rpc = (message: object, status = 200): EgressResponse => answer(JSON.stringify({ jsonrpc: '2.0', id: 1, ...message }), status);
   const cases: [string, EgressResponse, unknown][] = [
     ['a discovery result', rpc({ result: { resultType: 'complete', supportedVersions: ['2026-07-28', '2025-11-25'] } }), { ok: true, value: { kind: 'Modern' } }],
@@ -180,6 +180,9 @@ test('A5: what the probe reads: a modern answer or modern error stays modern, an
     ['an invalid-params error', rpc({ error: { code: -32602, message: 'missing session' } }, 400), { ok: true, value: { kind: 'Legacy' } }],
     ['a 400 with text', answer('Bad Request: no session', 400, 'text/plain'), { ok: true, value: { kind: 'Legacy' } }],
     ['a 405 with nothing', answer('', 405), { ok: true, value: { kind: 'Legacy' } }],
+    ['unauthorized', answer('', 401), { ok: false, error: { kind: 'HttpStatus', status: 401 } }],
+    ['forbidden', answer('', 403), { ok: false, error: { kind: 'HttpStatus', status: 403 } }],
+    ['rate limited', answer('', 429), { ok: false, error: { kind: 'HttpStatus', status: 429 } }],
     ['a server failure', answer('', 503), { ok: false, error: { kind: 'HttpStatus', status: 503 } }],
     ['a redirect', answer('', 302), { ok: false, error: { kind: 'HttpStatus', status: 302 } }],
     ['a discovery result without versions', rpc({ result: { resultType: 'complete' } }), { ok: false, error: { kind: 'Malformed', path: '$.result.supportedVersions', expected: 'a list of text', found: 'nothing' } }],
@@ -197,7 +200,7 @@ test('19.2: every answer that is not what the protocol says is a typed fault nam
     ['a stream with no answer in it', () => readToolsPage(answer('data: {"jsonrpc":"2.0","method":"notifications/message"}\n\n', 200, 'text/event-stream'), 3), { kind: 'NoAnswer' }],
     ['a stream event that is not JSON', () => readToolsPage(answer('data: {}\n\ndata: nope\n\n', 200, 'text/event-stream; charset=utf-8'), 3), { kind: 'Malformed', path: '$.event[1]', expected: 'JSON text', found: '"nope"' }],
     ['a JSON-RPC error', () => readToolsPage(answer(JSON.stringify({ jsonrpc: '2.0', id: 3, error: { code: -32601, message: 'Method not found' } })), 3), { kind: 'RpcError', code: -32601, message: 'Method not found' }],
-    ['an error without a code', () => readToolsPage(answer(JSON.stringify({ jsonrpc: '2.0', id: 3, error: { message: 'x' } })), 3), { kind: 'Malformed', path: '$.error.code', expected: 'a number', found: 'nothing' }],
+    ['an error without a code', () => readToolsPage(answer(JSON.stringify({ jsonrpc: '2.0', id: 3, error: { message: 'x' } })), 3), { kind: 'Malformed', path: '$.error.code', expected: 'an integer', found: 'nothing' }],
     ['no result', () => readToolsPage(answer(JSON.stringify({ jsonrpc: '2.0', id: 3 })), 3), { kind: 'Malformed', path: '$.result', expected: 'a structure', found: 'nothing' }],
     ['tools that are not a list', () => readToolsPage(answer(rpc({ tools: {} })), 3), { kind: 'Malformed', path: '$.result.tools', expected: 'a list', found: 'a structure' }],
     ['a tool without a name', () => readToolsPage(answer(rpc({ tools: [{ inputSchema: {} }] })), 3), { kind: 'Malformed', path: '$.result.tools[0].name', expected: 'a name', found: 'nothing' }],
@@ -680,4 +683,62 @@ test('A5: a tool name that is not plain ASCII goes in Mcp-Name encoded, and the 
   const result = must(await new McpSessions(CLIENT).call(TRACKER_SERVER, via(server), 'issues.größe', '{}', []));
   assert.equal(resultText(result), 'big');
   assert.equal(server.seen.at(-1)?.mcp['mcp-name'], `=?base64?${Buffer.from('issues.größe').toString('base64')}?=`);
+});
+
+test('modern structured results preserve arrays, primitives and JSON null', async () => {
+  const server = tracker();
+  const route = via(server);
+  const sessions = new McpSessions(CLIENT);
+  const [entry] = await entries(server);
+  assert.ok(entry);
+  let id = 2;
+  for (const value of [[1, 2], true, 'ok', 0, null]) {
+    server.override((method) => method === 'tools/call' ? Response.json({ jsonrpc: '2.0', id: id++, result: { resultType: 'complete', content: [], structuredContent: value } }) : undefined);
+    const result = must(await sessions.call(TRACKER_SERVER, route, 'issues.get', '{}', []));
+    assert.deepEqual(callOutcome(entry, result), { kind: 'Succeeded', content: jsonPayload(JSON.stringify(value)) });
+  }
+});
+
+test('legacy session loss is retried once even when the 404 contains a matching RPC error', async () => {
+  const server = tracker(LEGACY_MCP);
+  const sessions = new McpSessions(CLIENT);
+  let sent = 0;
+  server.override((method) => method === 'tools/call' && ++sent === 1 ?
+    Response.json({ jsonrpc: '2.0', id: 3, error: { code: -32000, message: 'Session expired' } }, { status: 404 }) : undefined);
+  const result = must(await sessions.call(TRACKER_SERVER, via(server), 'issues.get', '{"number":1}', []));
+  assert.equal(result.isError, false);
+  assert.equal(server.count('initialize'), 2);
+  assert.equal(sent, 2);
+});
+
+test('MCP rejects ambiguous replies and skips server requests sharing a response ID', () => {
+  const nested = readToolsPage(answer('['.repeat(MAX_JSON_DEPTH + 1) + ']'.repeat(MAX_JSON_DEPTH + 1)), 1);
+  assert.ok(!nested.ok && nested.error.kind === 'Malformed' && nested.error.expected.includes('nested'));
+  const result = { tools: [] };
+  for (const message of [{ jsonrpc: '1.0', id: 1, result }, { jsonrpc: '2.0', id: 1, result, error: { code: 1, message: 'oops' } }]) {
+    const read = readToolsPage(answer(JSON.stringify(message)), 1);
+    assert.ok(!read.ok && read.error.kind === 'Malformed');
+  }
+  const stream = 'data: {"jsonrpc":"2.0","id":1,"method":"ping"}\n\ndata: {"jsonrpc":"2.0","id":1,"result":{"tools":[]}}\n\n';
+  assert.deepEqual(must(readToolsPage(answer(stream, 200, 'text/event-stream'), 1)), { tools: [], next: none });
+});
+
+test('duplicate remote names cannot select an arbitrary schema from an MCP catalog', async () => {
+  const [first] = must(await loadCatalogue(TRACKER_SERVER, deps(tracker()))).tools;
+  assert.ok(first);
+  const result = admitTools(TRACKER_SERVER, [first, { ...first, description: 'conflict' }], 4000);
+  assert.ok(!result.ok);
+  assert.match(describeCatalogueError(result.error), /more than once/);
+});
+
+test('legacy MCP session IDs stay with their endpoint when an alias is reused', async () => {
+  const sessions = new McpSessions(CLIENT);
+  const a = tracker(LEGACY_MCP);
+  const other = MCP_URL + '/second';
+  const b = fakeMcp({ ...DEFAULT_MCP, ...LEGACY_MCP, url: other, tools: ISSUE_TOOLS });
+  must(await sessions.call(TRACKER_SERVER, via(a), 'issues.get', '{"number":1}', []));
+  must(await sessions.call({ ...TRACKER_SERVER, url: url(other) }, via(b), 'issues.get', '{"number":2}', []));
+  assert.equal(b.seen[0]?.rpc, 'server/discover');
+  assert.equal(b.seen[0]?.session, null);
+  assert.equal(b.count('tools/call'), 1);
 });
