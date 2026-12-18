@@ -115,3 +115,13 @@ test('30.5: each stop reason has its own exit code, and the usage says which', (
   for (const [kind, code] of codes) assert.ok(new RegExp(`\\b${code} when`).test(flat), `${kind}: ${code}`);
   for (const other of [11, 130]) assert.ok(flat.includes(`${other} when`), String(other));
 });
+
+test('run fails even when a truncated or refused answer would pass the JSON schema', () => {
+  for (const stopReason of ['max_tokens', 'refusal']) {
+    const parent = tempDirectory('cli-run-incomplete');
+    const schema = written(parent, 'schema.json', SCHEMA);
+    const ran = fwa(parent, ['run', '--config', CONFIG, '--dir', join(parent, 'session'), '--json-schema', schema, 'Go.'], [{ text: '{"answer": 42}', stopReason }]);
+    assert.equal(ran.status, 3, ran.stderr);
+    assert.equal(ran.stdout, '');
+  }
+});

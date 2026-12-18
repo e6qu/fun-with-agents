@@ -31,7 +31,7 @@ export function twoModels(directory: string): string {
   return file;
 }
 
-export type Reply = ({ readonly text: string } | { readonly tool: string; readonly input: unknown }) & { readonly waitMs?: number };
+export type Reply = ({ readonly text: string; readonly stopReason?: 'max_tokens' | 'refusal' } | { readonly tool: string; readonly input: unknown }) & { readonly waitMs?: number };
 
 /** How the fake model answers: "Done." each time, never, or the replies of a script in order. */
 export type FakeModel = { readonly kind: 'say' } | { readonly kind: 'hang' } | { readonly kind: 'script'; readonly directory: string; readonly replies: readonly Reply[] };

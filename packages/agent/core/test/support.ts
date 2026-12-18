@@ -37,6 +37,7 @@ import type {
   HookPoint,
   Result,
   RoleDefinition,
+  StopCause,
   ToolDescriptor,
   ToolInvocation,
 } from '../src/index.ts';
@@ -228,7 +229,7 @@ export class Driver {
     throw new Error(`no ${kind} effect was issued`);
   }
 
-  reply(parts: readonly AssistantPart[], inputTokens = 100): Decision<AgentEvent, Effect> {
+  reply(parts: readonly AssistantPart[], inputTokens = 100, stop?: StopCause): Decision<AgentEvent, Effect> {
     const call = this.last('CallModel');
     const hasTools = parts.some((part) => part.kind === 'ToolUse');
     return this.send({
@@ -239,7 +240,7 @@ export class Driver {
         kind: 'Completed',
         message: {
           parts,
-          stop: hasTools ? { kind: 'ToolUse' } : { kind: 'EndTurn' },
+          stop: stop ?? (hasTools ? { kind: 'ToolUse' } : { kind: 'EndTurn' }),
           usage: { input: tokens(inputTokens), output: tokens(10), cacheRead: tokens(0), cacheWrite: tokens(0) },
         },
       },
@@ -248,7 +249,7 @@ export class Driver {
   }
 
   /** Answers the judge that was asked last with this reply. */
-  judge(reply: string, inputTokens = 40): Decision<AgentEvent, Effect> {
+  judge(reply: string, inputTokens = 40, stop: StopCause = { kind: 'EndTurn' }): Decision<AgentEvent, Effect> {
     return this.send({
       kind: 'JudgeResult',
       decision: { kind: 'NoDecision' },
@@ -258,7 +259,7 @@ export class Driver {
         kind: 'Completed',
         message: {
           parts: [{ kind: 'Text', text: reply }],
-          stop: { kind: 'EndTurn' },
+          stop,
           usage: { input: tokens(inputTokens), output: tokens(10), cacheRead: tokens(0), cacheWrite: tokens(0) },
         },
       },

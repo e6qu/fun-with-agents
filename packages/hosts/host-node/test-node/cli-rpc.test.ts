@@ -195,3 +195,29 @@ test('pi refuses excessive JSON nesting and can answer a subsequent request', as
   client.close();
   assert.equal(await client.ended, 0);
 });
+
+test('pi returns a policy error live and in history, and reports a failed model switch', async (t) => {
+  const directory = tempDirectory('rpc-pi');
+  const replies = [{ tool: 'write_file', input: { path: 'CODEOWNERS', content: 'no' } }, { text: 'Denied.' }, { text: 'partial summary', stopReason: 'max_tokens' }] as const;
+  const pi = rpc(t, 'pi', directory, { kind: 'script', directory, replies }, twoModels(directory));
+  pi.send({ type: 'prompt', message: 'Write the file.' });
+  await pi.next((message) => message['type'] === 'agent_settled', 'the end of the prompt');
+  const end = pi.lines().find((message) => message['type'] === 'tool_execution_end');
+  assert.equal(end?.['isError'], true);
+  assert.match(JSON.stringify(end?.['result']), /CODEOWNERS/);
+  pi.send({ type: 'get_messages' });
+  const history = await pi.next((message) => message['command'] === 'get_messages', 'the messages');
+  const messages = (history['data'] as Message)['messages'] as readonly Message[];
+  const result = messages.find((message) => message['role'] === 'toolResult');
+  assert.equal(result?.['isError'], true);
+  assert.equal(result?.['toolCallId'], end?.['toolCallId']);
+  pi.send({ type: 'set_model', provider: 'anthropic', modelId: SMALL });
+  const change = await pi.next((message) => message['command'] === 'set_model', 'the switch');
+  assert.equal(change['success'], false);
+  assert.match(String(change['error']), /token limit/);
+  pi.send({ type: 'get_state' });
+  const state = await pi.next((message) => message['command'] === 'get_state', 'the state');
+  assert.equal(((state['data'] as Message)['model'] as Message)['id'], 'claude-opus-5-5');
+  pi.close();
+  assert.equal(await pi.ended, 0);
+});

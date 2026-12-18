@@ -198,3 +198,37 @@ test('ACP answers session/new even if stdin closes while the session is starting
   const made = client.lines().find(answerTo(2));
   assert.ok(made && typeof field(made, 'result', 'sessionId') === 'string', JSON.stringify(client.lines()));
 });
+
+test('a prompt reports its own model stop reason, and the next prompt can complete', async (t) => {
+  const sessions = tempDirectory('acp');
+  const replies = [{ text: 'partial', stopReason: 'max_tokens' }, { text: 'no', stopReason: 'refusal' }, { text: 'done' }] as const;
+  const client = acp(t, sessions, { kind: 'script', directory: sessions, replies });
+  await initialize(client);
+  const sessionId = await newSession(client, 2);
+  for (const [index, stopReason] of ['max_tokens', 'refusal', 'end_turn'].entries()) {
+    const id = 3 + index;
+    client.send({ jsonrpc: '2.0', id, method: 'session/prompt', params: { sessionId, prompt: [{ type: 'text', text: 'Go.' }] } });
+    assert.deepEqual((await client.next(answerTo(id), 'the prompt answer'))['result'], { stopReason });
+  }
+  askedNothing(client);
+  client.close();
+  assert.equal(await client.ended, 0);
+});
+
+test('ACP closes a policy denial with a failed tool update and its explanation', async (t) => {
+  const sessions = tempDirectory('acp');
+  const client = acp(t, sessions, { kind: 'script', directory: sessions, replies: [{ tool: 'write_file', input: { path: 'CODEOWNERS', content: 'no' } }] });
+  await initialize(client);
+  const sessionId = await newSession(client, 2);
+  client.send({ jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { sessionId, prompt: [{ type: 'text', text: 'Write the file.' }] } });
+  await client.next(answerTo(3), 'the prompt answer');
+  const [call] = updates(client, sessionId, 'tool_call');
+  const end = updates(client, sessionId, 'tool_call_update').at(-1);
+  assert.ok(call && end);
+  assert.equal(field(end, 'params', 'update', 'toolCallId'), field(call, 'params', 'update', 'toolCallId'));
+  assert.equal(field(end, 'params', 'update', 'status'), 'failed');
+  assert.match(JSON.stringify(field(end, 'params', 'update', 'content')), /CODEOWNERS/);
+  askedNothing(client);
+  client.close();
+  assert.equal(await client.ended, 0);
+});

@@ -16,6 +16,9 @@ alias fwa='node packages/hosts/host-node/src/cli/cli.ts'
 The agent always works unattended, including in `chat`. There is no approval switch. Each call
 runs if policy allows it. A denial names the rule, and the agent can continue with other work.
 For a batch job, give `fwa run` its prompt on the command line and use its exit code.
+A model refusal, a reply cut short by the model’s token limit, or an empty final answer
+ends the run with exit code 3. With `--json-schema`, stdout stays empty even if the partial
+text would pass validation. You can send a new prompt in the same session.
 
 Set policy directly by editing the JSON file you pass to `--config`. Each role has tools and
 path permissions. The `egress` rules control network requests and `project.protectedPaths`
@@ -62,8 +65,8 @@ skip discovery and these catalog checks.
 
 | Provider | Port | Discovery and selection |
 | --- | --- | --- |
-| [Ollama](https://docs.ollama.com/api/tags) (`ollama`) | 11434 | Prioritizes [running models](https://docs.ollama.com/api/ps). Skips remote and cloud tags. When the [catalog reports capabilities](https://github.com/ollama/ollama/blob/main/api/types.go), requires both completion and tool calling. |
-| [LM Studio](https://lmstudio.ai/docs/developer/rest/list) (`lmstudio`) | 1234 | Prefers loaded LLM instances, skips embeddings and models marked as lacking tool training. Falls back to the [OpenAI-compatible catalog](https://lmstudio.ai/docs/developer/openai-compat) on older servers. |
+| [Ollama](https://docs.ollama.com/api/tags) (`ollama`) | 11434 | Prioritizes [running models](https://docs.ollama.com/api/ps). Skips models marked as remote or cloud in either catalog. When the [catalog reports capabilities](https://github.com/ollama/ollama/blob/main/api/types.go), requires both completion and tool calling. |
+| [LM Studio](https://lmstudio.ai/docs/developer/rest/list) (`lmstudio`) | 1234 | Prefers loaded LLM instances and uses the model key if no instance ID is usable. Skips embeddings and models marked as lacking tool training. Falls back to the [OpenAI-compatible catalog](https://lmstudio.ai/docs/developer/openai-compat) on older servers. |
 | [MLX LM](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/server.py) (`mlx`) | 8080 | Start `mlx_lm.server --model <model>` directly. The agent checks the Python server header, `/v1/models` and `/health`. It uses `default_model` to avoid loading a different model from the cache listing. |
 | [puny-local-ai](https://github.com/e6qu/puny-local-ai) (`puny`) | 8081 | Start `./bin/serve-qwen` on Apple Silicon. The agent recognizes Puny's `default_model` entry in `/v1/models` and uses the guarded server directly. |
 

@@ -8,7 +8,7 @@
 // conversation (hooks, egress records, decisions). The assistant's text and
 // tool calls, the tool results and the user's messages are all there.
 
-import { modelApi } from '@fwa/core';
+import { modelApi, modelToolResult } from '@fwa/core';
 import type { AgentEvent, AssistantMessage, ModelRef, ModelUsage, Payload, StopCause } from '@fwa/core';
 import { argumentsJson, payloadText } from '../payload-json.ts';
 import type { Json } from '../payload-json.ts';
@@ -97,12 +97,15 @@ export function piEntries(events: readonly AgentEvent[]): readonly PiEntry[] {
         entries.push({ kind: 'Message', seq: event.seq, at: event.at, message: piAssistant(event.message, model, event.at) });
         break;
       }
+      case 'policy_denied':
+      case 'tool_outcome_unknown':
       case 'tool_result': {
         // Only the model's own calls: a program's calls inside `run_code` are its business, and the core's are not the conversation.
-        if (event.ref.kind !== 'Model') break;
-        const name = tools.get(event.ref.call);
-        if (name === undefined) throw new Error(`event ${event.seq} is the result of call ${event.ref.call}, which no assistant message made`);
-        entries.push({ kind: 'Message', seq: event.seq, at: event.at, message: piToolResult(event.ref.call, name, event.outcome.content, event.outcome.kind === 'Failed', event.at) });
+        const result = modelToolResult(event);
+        if (result === undefined) break;
+        const name = tools.get(result.call);
+        if (name === undefined) throw new Error(`event ${event.seq} is the result of call ${result.call}, which no assistant message made`);
+        entries.push({ kind: 'Message', seq: event.seq, at: event.at, message: piToolResult(result.call, name, result.content, result.status === 'Error', event.at) });
         break;
       }
       default:

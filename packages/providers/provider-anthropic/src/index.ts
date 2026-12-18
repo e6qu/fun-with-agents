@@ -225,9 +225,11 @@ function stopOf(message: { readonly [key: string]: unknown }): Result<StopCause,
 }
 
 /** A call's arguments. The SDK parses the streamed arguments when they are first read, and throws if they are not JSON. */
-function streamedInput(block: { readonly [key: string]: unknown }): Result<unknown, ModelFailure> {
+function streamedInput(block: { readonly [key: string]: unknown }): Result<Payload, ModelFailure> {
   try {
-    return ok(block['input']);
+    const input = block['input'];
+    if (!isRecord(input)) return unparseable('$.content[].input', 'a tool input object', input);
+    return ok(jsonPayload(JSON.stringify(input)));
   } catch (cause) {
     return unparseable('$.content[].input', "the call's arguments as JSON", cause instanceof Error ? cause.message : cause);
   }
@@ -238,6 +240,7 @@ const CUT_OFF = 'the response ended before this call was complete, so it was not
 /** The SDK's final message, read as what it is: the vendor's JSON, which the SDK's types do not check. */
 function parseMessage(message: unknown, context: ModelCallContext, model: ModelRef): Result<AssistantMessage, ModelFailure> {
   if (!isRecord(message)) return unparseable('$', 'a message', message);
+  if (message['role'] !== 'assistant') return unparseable('$.role', 'assistant', message['role']);
   const stop = stopOf(message);
   if (!stop.ok) return stop;
   // A call inside a response that was cut off or refused may be incomplete. It is never run.
@@ -245,6 +248,8 @@ function parseMessage(message: unknown, context: ModelCallContext, model: ModelR
 
   const content = message['content'];
   if (!Array.isArray(content)) return unparseable('$.content', 'a list', content);
+  const hasCalls = content.some((block: unknown) => isRecord(block) && block['type'] === 'tool_use');
+  if (complete && hasCalls !== (stop.value.kind === 'ToolUse')) return unparseable('$.stop_reason', 'a stop reason consistent with the tool calls', message['stop_reason']);
   const parts: AssistantPart[] = [];
   for (const block of content) {
     if (!isRecord(block)) return unparseable('$.content[]', 'a content block', block);
@@ -264,7 +269,7 @@ function parseMessage(message: unknown, context: ModelCallContext, model: ModelR
         if (typeof name !== 'string') return unparseable('$.content[].name', 'text', name);
         const input = streamedInput(block);
         if (!input.ok) return input;
-        const args = jsonPayload(JSON.stringify(input.value ?? {}));
+        const args = input.value;
         const invocation = complete ? context.parseToolCall(name, args) : ({ kind: 'Invalid', tool: name, args, problem: CUT_OFF } as const);
         parts.push({ kind: 'ToolUse', call: call.value, name, args, invocation });
         break;

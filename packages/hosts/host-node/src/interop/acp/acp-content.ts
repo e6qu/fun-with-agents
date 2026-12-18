@@ -149,10 +149,12 @@ export type PromptEnd = { readonly kind: 'Stopped'; readonly stopReason: string 
  */
 export function promptEnd(reason: StopReason, last: StopCause | undefined, cancelled: boolean): PromptEnd {
   if (cancelled) return { kind: 'Stopped', stopReason: 'cancelled' };
+  if (reason.kind === 'Failed' || reason.kind === 'Completed') {
+    if (last?.kind === 'Refusal') return { kind: 'Stopped', stopReason: 'refusal' };
+    if (last?.kind === 'MaxOutputTokens') return { kind: 'Stopped', stopReason: 'max_tokens' };
+  }
   switch (reason.kind) {
     case 'Completed':
-      if (last?.kind === 'Refusal') return { kind: 'Stopped', stopReason: 'refusal' };
-      if (last?.kind === 'MaxOutputTokens') return { kind: 'Stopped', stopReason: 'max_tokens' };
       return { kind: 'Stopped', stopReason: 'end_turn' };
     case 'Blocked':
       // The agent ended its turn itself, and its reason is in what it said: ACP has no stop reason closer than this.

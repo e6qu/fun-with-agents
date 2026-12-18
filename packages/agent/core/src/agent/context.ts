@@ -3,7 +3,7 @@
 // order, then the system prompt, then messages that only ever grow (C1).
 
 import type { CallId, EffectId } from '../base/brand.ts';
-import type { AgentEvent, ToolOutcome } from './events.ts';
+import type { AgentEvent, AgentEventBody } from './events.ts';
 import type {
   AssistantMessage,
   AssistantPart,
@@ -67,9 +67,16 @@ export function toolDefinitions(parameters: AgentParameters, loaded: readonly To
 const UNKNOWN_OUTCOME =
   'outcome unknown: this call was interrupted before its result was recorded. It may or may not have taken effect. Verify the current state before continuing.';
 
-function resultItem(call: CallId, outcome: ToolOutcome): ToolResultItem {
-  if (outcome.kind === 'Failed') return { call, status: 'Error', content: outcome.content, images: [] };
-  return { call, status: 'Ok', content: outcome.content, images: outcome.images };
+/** The result visible to the model and conversation clients for each way a call can end. */
+export function modelToolResult(event: Extract<AgentEventBody, { kind: 'tool_result' | 'policy_denied' | 'tool_outcome_unknown' }>): ToolResultItem | undefined {
+  if (event.ref.kind !== 'Model') return undefined;
+  const call = event.ref.call;
+  if (event.kind === 'tool_result' && event.outcome.kind === 'Succeeded') {
+    return { call, status: 'Ok', content: event.outcome.content, images: event.outcome.images };
+  }
+  const content = event.kind === 'tool_result' ? event.outcome.content
+    : textPayload(event.kind === 'policy_denied' ? describeDenial(event.denial) : UNKNOWN_OUTCOME);
+  return { call, status: 'Error', content, images: [] };
 }
 
 function renderTodo(items: readonly TodoItem[]): string {
@@ -133,7 +140,10 @@ export const HANDOFF_INSTRUCTION = [
  * in the core halts the session (K6).
  */
 export function assembleRequest(parameters: AgentParameters, input: AssemblyInput): ModelRequest {
-  const results = new Map<string, ToolResultItem>();
+  // A provider can reuse its call ids on the very next round. Keep each reply's
+  // results together, including rounds that a later rewind hides.
+  const rounds = new Map<EffectId, Map<CallId, ToolResultItem>>();
+  let results = new Map<CallId, ToolResultItem>();
   const summaryCalls = new Set<EffectId>();
   let lead: readonly ContextItem[] = [];
   // 30.4: what a rewind undid is no longer part of the conversation, from the input that opened the turn to the rewind.
@@ -144,24 +154,17 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
       case 'model_call':
         if (event.purpose === 'Summary') summaryCalls.add(event.effect);
         break;
+      case 'assistant_message':
+        results = new Map();
+        rounds.set(event.effect, results);
+        break;
       case 'tool_result':
-        if (event.ref.kind === 'Model') results.set(event.ref.call, resultItem(event.ref.call, event.outcome));
-        break;
       case 'policy_denied':
-        if (event.ref.kind === 'Model') {
-          results.set(event.ref.call, {
-            call: event.ref.call,
-            status: 'Error',
-            content: textPayload(describeDenial(event.denial)),
-            images: [],
-          });
-        }
+      case 'tool_outcome_unknown': {
+        const result = modelToolResult(event);
+        if (result !== undefined) results.set(result.call, result);
         break;
-      case 'tool_outcome_unknown':
-        if (event.ref.kind === 'Model') {
-          results.set(event.ref.call, { call: event.ref.call, status: 'Error', content: textPayload(UNKNOWN_OUTCOME), images: [] });
-        }
-        break;
+      }
       case 'workspace_moved':
         if (event.move.kind === 'Rewound') undone.push({ from: event.move.fromSeq, to: event.seq });
         break;
@@ -239,9 +242,9 @@ export function assembleRequest(parameters: AgentParameters, input: AssemblyInpu
         }
         break;
       case 'assistant_message': {
-        if (summaryCalls.has(event.effect)) break;
+        if (summaryCalls.has(event.effect) || event.message.parts.length === 0) break;
         items.push({ kind: 'Assistant', message: forVendor(event.message, input.model.provider) });
-        const answered = toolResultsFor(event.message, results);
+        const answered = toolResultsFor(event.message, rounds.get(event.effect));
         if (isNonEmpty(answered)) items.push({ kind: 'ToolResults', results: answered });
         break;
       }
@@ -373,11 +376,11 @@ function describeMove(parameters: AgentParameters, move: WorkspaceMove, first: n
   }
 }
 
-function toolResultsFor(message: AssistantMessage, results: ReadonlyMap<string, ToolResultItem>): ToolResultItem[] {
+function toolResultsFor(message: AssistantMessage, results: ReadonlyMap<CallId, ToolResultItem> | undefined): ToolResultItem[] {
   const out: ToolResultItem[] = [];
   for (const part of message.parts) {
     if (part.kind !== 'ToolUse') continue;
-    const result = results.get(part.call);
+    const result = results?.get(part.call);
     if (result === undefined) {
       throw new Error(`context assembly: tool call ${part.call} has no recorded result`);
     }
