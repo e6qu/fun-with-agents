@@ -246,3 +246,26 @@ test('local --json drains a large catalog into a slow pipe before the CLI exits'
     server.close();
   }
 });
+
+test('Ollama never promotes a remote alias or incompatible model when catalogs disagree', async () => {
+  const tags = [
+    { name: 'good' }, { name: 'remote' }, { name: 'embed' }, { name: 'duplicate' },
+    { name: 'duplicate', remote_host: 'cloud' }, { name: 'alias', model: 'remote:cloud' },
+  ];
+  const active = [{ name: 'remote', remote_model: 'off-host' }, { name: 'embed', capabilities: ['embedding'] }];
+  const servers = await discoverLocal('ollama', undefined, async (_, path) => ({
+    json: { models: path === '/api/ps' ? active : tags }, server: '',
+  }));
+  assert.deepEqual(servers[0]?.models, ['good']);
+});
+
+test('LM Studio keeps a usable key when the loaded instance has no usable id', async () => {
+  const servers = await discoverLocal('lmstudio', undefined, async () => ({
+    json: { models: [
+      { type: 'llm', key: 'a' },
+      { type: 'llm', key: 'b', loaded_instances: [{}, { id: 'bad id' }] },
+      { type: 'llm', key: 'c', loaded_instances: [{ id: 'loaded-c' }] },
+    ] }, server: '',
+  }));
+  assert.deepEqual(servers[0]?.models, ['loaded-c', 'a', 'b']);
+});

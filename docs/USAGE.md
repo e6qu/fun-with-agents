@@ -65,8 +65,8 @@ skip discovery and these catalog checks.
 
 | Provider | Port | Discovery and selection |
 | --- | --- | --- |
-| [Ollama](https://docs.ollama.com/api/tags) (`ollama`) | 11434 | Prioritizes [running models](https://docs.ollama.com/api/ps). Skips remote and cloud tags. When the [catalog reports capabilities](https://github.com/ollama/ollama/blob/main/api/types.go), requires both completion and tool calling. |
-| [LM Studio](https://lmstudio.ai/docs/developer/rest/list) (`lmstudio`) | 1234 | Prefers loaded LLM instances, skips embeddings and models marked as lacking tool training. Falls back to the [OpenAI-compatible catalog](https://lmstudio.ai/docs/developer/openai-compat) on older servers. |
+| [Ollama](https://docs.ollama.com/api/tags) (`ollama`) | 11434 | Prioritizes [running models](https://docs.ollama.com/api/ps). Skips models marked as remote or cloud in either catalog. When the [catalog reports capabilities](https://github.com/ollama/ollama/blob/main/api/types.go), requires both completion and tool calling. |
+| [LM Studio](https://lmstudio.ai/docs/developer/rest/list) (`lmstudio`) | 1234 | Prefers loaded LLM instances and uses the model key if no instance ID is usable. Skips embeddings and models marked as lacking tool training. Falls back to the [OpenAI-compatible catalog](https://lmstudio.ai/docs/developer/openai-compat) on older servers. |
 | [MLX LM](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/server.py) (`mlx`) | 8080 | Start `mlx_lm.server --model <model>` directly. The agent checks the Python server header, `/v1/models` and `/health`. It uses `default_model` to avoid loading a different model from the cache listing. |
 | [puny-local-ai](https://github.com/e6qu/puny-local-ai) (`puny`) | 8081 | Start `./bin/serve-qwen` on Apple Silicon. The agent recognizes Puny's `default_model` entry in `/v1/models` and uses the guarded server directly. |
 

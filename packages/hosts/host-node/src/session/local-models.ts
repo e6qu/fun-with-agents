@@ -98,15 +98,25 @@ function modelIds(ids: readonly unknown[]): string[] {
 
 // Older Ollama versions omit capabilities. When known, the model needs
 // both text completion and tool calling for an agent session.
-function ollamaModels(tags: unknown): string[] | undefined {
+function ollamaModels(tags: unknown, running: unknown): string[] | undefined {
   if (!record(tags) || !Array.isArray(tags['models'])) return undefined;
-  const ids = tags['models'].filter(record).filter((entry) => {
-    if (entry['remote_host'] || entry['remote_model']) return false;
+  const catalog = tags['models'].filter(record);
+  const active = record(running) && Array.isArray(running['models']) ? running['models'].filter(record) : [];
+  const names = (entry: Record<string, unknown>) => [entry['name'], entry['model']].filter((id): id is string => typeof id === 'string');
+  const loaded = new Set(active.flatMap(names));
+  const excluded = new Set<string>();
+  // A stale or duplicate tag must not override explicit information about a running model.
+  for (const entry of [...catalog, ...active]) {
+    const ids = names(entry);
     const capabilities = entry['capabilities'];
-    return capabilities == null || (Array.isArray(capabilities) &&
+    const compatible = capabilities == null || (Array.isArray(capabilities) &&
       capabilities.includes('completion') && capabilities.includes('tools'));
-  }).map((entry) => entry['name'] ?? entry['model']);
-  return modelIds(ids).filter((id) => !/[:-]cloud$/i.test(id));
+    if (!compatible || entry['remote_host'] || entry['remote_model'] || ids.some((id) => /[:-]cloud$/i.test(id))) {
+      for (const id of ids) excluded.add(id);
+    }
+  }
+  const models = modelIds(catalog.map((entry) => entry['name'] ?? entry['model'])).filter((id) => !excluded.has(id));
+  return models.sort((a, b) => Number(loaded.has(b)) - Number(loaded.has(a)));
 }
 
 function studioLLM(entry: Record<string, unknown>): boolean {
@@ -117,12 +127,8 @@ function studioLLM(entry: Record<string, unknown>): boolean {
 async function inspect(provider: LocalSource, port: number, get: Probe): Promise<LocalServer | undefined> {
   if (provider === 'ollama') {
     const [catalog, running] = await Promise.all([get(port, '/api/tags'), get(port, '/api/ps')]);
-    const models = ollamaModels(catalog?.json);
+    const models = ollamaModels(catalog?.json, running?.json);
     if (!models) return undefined;
-    const active = running?.json;
-    const loaded = new Set(record(active) && Array.isArray(active['models'])
-      ? active['models'].filter(record).map((entry) => entry['name'] ?? entry['model']) : []);
-    models.sort((a, b) => Number(loaded.has(b)) - Number(loaded.has(a)));
     return { provider, port, models };
   }
   if (provider === 'lmstudio') {
@@ -133,7 +139,8 @@ async function inspect(provider: LocalSource, port: number, get: Probe): Promise
       for (const entry of native['models'].filter(record)) {
         if (entry['type'] !== 'llm' || !studioLLM(entry)) continue;
         const instances = entry['loaded_instances'];
-        if (Array.isArray(instances) && instances.length) loaded.push(...instances.filter(record).map((instance) => instance['id']));
+        const ids = Array.isArray(instances) ? modelIds(instances.filter(record).map((instance) => instance['id'])) : [];
+        if (ids.length > 0) loaded.push(...ids);
         else available.push(entry['key']);
       }
       return { provider, port, models: [...new Set([...modelIds(loaded), ...modelIds(available)])] };
