@@ -35,8 +35,10 @@ with concurrent.futures.ThreadPoolExecutor(4) as pool:
     print('pool', list(pool.map(lambda x: x * x, range(6))))
 
 event = threading.Event()
-started = time.monotonic()
-print('event timeout', event.wait(0.1), round(time.monotonic() - started, 1))
+# A busy host may schedule us late. An unset event must wait at least until its deadline.
+timeout = 0.1
+deadline = time.monotonic() + timeout
+print('event timeout', event.wait(timeout), time.monotonic() >= deadline)
 
 log = []
 def tick(name):
@@ -99,7 +101,7 @@ test('threads: barriers, queues, pools, timeouts, sleeps, thread-locals, names, 
       'barrier True',
       'queue [0, 1, 2, 3, 4]',
       'pool [0, 1, 4, 9, 16, 25]',
-      'event timeout False 0.1',
+      'event timeout False True',
       'sleep ababab',
       "local main ['thread']",
       "names ['worker'] MainThread 1",
