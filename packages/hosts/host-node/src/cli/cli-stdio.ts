@@ -83,7 +83,7 @@ export type LinesEnd = 'InputEnded' | 'Signalled';
  * Resolves with which it was: after the end of input a running turn is let finish; after a signal it is not
  * (crash-only: the session resumes where it was when it is opened again).
  */
-export async function serveLines(line: (text: string) => void): Promise<LinesEnd> {
+export async function serveLines(line: (text: string) => void | Promise<void>): Promise<LinesEnd> {
   let stopListening = (): void => undefined;
   try {
     return await new Promise<LinesEnd>((resolve, reject) => {
@@ -95,7 +95,15 @@ export async function serveLines(line: (text: string) => void): Promise<LinesEnd
       };
       process.once('SIGINT', signalled);
       process.once('SIGTERM', signalled);
-      readLines(process.stdin, line).then(() => resolve('InputEnded'), reject);
+      // A pipe can reach EOF while a request is still opening a session or
+      // computing an answer. Keep reading concurrently so cancellation works.
+      const pending = new Set<Promise<void>>();
+      readLines(process.stdin, (text) => {
+        const response = line(text);
+        if (!response) return;
+        pending.add(response);
+        response.then(() => pending.delete(response), reject);
+      }).then(() => Promise.all(pending)).then(() => resolve('InputEnded'), reject);
     });
   } finally {
     stopListening();

@@ -161,12 +161,16 @@ test('29.5, F3: what the agent does not take is refused with the reason: unknown
   assert.equal(field(await client.next((message) => message['id'] === null, 'the answer to a batch'), 'error', 'code'), -32600);
   await initialize(client);
 
+  client.send('{"jsonrpc":"2.0","id":9,"method":"session/new","params":{"nested":' + '['.repeat(600) + ']'.repeat(600) + '}}');
+  const nested = await client.next(() => true, 'the answer to a deeply nested message');
+  assert.equal(field(nested, 'error', 'code'), -32600);
   const refusals: readonly (readonly [number, string, Message, number, string])[] = [
     [10, 'authenticate', { methodId: 'x' }, -32601, 'nothing to authenticate'],
     [11, 'session/set_mode', { sessionId: 'x', modeId: 'ask' }, -32601, 'grants'],
     [12, 'session/list', {}, -32601, 'fwa sessions list'],
     [13, 'session/teleport', {}, -32601, 'there is no method'],
     [14, 'session/new', { cwd: '/home/user/project', mcpServers: [{ name: 'fs', command: '/bin/fs', args: [], env: [] }] }, -32602, 'MCP servers'],
+    [16, 'session/new', { cwd: '/tmp', additionalDirectories: 'somewhere' }, -32602, 'additionalDirectories'],
     [15, 'session/new', { cwd: 'relative/path', mcpServers: [] }, -32602, 'absolute'],
   ];
   for (const [id, method, params, code, reason] of refusals) {
@@ -183,4 +187,14 @@ test('29.5, F3: what the agent does not take is refused with the reason: unknown
   askedNothing(client);
   client.close();
   assert.equal(await client.ended, 0);
+});
+
+test('ACP answers session/new even if stdin closes while the session is starting', async (t) => {
+  const client = acp(t, tempDirectory('acp-eof'), { kind: 'say' });
+  await initialize(client);
+  client.send({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: '/home/user/project', mcpServers: [] } });
+  client.close();
+  assert.equal(await client.ended, 0, client.stderr());
+  const made = client.lines().find(answerTo(2));
+  assert.ok(made && typeof field(made, 'result', 'sessionId') === 'string', JSON.stringify(client.lines()));
 });

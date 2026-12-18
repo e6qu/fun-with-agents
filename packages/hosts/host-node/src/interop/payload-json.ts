@@ -1,6 +1,7 @@
 // What the dialects of `fwa rpc` and `fwa acp` show of a payload in the log:
 // its text, and a tool call's arguments as the JSON object the model sent.
 
+import { readJson } from '@fwa/codec';
 import { utf8Decode } from '@fwa/core';
 import type { Payload } from '@fwa/core';
 
@@ -23,11 +24,7 @@ export function isJson(value: unknown): value is Json {
 /** A tool call's arguments as the model sent them: a JSON object, or, when they are not one, the text under `input`. */
 export function argumentsJson(payload: Payload): Json {
   const raw = payloadText(payload);
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (isJson(parsed) && typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) return parsed;
-  } catch {
-    // Not JSON: kept as the text it was.
-  }
+  const parsed = readJson(raw);
+  if (parsed.ok && isJson(parsed.value) && typeof parsed.value === 'object' && parsed.value !== null && !Array.isArray(parsed.value)) return parsed.value;
   return { input: raw };
 }

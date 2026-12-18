@@ -43,6 +43,16 @@ function openStore(file: string, mode: 'ReadWrite' | 'ReadOnly'): Store {
 function openConnection(file: string, mode: 'ReadWrite' | 'ReadOnly'): { readonly store: Store; readonly db: DatabaseSync } {
   if (file === ':memory:' || file === '') throw new Error('the store needs a file: there is no in-memory mode');
   const db = new DatabaseSync(file, { readOnly: mode === 'ReadOnly' });
+  try {
+    return { store: configureStore(db, file, mode), db };
+  } catch (cause) {
+    // Invalid stores fail before the caller can enter its own cleanup block.
+    db.close();
+    throw cause;
+  }
+}
+
+function configureStore(db: DatabaseSync, file: string, mode: 'ReadWrite' | 'ReadOnly'): Store {
   if (mode === 'ReadWrite') db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;');
   const statements = new Map<string, StatementSync>();
   const prepare = (sql: string): StatementSync => {
@@ -73,5 +83,5 @@ function openConnection(file: string, mode: 'ReadWrite' | 'ReadOnly'): { readonl
             if (transactions.layoutVersion() !== version) throw new Error(`the store at ${file} holds no session`);
           },
   };
-  return { store: sqlStore(connection, file), db };
+  return sqlStore(connection, file);
 }

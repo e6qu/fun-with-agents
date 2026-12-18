@@ -167,19 +167,22 @@ export async function mcpCommand(host: RuntimeHost, harness: HarnessLauncher, ar
     notify: bridge.notify,
   };
   const opened = line.sandbox.kind === 'Some' ? await openNodeSessionInSandbox(options, line.sandbox.value) : await openNodeSession(options);
-  if (line.project.kind === 'Some') await importOnce(opened, line.project.value, line.directory);
-  bridge.attach(opened.session);
+  try {
+    if (line.project.kind === 'Some') await importOnce(opened, line.project.value, line.directory);
+    bridge.attach(opened.session);
 
-  const identity = { name: 'fwa', version: '0.1.0' };
-  const instructions = `The tools of role "${line.role}" of an fwa session. Each call is checked against that role's policy and recorded in the session's log; a call the policy refuses comes back as an error that says why.`;
-  const server = new McpStdioServer(bridge, identity, instructions, (text) => process.stdout.write(text), opened.signals.observer('server').with([['fwa.server.protocol', 'mcp']]));
-  process.stderr.write(`fwa mcp serve: role "${line.role}", session in ${line.directory}\n`);
+    const identity = { name: 'fwa', version: '0.1.0' };
+    const instructions = `The tools of role "${line.role}" of an fwa session. Each call is checked against that role's policy and recorded in the session's log; a call the policy refuses comes back as an error that says why.`;
+    const server = new McpStdioServer(bridge, identity, instructions, (text) => process.stdout.write(text), opened.signals.observer('server').with([['fwa.server.protocol', 'mcp']]));
+    process.stderr.write(`fwa mcp serve: role "${line.role}", session in ${line.directory}\n`);
 
-  // Split on LF alone (`readLines`): readline also ends a line at U+2028 and U+2029, which a JSON string may hold as they are.
-  await serveLines((text) => server.receive(text));
-  // The client has gone, or the process was told to end: a call still running is stopped as a user's stop does, and the session closes.
-  bridge.stopAll();
-  await server.settled();
-  await opened.workspace.terminate();
+    // Split on LF alone (`readLines`): readline also ends a line at U+2028 and U+2029, which a JSON string may hold as they are.
+    await serveLines((text) => server.receive(text));
+    // The client has gone, or the process was told to end: a call still running is stopped as a user's stop does, and the session closes.
+    bridge.stopAll();
+    await server.settled();
+  } finally {
+    await opened.workspace.terminate();
+  }
   return 0;
 }

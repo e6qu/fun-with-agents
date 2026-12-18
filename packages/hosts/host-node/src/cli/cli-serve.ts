@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { signalRedactor } from '@fwa/egress';
 import { nodeSecretStore } from '../sign-in/sign-in-store.ts';
-import { ClientService, NoticeFanout, clientChannelHandler, clientHttpHandler } from '@fwa/runtime';
+import { ClientService, NoticeFanout, clientChannelHandler, clientHttpHandler, validateClientToken } from '@fwa/runtime';
 import { openForCommandLine } from './cli-main.ts';
 import { policyHeader } from './cli-policy.ts';
 import type { ServeLine } from './cli-main.ts';
@@ -36,6 +36,8 @@ export async function serve(runtime: RuntimeHost, harness: HarnessLauncher, line
   const { host, port, tokenEnv, followQueue } = line.serve;
   const token = process.env[tokenEnv];
   if (token === undefined || token === '') throw new Error(`the environment variable ${tokenEnv}, named by --token-env, is not set`);
+  // Opening a session can resume work. Validate the token before that happens.
+  validateClientToken(token);
   if (line.serve.home.kind === 'Some') return serveHome(runtime, harness, line, token, line.serve.home.value.sandboxes);
 
   const fanout = new NoticeFanout();

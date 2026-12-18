@@ -18,6 +18,7 @@ import { localProviders, openaiProviders } from '@fwa/provider-openai';
 import { MAIN_AGENT, chooseModel, expandUserCommand, modelChoiceName, policySummary } from '@fwa/runtime';
 import type { SessionNotice } from '@fwa/runtime';
 import { DECISIONS_USAGE, parseDecisionsCommand, renderDecisions } from './decisions-command.ts';
+import { exitWith } from './exit.ts';
 import { noticeTurnEnd } from './turn-end.ts';
 import { INTERRUPTED, NONCONFORMING_ANSWER, POLICY_USAGE, SANDBOX_USAGE, USAGE, parsedArguments } from './usage.ts';
 import { answerProblem, exitCodeOf, promptWithSchema, readAnswerSchema, readGoal } from './run-outcome.ts';
@@ -295,7 +296,7 @@ function projectCommandOf(
   switch (word) {
     case 'import': {
       const [from, ...more] = rest;
-      if (from === undefined || more.length > 0) return err('`import` takes one argument, the directory to import');
+      if (!from || more.length > 0) return err('`import` takes one argument, the directory to import');
       return ok({ kind: 'Import', from });
     }
     case 'diff':
@@ -937,11 +938,5 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
 
 /** Runs the command line on the given runtime and ends the process with its exit code. */
 export function runCli(host: RuntimeHost, server: ServeCommand, harness: HarnessLauncher): void {
-  main(host, server, harness).then(
-    (code) => process.exit(code),
-    (cause: unknown) => {
-      process.stderr.write(`${cause instanceof Error ? cause.message : String(cause)}\n`);
-      process.exit(1);
-    },
-  );
+  exitWith(main(host, server, harness));
 }

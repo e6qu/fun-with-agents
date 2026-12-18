@@ -4,7 +4,6 @@
 // valid inside a JSON string (pi's RPC documentation makes the same point).
 
 import type { Readable, Writable } from 'node:stream';
-import { StringDecoder } from 'node:string_decoder';
 
 /** The longest line read, in UTF-16 code units: the largest message a client channel takes (21.4), with room for its framing. */
 export const MAX_LINE_UNITS = 2 * 1024 * 1024;
@@ -16,7 +15,8 @@ export const MAX_LINE_UNITS = 2 * 1024 * 1024;
  * protocol, and holding it would hold whatever it sends.
  */
 export async function readLines(input: Readable, line: (text: string) => void): Promise<void> {
-  const decoder = new StringDecoder('utf8');
+  // Never substitute a replacement character into a tool's path or payload.
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   let pending = '';
   const checkLength = (length: number): void => {
     if (length > MAX_LINE_UNITS) throw new Error(`a line on standard input is longer than ${MAX_LINE_UNITS} characters`);
@@ -27,17 +27,18 @@ export async function readLines(input: Readable, line: (text: string) => void): 
     line(text);
   };
   for await (const chunk of input) {
-    pending += typeof chunk === 'string' ? chunk : decoder.write(chunk);
-    for (;;) {
-      const end = pending.indexOf('\n');
-      if (end < 0) break;
-      emit(pending.slice(0, end));
-      pending = pending.slice(end + 1);
+    const bytes: Uint8Array = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+    let start = 0;
+    for (let end = bytes.indexOf(10); end >= 0; end = bytes.indexOf(10, start)) {
+      emit(pending + decoder.decode(bytes.subarray(start, end)));
+      pending = '';
+      start = end + 1;
     }
+    pending += decoder.decode(bytes.subarray(start), { stream: true });
     // A CR can arrive in a separate chunk from the LF.
     checkLength(pending.length - (pending.endsWith('\r') ? 1 : 0));
   }
-  pending += decoder.end();
+  pending += decoder.decode();
   if (pending !== '') emit(pending);
 }
 

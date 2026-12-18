@@ -13,8 +13,8 @@
 // After that, an unreachable or misbehaving server is a typed failure of the
 // call that met it.
 
-import { EffectId, err, jsonPayload, ok, textPayload, unknownShape, utf8Decode, utf8Encode } from '@fwa/core';
-import type { EgressRecord, EgressUsage, HttpsUrl, Result, RoleName, ToolDescriptor, ToolName, ToolRunOutcome, TypeShape } from '@fwa/core';
+import { EffectId, err, jsonPayload, none, ok, some, textPayload, unknownShape, utf8Decode, utf8Encode } from '@fwa/core';
+import type { EgressRecord, EgressUsage, HttpsUrl, Option, Result, RoleName, ToolDescriptor, ToolName, ToolRunOutcome, TypeShape } from '@fwa/core';
 import { conformsTo, fields, list, optional, parseJson, parseJsonSchema, string, wire } from '@fwa/codec';
 import type { Codec, ParseError } from '@fwa/codec';
 import { addUsage, usageOfRecord } from '@fwa/egress';
@@ -22,7 +22,7 @@ import type { EgressProxy, EgressUsageSnapshot } from '@fwa/egress';
 import type { McpServerConfig, McpToolConfig } from '@fwa/runtime';
 import type { Store } from '@fwa/ports';
 import type { AgentTool } from '@fwa/tools';
-import { McpSessions, connect, listTools } from './mcp-client.ts';
+import { McpSessions } from './mcp-client.ts';
 import type { McpVia } from './mcp-client.ts';
 import { paramHeaders } from './mcp-headers.ts';
 import type { ParamHeader } from './mcp-headers.ts';
@@ -32,6 +32,8 @@ import type { CallResult, ClientIdentity, McpFault, RemoteTool } from './mcp-pro
 /** What a server listed when the session was created, and every request made to fetch it, a failed fetch's too (E8, E9). */
 export interface StoredCatalogue {
   readonly url: HttpsUrl;
+  /** Absent in older stores. Records may also include failed refreshes by other roles. */
+  readonly listAs: Option<RoleName>;
   readonly tools: readonly RemoteTool[];
   readonly records: readonly EgressRecord[];
 }
@@ -40,6 +42,7 @@ const remoteTool: Codec<RemoteTool> = fields<RemoteTool>({ name: string, descrip
 
 export const storedCatalogueCodec: Codec<StoredCatalogue> = fields<StoredCatalogue>({
   url: wire.httpsUrl,
+  listAs: optional(wire.roleName),
   tools: list(remoteTool),
   records: list(wire.egressRecord),
 });
@@ -159,6 +162,8 @@ export interface CatalogueDeps {
   readonly deadlineMs: number;
   /** How many pages a tool list may have. */
   readonly maxPages: number;
+  /** Cache only listings that the session can admit under its configured limit. */
+  readonly maxDescriptionBytes?: number;
 }
 
 function sameUrl(a: HttpsUrl, b: HttpsUrl): boolean {
@@ -188,9 +193,7 @@ async function fetchCatalogue(server: McpServerConfig, deps: CatalogueDeps): Pro
   const timer = setTimeout(() => abort.abort(), deps.deadlineMs);
   const via: McpVia = { egress: deps.egress, role: server.listAs, caller: { kind: 'Tool', effect: catalogueEffect(server) }, signal: abort.signal, record: (record) => records.push(record) };
   try {
-    const connection = await connect(server, via, deps.client);
-    if (!connection.ok) return { listed: err({ kind: 'ServerFailed', server: server.name, fault: connection.error }), records };
-    const listed = await listTools(server, via, connection.value, deps.maxPages);
+    const listed = await new McpSessions(deps.client).list(server, via, deps.maxPages);
     if (!listed.ok) return { listed: err({ kind: 'ServerFailed', server: server.name, fault: listed.error }), records };
     return { listed: ok(listed.value), records };
   } finally {
@@ -207,22 +210,26 @@ export function storedRecords(server: McpServerConfig, store: Pick<Store, 'getVa
 }
 
 /**
- * A server's tool list: the stored one when it is for this URL and holds
- * every configured tool, otherwise fetched now and stored. A configuration
- * that names a new tool or moves the server is the one case a reopened
- * session fetches again.
+ * Reuse a complete listing only for the endpoint and role that fetched it.
+ * A different role may have different credentials and see different tools.
  */
 export async function loadCatalogue(server: McpServerConfig, deps: CatalogueDeps): Promise<Result<StoredCatalogue, CatalogueError>> {
   const key = catalogueKey(server);
   const stored = deps.store.getValue(key);
   // Before any fetch nothing is listed; every server has a configured tool, so an empty list makes the next open fetch.
-  let previous: StoredCatalogue = { url: server.url, tools: [], records: [] };
+  let previous: StoredCatalogue = { url: server.url, listAs: none, tools: [], records: [] };
   if (stored.kind === 'Some') {
     const parsed = parseJson(storedCatalogueCodec, stored.value);
     if (!parsed.ok) return err({ kind: 'StoredUnreadable', server: server.name, error: parsed.error });
-    const complete = server.tools.every((tool) => parsed.value.tools.some((listed) => listed.name === tool.remote));
-    if (sameUrl(parsed.value.url, server.url) && complete) return ok(parsed.value);
     previous = parsed.value;
+    // Infer ownership of older catalogs only when all their requests agree.
+    const first = previous.records[0];
+    if (previous.listAs.kind === 'None' && first && previous.records.every((record) => record.role === first.role)) {
+      previous = { ...previous, listAs: some(first.role) };
+    }
+    const sameRole = previous.listAs.kind === 'Some' && previous.listAs.value === server.listAs;
+    // A lower description limit on reopen must not change previously pinned definitions.
+    if (sameRole && sameUrl(previous.url, server.url) && admitTools(server, previous.tools, Number.MAX_SAFE_INTEGER).ok) return ok(previous);
   }
   const fetched = await fetchCatalogue(server, deps);
   // The records of every fetch are kept, a failed one's too: its requests were made and count against the budgets (E9).
@@ -232,8 +239,11 @@ export async function loadCatalogue(server: McpServerConfig, deps: CatalogueDeps
     if (fetched.records.length > 0) deps.store.setValue(key, storedCatalogueCodec.encode({ ...previous, records }));
     return fetched.listed;
   }
-  const catalogue: StoredCatalogue = { url: server.url, tools: fetched.listed.value, records };
-  deps.store.setValue(key, storedCatalogueCodec.encode(catalogue));
+  const catalogue: StoredCatalogue = { url: server.url, listAs: some(server.listAs), tools: fetched.listed.value, records };
+  // A malformed refresh must not overwrite previously usable definitions.
+  // Return the new listing for the caller's precise admission error.
+  const usable = admitTools(server, catalogue.tools, deps.maxDescriptionBytes ?? Number.MAX_SAFE_INTEGER).ok;
+  deps.store.setValue(key, storedCatalogueCodec.encode(usable ? catalogue : { ...previous, records }));
   return ok(catalogue);
 }
 
@@ -245,8 +255,10 @@ export async function loadCatalogue(server: McpServerConfig, deps: CatalogueDeps
 export function withCatalogueUsage(usage: EgressUsageSnapshot, fetched: readonly { readonly role: RoleName; readonly records: readonly EgressRecord[] }[]): EgressUsageSnapshot {
   let session: EgressUsage = usage.session;
   const perRole = new Map<RoleName, EgressUsage>(usage.perRole.map((entry) => [entry.role, entry.usage]));
-  for (const { role, records } of fetched) {
+  for (const { records } of fetched) {
     for (const record of records) {
+      // The listing role in today's configuration may differ from the one that paid.
+      const { role } = record;
       // Every hop the proxy charged, as it charged it: a refused or failed one that was sent counts too.
       const used = usageOfRecord(record);
       session = addUsage(session, used);

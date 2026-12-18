@@ -306,7 +306,7 @@ test('C5, K2: the tool list is fetched once and stored; a reopened session reads
   assert.equal(server.seen.length, 2, 'nothing was sent');
 });
 
-test('a reopened session fetches again only when the configuration names a tool the stored list lacks or moves the server', async () => {
+test('a reopened session refetches when the configuration names a tool the stored list lacks or moves the server', async () => {
   const server = tracker();
   const store = memoryValues();
   const one = { ...TRACKER_SERVER, tools: [TRACKER_SERVER.tools[0]] as const };
@@ -741,4 +741,88 @@ test('legacy MCP session IDs stay with their endpoint when an alias is reused', 
   assert.equal(b.seen[0]?.rpc, 'server/discover');
   assert.equal(b.seen[0]?.session, null);
   assert.equal(b.count('tools/call'), 1);
+});
+
+test('a change of listing role refreshes the MCP catalog and preserves earlier charges by role', async () => {
+  const server = tracker();
+  const options = deps(server);
+  const old = must(await loadCatalogue(TRACKER_SERVER, options));
+  const key = 'mcp-catalogue:tracker';
+  const original = JSON.parse(storedCatalogueCodec.encode(old));
+  delete original.listAs;
+  options.store.setValue(key, JSON.stringify(original));
+  must(await loadCatalogue(TRACKER_SERVER, options));
+  assert.equal(server.count('tools/list'), 1, 'a pre-upgrade catalog with a known listing role works offline');
+  const changed = { ...TRACKER_SERVER, listAs: CODER };
+  const current = must(await loadCatalogue(changed, options));
+  assert.equal(server.count('tools/list'), 2);
+  must(await loadCatalogue(changed, options));
+  assert.equal(server.count('tools/list'), 2);
+  const usage = withCatalogueUsage(NO_USAGE, [{ role: CODER, records: current.records }]);
+  assert.deepEqual(usage.perRole.map(({ role, usage }) => [role, usage.requests]), [[LEAD, 2], [CODER, 2]]);
+  server.down = true;
+  assert.equal((await loadCatalogue(TRACKER_SERVER, options)).ok, false);
+  assert.equal((await loadCatalogue(changed, options)).ok, true, 'a failed refresh leaves the previous catalog with its owner');
+});
+
+test('legacy MCP session loss during listing restarts pagination once and accounts for both attempts', async () => {
+  const server = tracker({ ...LEGACY_MCP, pageSize: 1 });
+  let pages = 0;
+  server.override((method) => method === 'tools/list' && ++pages === 2 ?
+    Response.json({ jsonrpc: '2.0', id: 4, error: { code: -32000, message: 'Session expired' } }, { status: 404 }) : undefined);
+  const loaded = must(await loadCatalogue(TRACKER_SERVER, deps(server)));
+  assert.equal(server.count('initialize'), 2);
+  assert.equal(loaded.records.length, server.seen.length);
+  assert.deepEqual(loaded.tools.map((entry) => entry.name), ISSUE_TOOLS.map((entry) => entry.name));
+  const listed = server.seen.filter((request) => request.rpc === 'tools/list');
+  assert.equal(JSON.parse(listed[2]!.body).params?.cursor, undefined);
+
+  const missing = tracker(LEGACY_MCP);
+  missing.override(() => new Response('gone', { status: 404 }));
+  assert.equal((await loadCatalogue(TRACKER_SERVER, deps(missing))).ok, false);
+  assert.equal(missing.count('initialize'), 2);
+  const modern = tracker();
+  modern.override(() => new Response('gone', { status: 404 }));
+  assert.equal((await loadCatalogue(TRACKER_SERVER, deps(modern))).ok, false);
+  assert.equal(modern.count('tools/list'), 1);
+});
+
+test('a legacy session rejected on the retry does not survive in the connection cache', async () => {
+  const server = tracker(LEGACY_MCP);
+  const sessions = new McpSessions(CLIENT);
+  server.override(() => new Response('gone', { status: 404 }));
+  const call = () => sessions.call(TRACKER_SERVER, via(server), 'issues.get', '{"number":1}', []);
+  assert.equal((await call()).ok, false);
+  assert.equal(server.count('initialize'), 2);
+  server.override(undefined);
+  must(await call());
+  assert.equal(server.count('initialize'), 3);
+});
+
+test('an ambiguous cached tool list can recover after the remote server is fixed', async () => {
+  const store = memoryValues();
+  const broken = tracker({}, [...ISSUE_TOOLS, ISSUE_TOOLS[0]!]);
+  const first = must(await loadCatalogue(TRACKER_SERVER, deps(broken, store)));
+  assert.equal(admitTools(TRACKER_SERVER, first.tools, 4000).ok, false);
+  // Older stores could already have pinned an unusable list.
+  store.setValue('mcp-catalogue:tracker', storedCatalogueCodec.encode(first));
+  const fixed = tracker();
+  const next = must(await loadCatalogue(TRACKER_SERVER, deps(fixed, store)));
+  assert.equal(fixed.count('tools/list'), 1);
+  assert.equal(admitTools(TRACKER_SERVER, next.tools, 4000).ok, true);
+  assert.equal(next.records.length, 4);
+});
+
+test('a rejected refresh keeps the last usable MCP listing and records both attempts', async () => {
+  const options = deps(tracker());
+  const original = must(await loadCatalogue(TRACKER_SERVER, options));
+  const changed = { ...TRACKER_SERVER, listAs: CODER };
+  const rejected = must(await loadCatalogue(changed, { ...options, maxDescriptionBytes: 1 }));
+  assert.equal(admitTools(changed, rejected.tools, 1).ok, false);
+  const offline = tracker();
+  offline.down = true;
+  const restored = must(await loadCatalogue(TRACKER_SERVER, deps(offline, options.store)));
+  assert.deepEqual(restored.tools, original.tools);
+  assert.equal(restored.records.length, 4);
+  assert.deepEqual(restored.listAs, some(LEAD));
 });

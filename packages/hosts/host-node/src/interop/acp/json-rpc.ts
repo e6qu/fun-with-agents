@@ -7,6 +7,7 @@
 // many requests whose answers are written in an order the client cannot tell
 // apart from single ones.
 
+import { readJson } from '@fwa/codec';
 import type { Json } from '../payload-json.ts';
 import { isJson } from '../payload-json.ts';
 
@@ -45,12 +46,12 @@ function idOf(value: unknown): RequestId | null | undefined {
 
 /** Reads one line as a JSON-RPC 2.0 message. */
 export function readMessage(line: string): Incoming {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(line);
-  } catch {
+  const decoded = readJson(line);
+  if (!decoded.ok) {
+    if (decoded.error.expected !== 'JSON text') return { kind: 'Invalid', id: null, code: INVALID_REQUEST, message: decoded.error.expected };
     return { kind: 'Invalid', id: null, code: PARSE_ERROR, message: 'the line is not JSON' };
   }
+  const parsed = decoded.value;
   if (Array.isArray(parsed)) return { kind: 'Invalid', id: null, code: INVALID_REQUEST, message: 'batches are not taken: send one message a line' };
   if (!isObject(parsed)) return { kind: 'Invalid', id: null, code: INVALID_REQUEST, message: 'a message is a JSON object' };
   const id = idOf(parsed['id']);

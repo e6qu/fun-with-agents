@@ -58,6 +58,11 @@ async function post(endpoint: McpEndpoint, via: McpVia, era: Option<McpEra>, mes
   for (const record of outcome.records) via.record(record);
   switch (outcome.kind) {
     case 'Responded':
+      // Session loss takes precedence over an RPC error in the body.
+      // A modern 404 may instead mean that a method is unknown.
+      if (outcome.response.status === 404 && era.kind === 'Some' && era.value.kind === 'Legacy' && era.value.session.kind === 'Some') {
+        return err({ kind: 'HttpStatus', status: 404 });
+      }
       return ok(outcome.response);
     case 'Denied':
       return err({ kind: 'Denied', denial: outcome.denial });
@@ -99,7 +104,7 @@ export async function listTools(endpoint: McpEndpoint, via: McpVia, connection: 
     if (!answered.ok) return answered;
     const read = readToolsPage(answered.value, id);
     if (!read.ok) return read;
-    tools.push(...read.value.tools);
+    for (const tool of read.value.tools) tools.push(tool);
     if (read.value.next.kind === 'None') return ok(tools);
     cursor = read.value.next;
   }
@@ -121,11 +126,6 @@ export async function callTool(
   const id = connection.nextId++;
   const answered = await post(endpoint, via, some(connection.era), callToolRequest(id, name, argumentsJson, connection.era, connection.client, headers.value));
   if (!answered.ok) return answered;
-  // A legacy session's HTTP 404 takes precedence over any RPC error in
-  // its body. A modern 404 may instead mean that a method is unknown.
-  if (answered.value.status === 404 && connection.era.kind === 'Legacy' && connection.era.session.kind === 'Some') {
-    return err({ kind: 'HttpStatus', status: 404 });
-  }
   return readCallResult(answered.value, id, connection.era);
 }
 
@@ -161,19 +161,26 @@ export class McpSessions {
     }
   }
 
-  async call(endpoint: McpEndpoint, via: McpVia, name: string, argumentsJson: string, params: readonly ParamHeader[]): Promise<Result<CallResult, McpFault>> {
+  /** Retry a forgotten legacy session once, discarding it even if the second attempt also expires. */
+  private async request<T>(endpoint: McpEndpoint, via: McpVia, send: (connection: McpConnection) => Promise<Result<T, McpFault>>): Promise<Result<T, McpFault>> {
     const key = JSON.stringify([endpoint.name, endpoint.url.host, endpoint.url.path, endpoint.url.query, via.role]);
-    const connection = await this.connection(endpoint, via, key);
-    if (!connection.ok) return connection;
-    const first = await callTool(endpoint, via, connection.value, name, argumentsJson, params);
-    const era = connection.value.era;
-    const forgotten = !first.ok && first.error.kind === 'HttpStatus' && first.error.status === 404 && era.kind === 'Legacy' && era.session.kind === 'Some';
-    if (!forgotten) return first;
-    // The legacy protocol's own rule: a 404 for a session id means the session is gone and the
-    // request was not processed. A new session is set up and the same request sent once more.
-    if (this.live.get(key) === connection.value) this.live.delete(key);
-    const again = await this.connection(endpoint, via, key);
-    if (!again.ok) return again;
-    return callTool(endpoint, via, again.value, name, argumentsJson, params);
+    for (let attempt = 0; ; attempt++) {
+      const connection = await this.connection(endpoint, via, key);
+      if (!connection.ok) return connection;
+      const result = await send(connection.value);
+      const era = connection.value.era;
+      if (result.ok || result.error.kind !== 'HttpStatus' || result.error.status !== 404 || era.kind !== 'Legacy' || era.session.kind !== 'Some') return result;
+      if (this.live.get(key) === connection.value) this.live.delete(key);
+      if (attempt > 0 || via.signal.aborted) return result;
+    }
+  }
+
+  list(endpoint: McpEndpoint, via: McpVia, maxPages: number): Promise<Result<readonly RemoteTool[], McpFault>> {
+    // A cursor belongs to the old session. Restart at page one on a retry.
+    return this.request(endpoint, via, (connection) => listTools(endpoint, via, connection, maxPages));
+  }
+
+  call(endpoint: McpEndpoint, via: McpVia, name: string, argumentsJson: string, params: readonly ParamHeader[]): Promise<Result<CallResult, McpFault>> {
+    return this.request(endpoint, via, (connection) => callTool(endpoint, via, connection, name, argumentsJson, params));
   }
 }

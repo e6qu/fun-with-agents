@@ -51,9 +51,14 @@ export async function tokenMatches(presented: string, expected: Uint8Array): Pro
   return sameBytes(await digest(presented), expected);
 }
 
+/** Check the token before opening a session that could resume work. */
+export function validateClientToken(token: string): void {
+  if (token.length < MIN_TOKEN_LENGTH) throw new Error(`the client token must be at least ${MIN_TOKEN_LENGTH} characters long`);
+}
+
 /** The digest a presented token is compared by. The token itself is not kept. */
 export function tokenDigest(token: string): Promise<Uint8Array> {
-  if (token.length < MIN_TOKEN_LENGTH) throw new Error(`the client token must be at least ${MIN_TOKEN_LENGTH} characters long`);
+  validateClientToken(token);
   return digest(token);
 }
 

@@ -11,7 +11,7 @@
 // that every page of the same directory shows the same ones. No session can
 // have that name: a session's name has no ".".
 
-import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { client, fields, list, parseJson, string } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
@@ -26,6 +26,7 @@ import { sandboxPlaceProblem, sessionsDirectoryProblem } from '../sandbox/sandbo
 import { makePrivateDirectory } from '../session/private-directory.ts';
 import type { NodeSession } from '../session/open-session.ts';
 import { letGoOfSessionDirectory } from '../session/session-lock.ts';
+import { hasSession, sessionNames } from '../session/session-directories.ts';
 import { recordedSandbox, summariseSession } from '../session/session-summary.ts';
 
 const PINS_FILE = 'pins.json';
@@ -120,7 +121,7 @@ export class SessionsHome {
   async home(): Promise<client.Home> {
     const pins = this.readPins();
     const sessions: client.HomeSession[] = [];
-    for (const name of this.sessionNames()) {
+    for (const name of sessionNames(this.directory)) {
       const directory = join(this.directory, name);
       try {
         const summary = summariseSession(directory, client.MAX_SESSION_TITLE);
@@ -391,13 +392,7 @@ export class SessionsHome {
 
   /** Whether `name` is a session of the directory: a name a session can have, whose directory holds its store. */
   private isSession(name: string): boolean {
-    return this.served.has(name) || (client.HOME_NAME.test(name) && existsSync(join(this.directory, name, 'session.sqlite')));
-  }
-
-  private sessionNames(): string[] {
-    return readdirSync(this.directory)
-      .filter((name) => client.HOME_NAME.test(name) && existsSync(join(this.directory, name, 'session.sqlite')))
-      .sort();
+    return this.served.has(name) || hasSession(this.directory, name);
   }
 
   /** The workspaces in the directory of sandboxes: what is there and is no sandbox (`lost+found`, one another user could write) is left out. */
@@ -429,7 +424,7 @@ export class SessionsHome {
 
   private readPins(): Pins {
     const file = join(this.directory, PINS_FILE);
-    if (!existsSync(file)) return { sessions: [], workspaces: [] };
+    if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return { sessions: [], workspaces: [] };
     const parsed = parseJson(pinsCodec, readFileSync(file, 'utf8'));
     if (!parsed.ok) {
       // A file that does not parse is not believed, and not thrown away: it is reported, and the next pin writes it anew.

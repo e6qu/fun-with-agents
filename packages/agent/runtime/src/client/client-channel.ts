@@ -190,7 +190,7 @@ export type AdmittedCall = Exclude<client.ChannelCall, { readonly kind: 'Hello' 
 /** The calls of one admitted channel, and its follows. */
 export interface ChannelCalls {
   /** Answers one call. A failure while answering goes to `failed`. */
-  readonly call: (request: AdmittedCall) => void;
+  readonly call: (request: AdmittedCall) => Promise<void>;
   /** Ends every follow the channel has open. */
   readonly closeAll: () => void;
 }
@@ -244,9 +244,7 @@ export function channelCalls(service: ClientService, send: (reply: client.Channe
   };
 
   return {
-    call: (request) => {
-      call(request).catch(failed);
-    },
+    call: (request) => call(request).catch(failed),
     closeAll: () => {
       for (const following of follows.values()) following.close();
     },

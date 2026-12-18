@@ -303,9 +303,15 @@ letter or digit.`;
  * (an unknown option, an option without its value) into the reason, said to
  * the user. Anything else it throws is not about the arguments, and is thrown on.
  */
-export function parsedArguments<T>(parse: () => T): Result<T, string> {
+export function parsedArguments<T extends { readonly values: object }>(parse: () => T): Result<T, string> {
   try {
-    return ok(parse());
+    const parsed = parse();
+    // An unset shell variable must not turn a path into the current directory.
+    for (const [name, value] of Object.entries(parsed.values)) {
+      if (['config', 'dir', 'sandboxes', 'signals', 'project', 'patch', 'to', 'pi-session', 'image', 'goal', 'json-schema'].includes(name) &&
+          (value === '' || (Array.isArray(value) && value.includes('')))) return err(`--${name} needs a nonempty path`);
+    }
+    return ok(parsed);
   } catch (cause) {
     if (cause instanceof Error && 'code' in cause && typeof cause.code === 'string' && cause.code.startsWith('ERR_PARSE_ARGS')) return err(cause.message);
     throw cause;

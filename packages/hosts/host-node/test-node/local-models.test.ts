@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -218,4 +218,31 @@ test('discovery cannot overwrite a concurrent selection or attach one to a newly
   }), /original --config/);
   assert.equal(existsSync(join(configured, 'local-model.json')), false);
   letGoOfSessionDirectory(configured);
+});
+
+test('local --json drains a large catalog into a slow pipe before the CLI exits', async () => {
+  const models = Array.from({ length: 6000 }, (_, i) => `local-${String(i).padStart(4, '0')}-${'q'.repeat(100)}`);
+  const body = JSON.stringify({ models: models.map((name) => ({ name })) });
+  const server = createServer((request, response) => response.end(request.url === '/api/tags' ? body : '{"models":[]}'));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const child = spawn(process.execPath, [cli, 'local', '--provider', 'ollama', '--port', String(address.port), '--json'], { timeout: 60_000 });
+    const closed = once(child, 'close');
+    const chunks: Buffer[] = [];
+    child.stdout.once('data', () => {
+      child.stdout.pause();
+      setTimeout(() => child.stdout.resume(), 150);
+    });
+    child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+    assert.equal((await closed)[0], 0);
+    const text = Buffer.concat(chunks).toString('utf8');
+    const expected = JSON.stringify([{ provider: 'ollama', port: address.port, models }]) + '\n';
+    assert.equal(text.length, expected.length);
+    assert.equal(text, expected);
+  } finally {
+    server.close();
+  }
 });

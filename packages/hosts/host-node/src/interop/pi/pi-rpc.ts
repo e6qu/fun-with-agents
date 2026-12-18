@@ -15,7 +15,7 @@
 import { Buffer } from 'node:buffer';
 import { formatTraceparent, some } from '@fwa/core';
 import type { AgentEvent, ModelRef } from '@fwa/core';
-import type { client } from '@fwa/codec';
+import { readJson, type client } from '@fwa/codec';
 import type { Observer, OpenSpan } from '@fwa/runtime';
 import { piApi, piArguments, piAssistant, piMessages, piToolResult, piUser, piUsage } from './pi-messages.ts';
 import type { Json } from './pi-messages.ts';
@@ -314,25 +314,23 @@ export class PiRpc {
   }
 
   /** Takes one line from the client, and answers it. */
-  receive(line: string): void {
-    let command: unknown;
-    try {
-      command = JSON.parse(line);
-    } catch {
-      this.options.observe.warn('a line from the pi client is not JSON');
-      void this.options.write({ type: 'response', command: 'parse', success: false, error: 'the line is not JSON' });
-      return;
+  receive(line: string): Promise<void> {
+    const decoded = readJson(line);
+    if (!decoded.ok) {
+      const error = decoded.error.expected === 'JSON text' ? 'the line is not JSON' : decoded.error.expected;
+      this.options.observe.warn(`a line from the pi client was refused: ${error}`);
+      return this.options.write({ type: 'response', command: 'parse', success: false, error });
     }
+    const command = decoded.value;
     if (!isBag(command) || typeof command['type'] !== 'string') {
       this.options.observe.warn('a message from the pi client is not a command');
-      void this.options.write({ type: 'response', command: 'parse', success: false, error: 'a command is a JSON object with a string "type"' });
-      return;
+      return this.options.write({ type: 'response', command: 'parse', success: false, error: 'a command is a JSON object with a string "type"' });
     }
     const type = command['type'];
     const id = typeof command['id'] === 'string' ? { id: command['id'] } : {};
     const span = this.options.observe.start(`pi ${type}`, 'Server', [['rpc.method', type]]);
     this.options.observe.count('fwa.server.requests', '{request}', 1, [['rpc.method', type]]);
-    this.answer(type, command, span).then(
+    return this.answer(type, command, span).then(
       async (data) => {
         span.end({ kind: 'Ok' });
         await this.options.write({ ...id, type: 'response', command: type, success: true, ...(data === undefined ? {} : { data }) });

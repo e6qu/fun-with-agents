@@ -296,13 +296,12 @@ export class AcpAgent {
   }
 
   /** Takes one line from the editor. Answers are written as they are ready, which need not be the order asked. */
-  receive(line: string): void {
+  receive(line: string): Promise<void> | void {
     const message = readMessage(line);
     switch (message.kind) {
       case 'Invalid':
         this.options.observe.warn(`a line from the acp client was refused: ${message.message}`);
-        void this.options.write(errorLine(message.id, message.code, message.message));
-        return;
+        return this.options.write(errorLine(message.id, message.code, message.message));
       case 'Response':
         // This agent asks the editor nothing, so there is nothing an answer could be for.
         this.options.observe.warn(`the acp client answered request ${String(message.id)}, which this agent never made`);
@@ -311,8 +310,7 @@ export class AcpAgent {
         this.notified(message.method, message.params);
         return;
       case 'Request':
-        this.request(message.id, message.method, message.params);
-        return;
+        return this.request(message.id, message.method, message.params);
     }
   }
 
@@ -338,10 +336,10 @@ export class AcpAgent {
     );
   }
 
-  private request(id: RequestId, method: string, params: Params): void {
+  private request(id: RequestId, method: string, params: Params): Promise<void> {
     this.options.observe.count('fwa.server.requests', '{request}', 1, [['rpc.method', method]]);
     const span = this.options.observe.start(`acp ${method}`, 'Server', [['rpc.method', method], ['rpc.request.id', String(id)]]);
-    this.answer(method, params, span).then(
+    return this.answer(method, params, span).then(
       async (result) => {
         span.end({ kind: 'Ok' });
         await this.options.write(resultLine(id, result));
@@ -400,6 +398,7 @@ export class AcpAgent {
       fail(INVALID_PARAMS, 'an fwa session takes no MCP servers from the editor: its tools are the configuration\'s, and a client does not add to them; send "mcpServers": []');
     }
     const directories = params['additionalDirectories'];
+    if (directories !== undefined && !Array.isArray(directories)) fail(INVALID_PARAMS, '"additionalDirectories" must be a list');
     if (Array.isArray(directories) && directories.length > 0) {
       fail(INVALID_PARAMS, 'an fwa session works in its own workspace and is given no directories of the editor\'s; leave "additionalDirectories" out');
     }
@@ -414,7 +413,13 @@ export class AcpAgent {
     if (opening !== undefined) return opening;
     const made = (async () => {
       const session = new AcpSession(this, name, await this.options.open(name), this.options.failed);
-      await session.follow(0);
+      try {
+        await session.follow(0);
+      } catch (cause) {
+        session.channel.close();
+        await session.opened.workspace.terminate();
+        throw cause;
+      }
       this.sessions.set(name, session);
       return session;
     })();
