@@ -13,7 +13,7 @@
 // answered with success false and the reason, and nothing is done.
 
 import { Buffer } from 'node:buffer';
-import { formatTraceparent, some } from '@fwa/core';
+import { formatTraceparent, modelToolResult, some } from '@fwa/core';
 import type { AgentEvent, ModelRef } from '@fwa/core';
 import { readJson, type client } from '@fwa/codec';
 import type { Observer, OpenSpan } from '@fwa/runtime';
@@ -135,7 +135,7 @@ export class PiRpc {
   private readonly idle: (() => void)[] = [];
   /** Whether the call being answered summarizes the conversation for a switch of model, and who waits for it to end. */
   private summarizingForSwitch = false;
-  private readonly switched: (() => void)[] = [];
+  private readonly switched: ((failure: string | undefined) => void)[] = [];
 
   constructor(options: PiRpcOptions) {
     this.options = options;
@@ -262,13 +262,16 @@ export class PiRpc {
         if (event.ref.kind !== 'Model') return;
         await this.emit({ type: 'tool_execution_start', toolCallId: event.ref.call, toolName: event.invocation.tool, args: this.argumentsOf(event.ref.call) });
         return;
+      case 'policy_denied':
+      case 'tool_outcome_unknown':
       case 'tool_result': {
-        if (event.ref.kind !== 'Model') return;
-        const name = this.tools.get(event.ref.call) ?? 'unknown';
-        const failed = event.outcome.kind === 'Failed';
-        const message = piToolResult(event.ref.call, name, event.outcome.content, failed, event.at);
+        const result = modelToolResult(event);
+        if (result === undefined) return;
+        const name = this.tools.get(result.call) ?? 'unknown';
+        const failed = result.status === 'Error';
+        const message = piToolResult(result.call, name, result.content, failed, event.at);
         const content = isBag(message) ? message['content'] : [];
-        await this.emit({ type: 'tool_execution_end', toolCallId: event.ref.call, toolName: name, result: { content: content as Json, details: {} }, isError: failed });
+        await this.emit({ type: 'tool_execution_end', toolCallId: result.call, toolName: name, result: { content: content as Json, details: {} }, isError: failed });
         this.turnResults.push(message);
         this.runMessages.push(message);
         await this.emit({ type: 'message_start', message });
@@ -279,7 +282,9 @@ export class PiRpc {
         if (this.summarizingForSwitch && !this.running) {
           // The summary a switch of model makes between turns has a stop of its own: it is no run of pi's.
           this.summarizingForSwitch = false;
-          for (const wake of this.switched.splice(0)) wake();
+          const reason = event.reason;
+          const failure = reason.kind === 'Completed' ? undefined : 'detail' in reason ? reason.detail : reason.kind;
+          for (const wake of this.switched.splice(0)) wake(failure);
           return;
         }
         await this.endTurn();
@@ -296,7 +301,7 @@ export class PiRpc {
       }
       case 'error':
         // A session that has ended takes no switch: the core says so here, and no summary follows.
-        if (event.error.kind === 'UnexpectedMessage' && event.error.message === 'ModelChanged') for (const wake of this.switched.splice(0)) wake();
+        if (event.error.kind === 'UnexpectedMessage' && event.error.message === 'ModelChanged') for (const wake of this.switched.splice(0)) wake(event.error.detail);
         return;
       default:
         return;
@@ -363,12 +368,13 @@ export class PiRpc {
   private async changeModel(model: ModelRef): Promise<Json> {
     const summarizes = this.events.some((event) => event.kind === 'stopped');
     // Waited for from before the switch is asked for: the summary can end before the answer is read.
-    const switched = summarizes ? new Promise<void>((resolve) => this.switched.push(resolve)) : Promise.resolve();
+    const switched = summarizes ? new Promise<string | undefined>((resolve) => this.switched.push(resolve)) : Promise.resolve();
     try {
       // Named as provider/model: pi names a model with its provider, and a bare name could be another provider's too.
       const answer = await this.ask((id) => ({ kind: 'ChangeModel', id, model: `${model.provider}/${model.model}` }));
       if (answer.kind !== 'ModelChanging') throw new Error(`ChangeModel was answered ${answer.kind}`);
-      await switched;
+      const failure = await switched;
+      if (failure !== undefined) refuse('could not change the model: ' + failure);
       return piModel(answer.model);
     } catch (cause) {
       this.switched.splice(0);

@@ -372,17 +372,22 @@ test('a provider error is reported as it is and ends the turn; nothing else is t
   const out = driver.send({ kind: 'ModelResult', at: driver.at(), effect: driver.last('CallModel').id, result: { kind: 'Failed', failure: { kind: 'ProviderError', status: 529, detail: 'overloaded', retried: 2 } }, egress: [] });
   assert.deepEqual(out.events.map((e) => e.kind), ['error', 'stopped']);
   assert.deepEqual(out.effects.map((e) => e.body.kind), ['RecordLink']);
+  assert.deepEqual(driver.state.modelCalls, []);
 });
 
 test('A8: a reply with two tool calls under one id is a provider error; neither call is run', () => {
   const driver = new Driver(parameters());
   driver.user('go');
   const out = driver.reply([use('same', read('/workspace/a')), use('same', read('/workspace/b'))]);
-  assert.deepEqual(out.events.map((e) => e.kind), ['error', 'stopped']);
-  const error = out.events[0];
+  assert.deepEqual(out.events.map((e) => e.kind), ['assistant_message', 'error', 'stopped']);
+  assert.equal(driver.state.counters.tokens, 110);
+  assert.deepEqual(driver.state.modelCalls, []);
+  const error = out.events[1];
   assert.ok(error?.kind === 'error' && error.error.kind === 'ModelFailed' && error.error.failure.kind === 'ResponseUnparseable' && error.error.failure.found === 'same');
   assert.ok(!out.effects.some((e) => e.body.kind === 'WorkspaceOp'), 'no call is run');
   assert.equal(driver.state.phase.kind, 'Stopped');
+  driver.user('continue');
+  assert.deepEqual(request(driver).items.map((item) => item.kind), ['User', 'Note', 'User']);
 });
 
 test('a message the current state does not expect is an error event, not a silent success', () => {
@@ -565,4 +570,49 @@ test('a notice of the sandbox is recorded at once, opens no turn, and is read by
   assert.equal(driver.state.phase.kind, 'Stopped', 'a stopped turn stays stopped');
   driver.user('again');
   assert.ok(notes().includes('[sandbox] Session "b" rewound the shared working tree.'));
+});
+
+test('tool call ids are local to a reply even when a provider reuses them on the next round', () => {
+  const driver = new Driver(parameters());
+  driver.user('read both');
+  for (const file of ['a', 'b']) {
+    driver.reply([use('call_0', read('/workspace/' + file))]);
+    driver.fs(driver.last('WorkspaceOp').id, statted('/workspace/' + file), file);
+  }
+  const contents = request(driver).items.flatMap((item) => item.kind === 'ToolResults' ? item.results.map((result) => new TextDecoder().decode(result.content.bytes)) : []);
+  assert.deepEqual(contents, ['a', 'b']);
+});
+
+test('refused and truncated replies are paid for and end the turn without dispatch or retry', () => {
+  for (const stop of [{ kind: 'Refusal', detail: 'declined' }, { kind: 'MaxOutputTokens' }] as const) {
+    const driver = new Driver(parameters());
+    driver.user('go');
+    const end = driver.reply([text('partial'), use('c1', write('/workspace/a', 'partial'))], 100, stop);
+    assert.deepEqual(end.events.map((event) => event.kind), ['assistant_message', 'tool_result', 'stopped']);
+    assert.ok(driver.state.phase.kind === 'Stopped' && driver.state.phase.reason.kind === 'Failed');
+    assert.equal(driver.state.counters.tokens, 110);
+    assert.deepEqual(fold(driver.actor.apply, driver.actor.initial, driver.log), driver.state);
+    assert.equal(effectsOf(driver.user('next turn').effects, 'CallModel').length, 1);
+    assert.ok(request(driver).items.some((item) => item.kind === 'ToolResults' && item.results[0].status === 'Error'));
+  }
+});
+
+test('an unfinished or tool-calling summary cannot replace the original conversation', () => {
+  for (const stop of [{ kind: 'MaxOutputTokens' }, { kind: 'Refusal', detail: 'no' }, { kind: 'ToolUse' }, { kind: 'EndTurn' }] as const) {
+    const driver = new Driver(parameters());
+    driver.user('remember this');
+    driver.reply([text('remembered')]);
+    const original = driver.state.model;
+    driver.send({ kind: 'ModelChanged', at: driver.at(), model: { ...original, pricing: { ...original.pricing, inputPerMillion: original.pricing.outputPerMillion } } });
+    const parts = stop.kind === 'ToolUse' ? [text('summary'), use('c1', lookup('why'))] : [text(stop.kind === 'EndTurn' ? '  ' : 'partial')];
+    const end = driver.reply(parts, 100, stop);
+    assert.deepEqual(end.events.map((event) => event.kind), ['assistant_message', 'stopped']);
+    assert.ok(driver.state.phase.kind === 'Stopped' && driver.state.phase.reason.kind === 'Failed');
+    assert.equal(driver.state.epoch.index, 0);
+    assert.deepEqual(driver.state.model, original);
+    driver.user('what did I say?');
+    const history = JSON.stringify(request(driver).items);
+    assert.match(history, /remember this/);
+    assert.doesNotMatch(history, /partial/);
+  }
 });

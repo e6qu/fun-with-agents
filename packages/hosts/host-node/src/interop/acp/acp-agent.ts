@@ -16,7 +16,7 @@
 // from the editor: the tools are the configuration's. Methods it does not
 // take are answered with "method not found" and the reason (`ACP_REFUSED`).
 
-import { formatTraceparent, some } from '@fwa/core';
+import { formatTraceparent, modelToolResult, some } from '@fwa/core';
 import type { AgentEvent, StopCause } from '@fwa/core';
 import type { client } from '@fwa/codec';
 import { MAIN_AGENT } from '@fwa/runtime';
@@ -135,16 +135,20 @@ class Conversation {
       }
       case 'tool_call':
         return event.ref.kind === 'Model' ? [{ sessionUpdate: 'tool_call_update', toolCallId: event.ref.call, status: 'in_progress' }] : [];
-      case 'tool_result':
-        if (event.ref.kind !== 'Model') return [];
+      case 'policy_denied':
+      case 'tool_outcome_unknown':
+      case 'tool_result': {
+        const result = modelToolResult(event);
+        if (result === undefined) return [];
         return [
           {
             sessionUpdate: 'tool_call_update',
-            toolCallId: event.ref.call,
-            status: event.outcome.kind === 'Failed' ? 'failed' : 'completed',
-            content: [{ type: 'content', content: { type: 'text', text: payloadText(event.outcome.content) } }],
+            toolCallId: result.call,
+            status: result.status === 'Error' ? 'failed' : 'completed',
+            content: [{ type: 'content', content: { type: 'text', text: payloadText(result.content) } }],
           },
         ];
+      }
       default:
         return [];
     }

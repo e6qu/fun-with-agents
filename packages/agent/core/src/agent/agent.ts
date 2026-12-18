@@ -10,6 +10,7 @@ import { allSlots, applyEvent, execSlot, findSlot, initialState, mailOpensTurn, 
 import { boundBeforeModelCall, boundOnPolls, boundOnStopDenials, boundOnToolCalls, boundOnToolDenials, remaining } from '../control/bounds.ts';
 import type { BoundHit } from '../control/bounds.ts';
 import { utf8Decode } from '../base/bytes.ts';
+import type { AssistantMessage, CallPurpose } from './model.ts';
 import { assistantText } from './context.ts';
 import { parseVerdict } from '../delegation/judge.ts';
 import type { AgentError, AgentEvent, AgentEventBody, AsideThen, Continuation, GateSite, HookAsked, ModelSwitch, StopReason, ToolOutcome } from './events.ts';
@@ -1583,6 +1584,11 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
           return;
         }
         emit(tx, { kind: 'judge_message', effect: message.effect, message: message.result.message });
+        const problem = replyProblem(message.result.message, 'Judge');
+        if (problem.kind === 'Some') {
+          completeSlot(tx, slot, textPayload('invalid verdict: ' + problem.value), false, [], 0);
+          return;
+        }
         const verdict = parseVerdict(assistantText(message.result.message));
         completeSlot(tx, slot, textPayload(verdict.reason), verdict.passed, [], 0);
         return;
@@ -1925,6 +1931,23 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     }
   }
 
+  // A provider can return usage and partial text (even a plausible verdict)
+  // without finishing the requested work. Only ordinary turns may request tools.
+  function replyProblem(reply: AssistantMessage, purpose: CallPurpose): Option<string> {
+    switch (reply.stop.kind) {
+      case 'Refusal':
+        return some('the model refused the request');
+      case 'MaxOutputTokens':
+        return some('the model reached its token limit before completing the response');
+      case 'ToolUse':
+        if (purpose !== 'Turn') return some('the model requested tools when only text was expected');
+        return reply.parts.some((part) => part.kind === 'ToolUse') ? none : some('the model stopped for a tool call but supplied none');
+      case 'EndTurn':
+        if (reply.parts.some((part) => part.kind === 'ToolUse')) return some('the model ended its turn with unexpected tool calls');
+        return assistantText(reply).trim() === '' ? some('the model returned no answer') : none;
+    }
+  }
+
   function onModelResult(tx: Tx, message: Extract<AgentMessage, { kind: 'ModelResult' }>): void {
     const phase = tx.state.phase;
     if ((phase.kind !== 'AwaitingModel' && phase.kind !== 'Compacting') || phase.effect !== message.effect) {
@@ -1942,20 +1965,27 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     }
     const reply = message.result.message;
     // Each call's result is matched to it by its id, so two calls with one id cannot both be answered.
-    const calls = reply.parts.flatMap((part) => (part.kind === 'ToolUse' ? [part.call] : []));
-    const repeated = calls.find((call, index) => calls.indexOf(call) !== index);
-    if (repeated !== undefined) {
-      fail(tx, { kind: 'ModelFailed', failure: { kind: 'ResponseUnparseable', path: '$.parts[].call', expected: 'a different id for each tool call', found: repeated } });
+    const calls = new Set<string>();
+    for (const part of reply.parts) {
+      if (part.kind !== 'ToolUse') continue;
+      if (!calls.has(part.call)) {
+        calls.add(part.call);
+        continue;
+      }
+      // Keep the usage receipt, but no ambiguous calls in the slots or future requests.
+      emit(tx, { kind: 'assistant_message', effect: message.effect, message: { ...reply, parts: [] } });
+      fail(tx, { kind: 'ModelFailed', failure: { kind: 'ResponseUnparseable', path: '$.parts[].call', expected: 'a different id for each tool call', found: part.call } });
       halt(tx, { kind: 'Failed', detail: 'the model call failed: ResponseUnparseable' });
       return;
     }
     emit(tx, { kind: 'assistant_message', effect: message.effect, message: reply });
+    const problem = replyProblem(reply, phase.kind === 'Compacting' ? 'Summary' : 'Turn');
+    if (problem.kind === 'Some') {
+      halt(tx, { kind: 'Failed', detail: problem.value });
+      return;
+    }
     if (phase.kind === 'Compacting') {
       const summary = assistantText(reply);
-      if (summary === '') {
-        halt(tx, { kind: 'Failed', detail: 'compaction produced no summary' });
-        return;
-      }
       // Input no turn request has shown the model stays verbatim after the summary, wherever the cut would fall (A2).
       const unseen = tx.state.unseen;
       const cut = phase.switchTo.kind === 'SwitchTo' ? undefined : tx.state.recentRounds[0];

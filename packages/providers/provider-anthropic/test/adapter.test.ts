@@ -315,3 +315,18 @@ test('Messages-compatible providers use their own paths and never send Claude-on
     }
   }
 });
+
+test('Messages checks the sender and requires the tool use stop reason to agree with the content', async () => {
+  for (const events of [
+    reply.map((event) => event.message ? { ...event, message: { ...event.message, role: 'user' } } : event),
+    reply.map((event) => event.type === 'message_delta' ? { ...event, delta: { stop_reason: 'end_turn', stop_sequence: null } } : event),
+    reply.filter((event) => event.index !== 2),
+    reply.filter((event) => event.delta?.type !== 'input_json_delta').map((event) =>
+      event.content_block?.type === 'tool_use' ? { ...event, content_block: { ...event.content_block, input: null } } : event),
+  ]) {
+    const parsed: [string, string][] = [];
+    const result = await anthropicProvider().call(request, context(fakeFetch(() => sse(events), []), [], parsed));
+    assert.deepEqual(parsed, []);
+    assert.equal(!result.ok && result.error.kind, 'ResponseUnparseable');
+  }
+});

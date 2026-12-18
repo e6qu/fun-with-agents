@@ -21,7 +21,7 @@ const ASKED = '# fake model: asked';
 const mode = process.env['FWA_FAKE_MODEL'];
 if (mode !== 'say' && mode !== 'hang' && mode !== 'script') throw new Error('FWA_FAKE_MODEL must be "say", "hang" or "script"');
 
-type Scripted = ({ readonly text: string } | { readonly tool: string; readonly input: unknown }) & { readonly waitMs?: number };
+type Scripted = ({ readonly text: string; readonly stopReason?: 'max_tokens' | 'refusal' } | { readonly tool: string; readonly input: unknown }) & { readonly waitMs?: number };
 
 const script: readonly Scripted[] = mode === 'script' ? JSON.parse(readFileSync(process.env['FWA_FAKE_SCRIPT'] ?? '', 'utf8')) : [];
 let asked = 0;
@@ -32,7 +32,7 @@ function blocks(reply: Scripted): readonly Readonly<Record<string, unknown> & { 
       { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
       { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: reply.text } },
       { type: 'content_block_stop', index: 0 },
-      { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 2 } },
+      { type: 'message_delta', delta: { stop_reason: reply.stopReason ?? 'end_turn', stop_sequence: null }, usage: { output_tokens: 2 } },
     ];
   }
   return [

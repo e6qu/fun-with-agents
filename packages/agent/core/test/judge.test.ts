@@ -214,3 +214,14 @@ test('8.6: a judge that was never answered is asked again under the same id afte
   const ended = driver.judge('VERDICT: PASS\nYes.');
   assert.equal(outcomeOf(ended.effects).outcome.kind, 'Succeeded');
 });
+
+test('a verdict that looks like a pass is invalid when the judge refused or ran out of tokens', () => {
+  for (const stop of [{ kind: 'MaxOutputTokens' }, { kind: 'Refusal', detail: 'declined' }] as const) {
+    const driver = start(brief());
+    driver.reply([text('Summary written.')]);
+    const before = driver.state.counters.tokens;
+    const end = driver.judge('VERDICT: PASS\nEverything looks', 40, stop);
+    assert.equal(driver.state.counters.tokens, before + 50);
+    assert.equal(outcomeOf(end.effects).outcome.kind, 'Failed');
+  }
+});

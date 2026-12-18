@@ -688,6 +688,10 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       return event.body.kind === 'Cancel' ? { ...next, children: cancelling(state.children, (child) => child.id === event.to) } : next;
 
     case 'error': {
+      // A provider failure is a final answer. A timed-out effect can still return usage later.
+      if (event.error.kind === 'ModelFailed' && (state.phase.kind === 'AwaitingModel' || state.phase.kind === 'Compacting')) {
+        return { ...next, modelCalls: answered(state, state.phase.effect) };
+      }
       if (event.error.kind === 'LateAnswer') return { ...next, modelCalls: answered(state, event.error.effect) };
       if (event.error.kind !== 'LateModelAnswer') return next;
       // The answer was discarded, but it was paid for (R1), at the rates of the model it was sent to.

@@ -472,3 +472,31 @@ test('Chat Completions never runs a truncated or refused tool call or accepts mi
   }
   assert.deepEqual(parsed, []);
 });
+
+test('an empty refusal block neither enables a tool nor cancels a previous refusal', async () => {
+  for (const reasons of [[''], ['declined', '']]) {
+    const content = reasons.map((refusal) => ({ type: 'refusal', refusal }));
+    const response = { ...finished, output: [finished.output[2], { ...finished.output[1], content }] };
+    const parsed: [string, string][] = [];
+    const result = await openaiProvider().call(request, context(async () => replyWith(response), [], parsed));
+    assert.deepEqual(parsed, []);
+    assert.ok(result.ok);
+    assert.deepEqual(result.value.stop, { kind: 'Refusal', detail: reasons[0] || 'refused' });
+  }
+});
+
+test('a completed envelope cannot authorize an unfinished call or conceal an error', async () => {
+  const [, message, call] = finished.output;
+  for (const fields of [
+    { output: [message, { ...call, status: 'in_progress' }] },
+    { output: [call, { ...message, status: 'incomplete' }] },
+    { output: [call, { ...message, role: 'user' }] },
+    { incomplete_details: { reason: 'max_output_tokens' } },
+    { error: { code: 'server_error', message: 'failed' } },
+  ]) {
+    const parsed: [string, string][] = [];
+    const result = await openaiProvider().call(request, context(async () => replyWith({ ...finished, ...fields }), [], parsed));
+    assert.deepEqual(parsed, []);
+    assert.equal(!result.ok && result.error.kind, 'ResponseUnparseable', JSON.stringify({ fields, result }));
+  }
+});

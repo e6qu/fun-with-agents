@@ -139,22 +139,28 @@ function parseResponse(response: unknown, context: ModelCallContext, model: Mode
   const status = response['status'];
   if (status === 'failed') return failure(response['error']);
   if (status !== 'completed' && status !== 'incomplete') return unparseable('$.status', 'completed or incomplete', status);
+  if (response['error'] != null) return unparseable('$.error', 'no error for a successful response', response['error']);
+  if (status === 'completed' && response['incomplete_details'] != null) return unparseable('$.incomplete_details', 'no incomplete details for a completed response', response['incomplete_details']);
   const output = response['output'];
   if (!Array.isArray(output)) return unparseable('$.output', 'a list', output);
   const items: Item[] = [];
   for (const item of output) {
     if (!isRecord(item)) return unparseable('$.output[]', 'an output item', item);
+    if (status === 'completed' && item['status'] !== undefined && item['status'] !== 'completed') return unparseable('$.output[].status', 'completed', item['status']);
+    if (item['type'] === 'message' && item['role'] !== undefined && item['role'] !== 'assistant') return unparseable('$.output[].role', 'assistant', item['role']);
     items.push(item);
   }
   // A refusal may come after a call in the output, so it is looked for first: no call of a refused response is run.
-  let refusal = '';
+  let refusal: string | undefined;
   for (const item of items) {
     if (item['type'] !== 'message') continue;
     const content = contentOf(item);
     if (!content.ok) return content;
-    for (const part of content.value) if (part['type'] === 'refusal' && typeof part['refusal'] === 'string') refusal = part['refusal'];
+    for (const part of content.value) {
+      if (part['type'] === 'refusal' && typeof part['refusal'] === 'string' && !refusal) refusal = part['refusal'];
+    }
   }
-  const complete = status === 'completed' && refusal === '';
+  const complete = status === 'completed' && refusal === undefined;
   const parts: AssistantPart[] = [];
   let calls = 0;
   for (const item of items) {
@@ -176,7 +182,7 @@ function parseResponse(response: unknown, context: ModelCallContext, model: Mode
         if (typeof text !== 'string') return unparseable('$.output[].arguments', 'text', text);
         const args = jsonPayload(text);
         // A call inside a response that was cut off may be incomplete, and one inside a refusal was not meant. Neither is run.
-        const invocation = complete ? context.parseToolCall(name, args) : ({ kind: 'Invalid', tool: name, args, problem: refusal === '' ? CUT_OFF : REFUSED } as const);
+        const invocation = complete ? context.parseToolCall(name, args) : ({ kind: 'Invalid', tool: name, args, problem: refusal === undefined ? CUT_OFF : REFUSED } as const);
         parts.push({ kind: 'ToolUse', call: call.value, name, args, invocation });
         calls++;
         break;
@@ -196,7 +202,7 @@ function parseResponse(response: unknown, context: ModelCallContext, model: Mode
   }
 
   let stop: StopCause;
-  if (refusal !== '') stop = { kind: 'Refusal', detail: refusal };
+  if (refusal !== undefined) stop = { kind: 'Refusal', detail: refusal || 'refused' };
   else if (!complete) {
     const details = response['incomplete_details'];
     const reason = isRecord(details) ? details['reason'] : details;

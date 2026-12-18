@@ -1299,7 +1299,8 @@ flowchart TB
     On the model result the core records the final message. For each tool call in it, it checks policy and requests the hooks, then the call: read-only calls together, mutating calls one at a time in order.
     A spawned child reports later through the mailbox.
     On each result the core checks run bounds, loop patterns and the compaction threshold, then requests the next model call or stops.
-    A model result with no tool calls would complete the turn: acceptance checks run first, then the stopping hooks may deny it (26.3).
+    A refusal, token cutoff, empty answer or inconsistent tool stop fails the turn.
+    A complete text answer leads to acceptance checks, then the stopping hooks may deny completion (26.3).
   }
   input["User message or mail"] --> context["Assemble context from the current epoch"]
   context --> request["Request a model call"]
@@ -1309,8 +1310,15 @@ flowchart TB
   answer --> checks{"Run bounds, loop patterns, compaction threshold"}
   checks -- "go on" --> request
   checks -- "stop" --> stopped["Stopped"]
-  result -- "no tool calls" --> done["Completion: acceptance checks, then the stopping hooks (26.3)"]
+  result -- "refused, incomplete or invalid" --> stopped
+  result -- "complete answer" --> done["Completion: acceptance checks, then the stopping hooks (26.3)"]
 ```
+
+The agent counts reported usage even when a refusal or a token limit ends the reply.
+It runs none of that reply's calls. Each reply owns its tool results so a provider can
+reuse a call ID in a later reply without changing earlier history. A summary must be a
+complete text answer before it can replace the prior context or switch models.
+A judge's verdict has the same requirement.
 
 ### 8.6 Recovery
 
@@ -4464,7 +4472,7 @@ command work on it. Several can be open in one process until it ends.
 | `initialize` | Answers protocol version 1, `loadSession: true`, prompt capabilities image and embedded context (not audio), no MCP transports, no `authMethods`, and `agentInfo`. Any other request before it is refused (-32600). The client's capabilities are read and not used. |
 | `session/new` | Makes a session. `cwd` must be absolute and is not used: the agent works in its own workspace. `mcpServers`, `additionalDirectories` and a `systemPrompt` other than null are refused (-32602): the tools and instructions are the configuration's. |
 | `session/load` | Opens the session of that id, sends its main conversation as updates (`user_message_chunk`, `agent_message_chunk`, `tool_call`, `tool_call_update`), then answers. An unknown id is -32002. |
-| `session/prompt` | Text, `resource_link` (as a Markdown link), embedded text resources (as `Contents of <uri>:` and the text) and images become one user message. Audio and blob resources are refused (-32602). Updates stream while the turn runs: `agent_message_chunk` from the model's streamed text; `tool_call`, pending, with a `kind`, a title of the tool's name and its path, URL or pattern, and `rawInput`; `tool_call_update`, in progress when the call starts and completed or failed with the result's text. The answer is the stop reason: `end_turn`; `max_tokens` for the model's output limit or the session's token bound; `max_turn_requests` for another bound; `refusal`; `cancelled`. A loop, a failed hook, a failed model call, a core fault or a failed recovery is a JSON-RPC error with the reason. One prompt at a time per session: a second while one runs is -32600. |
+| `session/prompt` | Text, `resource_link` (as a Markdown link), embedded text resources (as `Contents of <uri>:` and the text) and images become one user message. Audio and blob resources are refused (-32602). Updates stream while the turn runs: `agent_message_chunk` from the model's streamed text; `tool_call`, pending, with a `kind`, a title of the tool's name and its path, URL or pattern, and `rawInput`; `tool_call_update`, in progress when the call starts and completed or failed with the result's text. A policy denial or unknown outcome closes the call as failed. The answer is the stop reason: `end_turn`; `max_tokens` for the model's output limit or the session's token bound; `max_turn_requests` for another bound; `refusal`; `cancelled`. A loop, a failed hook, a failed model call, a core fault or a failed recovery is a JSON-RPC error with the reason. One prompt at a time per session: a second while one runs is -32600. |
 | `session/cancel` | Stops the running turn; the prompt is answered `cancelled`. |
 | `authenticate`, `logout` | Refused (-32601): the editor started the process, and the keys are the egress proxy's. |
 | `session/set_mode`, `session/set_config_option` | Refused: what the agent may do is its configured grants, which a client does not change. |
@@ -4488,9 +4496,9 @@ the session runs.
 | `steer`, `follow_up` | `Next` and `Later` priority (8.3, A2): a steering message goes to the running turn at its next step; a follow-up starts a turn of its own when the running one stops. `queue_update` reports both. |
 | `abort` | Stops the turn, and is answered once the agent has settled. |
 | `get_state`, `get_messages`, `get_last_assistant_text`, `get_session_stats`, `get_commands` | Read from the conversation as followed. `sessionId` and `sessionName` are the session's directory name. `sessionFile` and `contextUsage` are left out: there is no pi session file, and the context's size is the model's to report. |
-| `get_available_models`, `set_model`, `cycle_model` | The models the configuration's roles name for the provider. A switch after a turn is answered once the conversation has been summarized for the new model; that summary is not shown as a run. |
+| `get_available_models`, `set_model`, `cycle_model` | The models the configuration's roles name for the provider. After a turn the switch waits for a summary. If that fails, the command reports the failure and the original model stays selected. The summary stays outside the run. |
 | `get_available_thinking_levels` | The configured effort of the current model, as pi's level (`max` is said `xhigh`, pi's highest). |
-| Events | `agent_start`, `turn_start` and `turn_end` around each model step, `message_start`, `message_update` (each streamed piece of text), `message_end`, `tool_execution_start` and `tool_execution_end`, `queue_update`, `agent_end` and `agent_settled`. |
+| Events | `agent_start`, `turn_start` and `turn_end` around each model step, `message_start`, `message_update` (each streamed piece of text), `message_end`, `tool_execution_start` and `tool_execution_end`, `queue_update`, `agent_end` and `agent_settled`. Policy denials and interrupted calls appear as tool errors in live events and history. |
 | Refused, each with why | `set_thinking_level` and `cycle_thinking_level` (effort is part of the configured model), `set_steering_mode` and `set_follow_up_mode` (one behaviour each, reported by `get_state`), `clear_queue` (a message is in the log once sent), `compact`, `set_auto_compaction`, `set_auto_retry` and `abort_retry` (configured), `bash` and `abort_bash` (the user runs no shell in the session), `new_session`, `switch_session`, `fork`, `clone`, `get_fork_messages`, `get_tree` and `get_entries` (one session per process, with no branches inside it), `export_html` and `set_session_name`. |
 
 pi's `Model` object gets what the configuration says: id, provider, API

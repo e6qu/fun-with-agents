@@ -16,6 +16,9 @@ alias fwa='node packages/hosts/host-node/src/cli/cli.ts'
 The agent always works unattended, including in `chat`. There is no approval switch. Each call
 runs if policy allows it. A denial names the rule, and the agent can continue with other work.
 For a batch job, give `fwa run` its prompt on the command line and use its exit code.
+A model refusal, a reply cut short by the model’s token limit, or an empty final answer
+ends the run with exit code 3. With `--json-schema`, stdout stays empty even if the partial
+text would pass validation. You can send a new prompt in the same session.
 
 Set policy directly by editing the JSON file you pass to `--config`. Each role has tools and
 path permissions. The `egress` rules control network requests and `project.protectedPaths`
