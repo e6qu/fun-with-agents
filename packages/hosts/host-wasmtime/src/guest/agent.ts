@@ -197,7 +197,8 @@ export function sessionExport(providers: readonly ModelProvider[]): {
     const ended = new Promise<void>((resolve) => {
       turnEnded = resolve;
     });
-    running.session.send(text, 'Next');
+    const sent = running.session.send(text, 'Next');
+    if (!sent.ok) throw new Error(sent.error);
     await ended;
     const phase = running.session.stateOf(MAIN_AGENT).phase;
     return phase.kind === 'Stopped' ? phase.reason.kind : phase.kind;

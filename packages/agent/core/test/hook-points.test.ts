@@ -205,3 +205,28 @@ test('8.6, 27.4, 27.7: a decision hook left unanswered by a restart is asked aga
   assert.deepEqual(again.events, []);
   assert.deepEqual(again.effects, [asked], 'the same request, with the same hooks alongside and the same deadline');
 });
+
+test('a later prompt waits for the current submit hook, and an unavailable decision ends its own turn', () => {
+  const driver = new Driver(parameters({ hooks: [hookAt('screen', 'UserPromptSubmit')] }));
+  for (const prompt of ['one', 'two']) {
+    driver.user(prompt, 'Later');
+    assert.equal(driver.actor.accepts(driver.state, 'Later'), false);
+    const end = driver.send({ kind: 'HookVerdict', at: driver.at(), effect: driver.last('RunHook').id, answer: { kind: 'Unavailable', detail: 'offline' }, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
+    assert.deepEqual(end.events.map((event) => event.kind), ['hook_verdict', 'stopped']);
+    assert.equal(driver.actor.accepts(driver.state, 'Later'), true);
+  }
+  assert.equal(driver.effects.some((effect) => effect.body.kind === 'CallModel'), false);
+});
+
+test('stopping a prompt during submission prevents a late allow from starting the model', () => {
+  const driver = new Driver(parameters({ hooks: [hookAt('screen', 'UserPromptSubmit')] }));
+  driver.user('pending');
+  const effect = driver.last('RunHook').id;
+  driver.send({ kind: 'StopRequested', at: driver.at() });
+  assert.deepEqual(driver.state.phase, { kind: 'Stopped', reason: { kind: 'UserStopped' } });
+  assert.deepEqual(driver.state.asides, []);
+  const late = driver.send({ kind: 'HookVerdict', at: driver.at(), effect, answer: { kind: 'Verdict', verdict: { kind: 'Allow' } }, decision: { kind: 'NoDecision' }, ahead: [], egress: [] });
+  assert.equal(late.events[0]?.kind === 'error' && late.events[0].error.kind, 'LateAnswer');
+  assert.equal(driver.effects.some((item) => item.body.kind === 'CallModel'), false);
+  assert.deepEqual(fold(driver.actor.apply, driver.actor.initial, driver.log), driver.state);
+});

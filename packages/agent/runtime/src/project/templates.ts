@@ -142,6 +142,7 @@ export async function expandUserCommand(session: TemplateSession, line: string):
 /** Runs a command: what it expands to is sent as a user message, whose turn continues `trace` (OB2). */
 export async function runUserCommand(session: TemplateSession, line: string, priority: Priority, trace: Option<TraceContext>): Promise<Result<client.CommandSent, UserCommandRefusal>> {
   const expanded = await expandUserCommand(session, line);
-  if (expanded.ok) session.sendIn(trace, expanded.value.text, priority);
-  return expanded;
+  if (!expanded.ok) return expanded;
+  const sent = session.sendIn(trace, expanded.value.text, priority);
+  return sent.ok ? expanded : err({ kind: 'Refused', detail: sent.error });
 }

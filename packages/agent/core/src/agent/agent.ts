@@ -6,7 +6,7 @@ import type { HookName } from '../base/brand.ts';
 import type { Millis } from '../base/brand.ts';
 import type { AcceptanceCheck, Brief, Goal } from '../delegation/brief.ts';
 import type { Actor, Decision } from './actor.ts';
-import { allSlots, applyEvent, execSlot, findSlot, initialState, mailOpensTurn, seqOf, slotGateJudgement, topSlots } from './agent-apply.ts';
+import { allSlots, applyEvent, execSlot, findSlot, initialState, mailOpensTurn, promptPending, seqOf, slotGateJudgement, topSlots } from './agent-apply.ts';
 import { boundBeforeModelCall, boundOnPolls, boundOnStopDenials, boundOnToolCalls, boundOnToolDenials, remaining } from '../control/bounds.ts';
 import type { BoundHit } from '../control/bounds.ts';
 import { utf8Decode } from '../base/bytes.ts';
@@ -1830,8 +1830,11 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     emit(tx, { kind: 'hook_verdict', effect: gate.effect, hook: gate.current, answer });
     let judged = judge(gate.current, answer);
     if (judged.kind === 'Rewrite') judged = { kind: 'Broken', detail: `a hook at ${gate.current.point} may not rewrite a call` };
-    // Neither a hook the agent's stopping raised, nor one an agent that is stopped hears from, stops it again.
-    const stopsAgain = tx.state.phase.kind !== 'Stopped' && !raisedByStopping(gate.current.point);
+    const pending = aside.then.kind === 'Deliver';
+    // A new prompt can arrive while the previous turn is still marked stopped.
+    // A late refusal cannot turn a permanent session bound back into a resumable failure.
+    if (pending && tx.state.phase.kind === 'Stopped' && !resumable(tx.state)) return;
+    const stopsAgain = (pending || tx.state.phase.kind !== 'Stopped') && !raisedByStopping(gate.current.point);
     if (judged.kind === 'Stop') {
       if (stopsAgain) halt(tx, { kind: 'Failed', detail: `the decision hook "${gate.current.hook}" had no answer: ${judged.detail}` });
       return;
@@ -1913,22 +1916,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     if (state.phase.kind !== 'Stopped') return false;
     // A delegated task that has stopped has sent its one result (MA5); more work is a new task.
     if (parameters.task.kind === 'Delegated') return false;
-    switch (state.phase.reason.kind) {
-      case 'Completed':
-      // The user may unblock it with the next message.
-      case 'Blocked':
-      case 'UserStopped':
-      case 'LoopDetected':
-      case 'Failed':
-        return true;
-      case 'LimitReached':
-        return isPerTurnBound(state.phase.reason.bound);
-      case 'Cancelled':
-      case 'HookFailed':
-      case 'CoreFault':
-      case 'RecoveryFailed':
-        return false;
-    }
+    return canResumeAfter(state.phase.reason);
   }
 
   // A provider can return usage and partial text (even a plausible verdict)
@@ -2279,7 +2267,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       }
       case 'StopRequested':
       case 'DeletionRequested':
-        if (state.phase.kind === 'Stopped' || state.phase.kind === 'Idle') {
+        if ((state.phase.kind === 'Stopped' || state.phase.kind === 'Idle') && (!promptPending(state) || !resumable(state))) {
           if (message.kind === 'StopRequested') unexpected(tx, message, 'nothing is running');
         } else {
           halt(tx, { kind: 'UserStopped' });
@@ -2342,8 +2330,8 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'Next':
         return true;
       case 'Later':
-        // A message sent for later waits until no turn is open.
-        return state.phase.kind === 'Idle' || state.phase.kind === 'Stopped';
+        // Dequeue one follow-up at a time, including while its submit hooks are running.
+        return (state.phase.kind === 'Idle' || state.phase.kind === 'Stopped') && !promptPending(state);
     }
   }
 
@@ -2360,6 +2348,25 @@ type CallRefHash = Extract<CallRef, { kind: 'Code' }>['argHash'];
 function count(value: number): Count {
   if (Count.is(value)) return value;
   throw new Error(`not a count: ${value}`);
+}
+
+/** Whether a new prompt can start another turn for the root agent. */
+export function canResumeAfter(reason: StopReason): boolean {
+  switch (reason.kind) {
+    case 'Completed':
+    case 'Blocked':
+    case 'UserStopped':
+    case 'LoopDetected':
+    case 'Failed':
+      return true;
+    case 'LimitReached':
+      return isPerTurnBound(reason.bound);
+    case 'Cancelled':
+    case 'HookFailed':
+    case 'CoreFault':
+    case 'RecoveryFailed':
+      return false;
+  }
 }
 
 function isPerTurnBound(bound: BoundName): boolean {

@@ -199,3 +199,28 @@ test('E5: a key that must name its workspace is sent with the fixed header the b
     await opened.workspace.terminate();
   }
 });
+
+test('retry a transient failure only before publishing text and ignore callbacks from old attempts', async () => {
+  let calls = 0;
+  let previous: (text: string) => void = () => undefined;
+  const opened = await open(tempDirectory('partial-reply'), exampleConfig(DEFAULT_EXAMPLE), {
+    name: 'anthropic',
+    call: async (_request, context) => {
+      calls++;
+      previous('late');
+      previous = context.onDelta;
+      context.onDelta(calls === 1 ? '' : 'partial');
+      return { ok: false, error: { kind: 'ProviderError', status: 503, detail: 'stream lost', retried: 0 } };
+    },
+  });
+  try {
+    opened.session.send('Go.', 'Next');
+    const state = await settled(opened);
+    previous('after the turn');
+    assert.equal(state.phase.kind === 'Stopped' && state.phase.reason.kind, 'Failed');
+    assert.equal(calls, 2);
+    assert.deepEqual(opened.notices.flatMap((notice) => notice.kind === 'Delta' ? [notice.text] : []), ['partial']);
+  } finally {
+    await opened.workspace.terminate();
+  }
+});

@@ -106,6 +106,8 @@ test('30.6, 29.5, F2, F3: a named session is chatted with from a script, the mod
   };
   const chatted = fwa(script, ['chat', '--config', config, '--dir', sessions, '--session', 'work'], `Write the answer.\n/model\n/model no-such-model\n/model ${SMALL}\nAnd again.\n/usage\n`);
   assert.equal(chatted.status, 0, chatted.stderr);
+  assert.match(chatted.stdout, /Written\./);
+  assert.doesNotMatch(chatted.stdout, /The user asked for the answer to be written/);
   const work = join(sessions, 'work');
   assert.ok(existsSync(join(work, 'session.sqlite')), '--session names a directory inside --dir');
   // The configuration rings the terminal's bell when a turn ends, so a line can start with it.

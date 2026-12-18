@@ -87,7 +87,7 @@ function fail(code: number, message: string): never {
 interface Prompting {
   /** Where the log stood when it was sent: its message is at or after this. */
   readonly baseline: number;
-  /** Whether its user message is in the log: until it is, there is no turn to stop. */
+  /** The prompt can be stopped once its first submit hook or its user message is logged. */
   begun: boolean;
   cancelled: boolean;
   stopping: boolean;
@@ -227,7 +227,7 @@ class AcpSession {
     const prompting = this.prompting;
     // Sent at rest, so every event from where the log stood then is the prompt's.
     if (prompting === undefined || event.seq < prompting.baseline) return;
-    if (event.kind === 'user_message' && !prompting.begun) {
+    if (!prompting.begun && (event.kind === 'user_message' || (event.kind === 'hook_call' && event.hook.point === 'UserPromptSubmit'))) {
       prompting.begun = true;
       // A cancel that came before the turn began is carried out now that there is a turn to stop.
       if (prompting.cancelled) await this.stop(prompting);

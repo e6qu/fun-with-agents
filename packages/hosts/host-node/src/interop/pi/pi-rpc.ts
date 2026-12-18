@@ -13,7 +13,7 @@
 // answered with success false and the reason, and nothing is done.
 
 import { Buffer } from 'node:buffer';
-import { formatTraceparent, modelToolResult, some } from '@fwa/core';
+import { canResumeAfter, formatTraceparent, judgeHookAnswer, modelToolResult, some } from '@fwa/core';
 import type { AgentEvent, ModelRef } from '@fwa/core';
 import { readJson, type client } from '@fwa/codec';
 import type { Observer, OpenSpan } from '@fwa/runtime';
@@ -135,7 +135,10 @@ export class PiRpc {
   private readonly idle: (() => void)[] = [];
   /** Whether the call being answered summarizes the conversation for a switch of model, and who waits for it to end. */
   private summarizingForSwitch = false;
-  private readonly switched: ((failure: string | undefined) => void)[] = [];
+  private switched: ((failure: string | undefined) => void) | undefined;
+  private compacting = false;
+  private submitting = false;
+  private admission: Promise<void> | undefined;
 
   constructor(options: PiRpcOptions) {
     this.options = options;
@@ -164,8 +167,10 @@ export class PiRpc {
   private async frame(frame: client.Frame): Promise<void> {
     switch (frame.kind) {
       case 'CaughtUp':
-        this.caughtUp = true;
-        this.running = this.atRestAfterHistory() === false;
+        if (!this.caughtUp) {
+          this.caughtUp = true;
+          this.running = !this.atRestAfterHistory();
+        }
         return;
       case 'Delta':
         if (!this.caughtUp || this.calling === undefined || this.summaries.has(this.calling.effect)) return;
@@ -194,10 +199,12 @@ export class PiRpc {
 
   private remember(event: AgentEvent): void {
     if (event.kind === 'model_call') {
+      this.compacting = event.purpose === 'Summary';
       if (event.purpose !== 'Turn') this.summaries.add(event.effect);
       if (event.purpose !== 'Turn' && event.switchTo.kind === 'SwitchTo') this.summarizingForSwitch = true;
       this.calling = { effect: event.effect, model: event.model };
     }
+    if (event.kind === 'assistant_message' || event.kind === 'stopped') this.compacting = false;
     // A switch's summary that ended before this process followed the session is history, not a switch waited for.
     if (event.kind === 'stopped' && !this.caughtUp) this.summarizingForSwitch = false;
     if (event.kind === 'assistant_message') for (const part of event.message.parts) if (part.kind === 'ToolUse') this.tools.set(part.call, part.name);
@@ -215,10 +222,31 @@ export class PiRpc {
     this.turnResults = [];
   }
 
+  private async dequeued(text: string, priority: string): Promise<void> {
+    const queue = priority === 'Later' ? this.followUp : this.steering;
+    const index = queue.indexOf(text);
+    if (index < 0) return;
+    queue.splice(index, 1);
+    await this.emit({ type: 'queue_update', steering: [...this.steering], followUp: [...this.followUp] });
+  }
+
   /** One event as pi's events, in the order pi gives them. */
   private async live(event: AgentEvent): Promise<void> {
     switch (event.kind) {
+      case 'hook_call':
+        if (event.hook.point === 'UserPromptSubmit' && !this.running) this.submitting = true;
+        return;
+      case 'hook_verdict': {
+        if (event.hook.point !== 'UserPromptSubmit' || judgeHookAnswer(event.hook.point, event.answer).kind === 'Pass') return;
+        // A refused message will have no user_message event to remove it from the queue.
+        const call = this.events.findLast((prior) => prior.kind === 'hook_call' && prior.effect === event.effect);
+        if (call?.kind === 'hook_call' && call.site.kind === 'Aside' && call.site.then.kind === 'Deliver') {
+          await this.dequeued(call.site.then.text, call.site.then.priority);
+        }
+        return;
+      }
       case 'user_message': {
+        this.submitting = false;
         const message = piUser(event.text, event.at);
         if (!this.running) {
           this.running = true;
@@ -227,11 +255,7 @@ export class PiRpc {
           await this.emit({ type: 'turn_start' });
           this.turnOpen = true;
         }
-        const queue = [this.steering, this.followUp].find((waiting) => waiting.includes(event.text));
-        if (queue !== undefined) {
-          queue.splice(queue.indexOf(event.text), 1);
-          await this.emit({ type: 'queue_update', steering: [...this.steering], followUp: [...this.followUp] });
-        }
+        await this.dequeued(event.text, event.priority);
         this.runMessages.push(message);
         await this.emit({ type: 'message_start', message });
         await this.emit({ type: 'message_end', message });
@@ -284,11 +308,18 @@ export class PiRpc {
           this.summarizingForSwitch = false;
           const reason = event.reason;
           const failure = reason.kind === 'Completed' ? undefined : 'detail' in reason ? reason.detail : reason.kind;
-          for (const wake of this.switched.splice(0)) wake(failure);
+          this.switched?.(failure);
           return;
         }
         await this.endTurn();
         this.running = false;
+        this.submitting = false;
+        // A terminal stop rejects all pending inputs, so no user_message can consume them.
+        if (!canResumeAfter(event.reason) && (this.steering.length || this.followUp.length)) {
+          this.steering.length = 0;
+          this.followUp.length = 0;
+          await this.emit({ type: 'queue_update', steering: [], followUp: [] });
+        }
         await this.emit({ type: 'agent_end', messages: this.runMessages, willRetry: false });
         this.runMessages = [];
         // A follow-up waiting for this stop starts the next run at once: pi settles only when none is left.
@@ -301,7 +332,7 @@ export class PiRpc {
       }
       case 'error':
         // A session that has ended takes no switch: the core says so here, and no summary follows.
-        if (event.error.kind === 'UnexpectedMessage' && event.error.message === 'ModelChanged') for (const wake of this.switched.splice(0)) wake(event.error.detail);
+        if (event.error.kind === 'UnexpectedMessage' && event.error.message === 'ModelChanged') this.switched?.(event.error.detail);
         return;
       default:
         return;
@@ -366,9 +397,10 @@ export class PiRpc {
    * command is answered once that has ended, so a prompt that follows it goes to the new model, as in pi.
    */
   private async changeModel(model: ModelRef): Promise<Json> {
+    if (this.switched || this.summarizingForSwitch) refuse('a model switch is already in progress');
     const summarizes = this.events.some((event) => event.kind === 'stopped');
     // Waited for from before the switch is asked for: the summary can end before the answer is read.
-    const switched = summarizes ? new Promise<string | undefined>((resolve) => this.switched.push(resolve)) : Promise.resolve();
+    const switched = summarizes ? new Promise<string | undefined>((resolve) => { this.switched = resolve; }) : Promise.resolve();
     try {
       // Named as provider/model: pi names a model with its provider, and a bare name could be another provider's too.
       const answer = await this.ask((id) => ({ kind: 'ChangeModel', id, model: `${model.provider}/${model.model}` }));
@@ -376,27 +408,47 @@ export class PiRpc {
       const failure = await switched;
       if (failure !== undefined) refuse('could not change the model: ' + failure);
       return piModel(answer.model);
-    } catch (cause) {
-      this.switched.splice(0);
-      throw cause;
+    } finally {
+      this.switched = undefined;
     }
   }
 
   /** Sends a message, as a prompt template when it names one (pi expands `/template` the same way). */
   private async send(message: string, images: readonly Uint8Array[], priority: 'Next' | 'Later', span: OpenSpan, queue: string[] | undefined): Promise<void> {
     const trace = some(formatTraceparent(span.context));
+    if (this.switched || this.summarizingForSwitch) refuse('a model switch is already in progress');
+    const before = this.events.length;
+    let text: string;
     if (message.startsWith('/') && !message.startsWith('//')) {
       if (images.length > 0) refuse('a prompt template takes no images');
       const answer = await this.ask((id) => ({ kind: 'Command', id, request: { line: message, priority, trace } }));
       if (answer.kind !== 'CommandSent') throw new Error(`Command was answered ${answer.kind}`);
-      if (queue !== undefined) queue.push(answer.sent.text);
+      text = answer.sent.text;
     } else {
-      const text = message.startsWith('//') ? message.slice(1) : message;
+      text = message.startsWith('//') ? message.slice(1) : message;
       const answer = await this.ask((id) => ({ kind: 'Send', id, request: { text, images, priority, trace } }));
       if (answer.kind !== 'Sent') throw new Error(`Send was answered ${answer.kind}`);
-      if (queue !== undefined) queue.push(text);
     }
-    if (queue !== undefined) await this.emit({ type: 'queue_update', steering: [...this.steering], followUp: [...this.followUp] });
+    // A follow frame can beat the acknowledgement of the command that produced it.
+    if (!queue || this.events.slice(before).some((event) =>
+      (event.kind === 'user_message' && event.priority === priority && event.text === text) ||
+      (event.kind === 'stopped' && !canResumeAfter(event.reason)))) return;
+    queue.push(text);
+    await this.emit({ type: 'queue_update', steering: [...this.steering], followUp: [...this.followUp] });
+  }
+
+  private async begin(message: string, images: readonly Uint8Array[], priority: 'Next' | 'Later', span: OpenSpan): Promise<void> {
+    this.submitting = true;
+    const admission = this.send(message, images, priority, span, undefined);
+    this.admission = admission;
+    try {
+      await admission;
+    } catch (cause) {
+      this.submitting = false;
+      throw cause;
+    } finally {
+      if (this.admission === admission) this.admission = undefined;
+    }
   }
 
   private async answer(type: string, command: Bag, span: OpenSpan): Promise<Json | undefined> {
@@ -408,8 +460,8 @@ export class PiRpc {
         const images = imagesOf(command);
         const behaviour = command['streamingBehavior'];
         if (behaviour !== undefined && behaviour !== 'steer' && behaviour !== 'followUp') refuse('"streamingBehavior" must be "steer" or "followUp"');
-        if (!this.running) {
-          await this.send(message, images, 'Next', span, undefined);
+        if (!this.running && !this.submitting) {
+          await this.begin(message, images, 'Next', span);
           return { disposition: 'started' };
         }
         if (behaviour === undefined) refuse('the agent is running: give "streamingBehavior" as "steer" or "followUp" to queue the message');
@@ -421,18 +473,22 @@ export class PiRpc {
         const message = textField(command, 'message');
         // At rest there is no turn to steer or to wait for: the message starts one, as pi's queue would deliver it at once.
         const priority = type === 'steer' ? 'Next' : 'Later';
-        await this.send(message, imagesOf(command), priority, span, this.running ? (type === 'steer' ? this.steering : this.followUp) : undefined);
+        if (!this.running && !this.submitting) await this.begin(message, imagesOf(command), priority, span);
+        else await this.send(message, imagesOf(command), priority, span, type === 'steer' ? this.steering : this.followUp);
         return { disposition: 'queued' };
       }
       case 'abort': {
-        if (!this.running) return undefined;
+        // A prompt template can still be expanding. Wait for admission before stopping it.
+        if (this.admission) await this.admission.catch(() => undefined);
+        if (!this.running && !this.submitting && !this.stopping) return undefined;
         if (!this.stopping) {
           this.stopping = true;
           const answer = await this.ask((id) => ({ kind: 'Stop', id }));
           if (answer.kind !== 'Stopping') throw new Error(`Stop was answered ${answer.kind}`);
         }
         // pi answers once the session is idle.
-        await new Promise<void>((resolve) => this.idle.push(resolve));
+        // The stop event may have settled this run while the Stop answer was in flight.
+        if (this.stopping) await new Promise<void>((resolve) => this.idle.push(resolve));
         return undefined;
       }
       case 'get_state': {
@@ -440,8 +496,8 @@ export class PiRpc {
         return {
           model: piModel(current),
           thinkingLevel: thinkingLevel(current),
-          isStreaming: this.running,
-          isCompacting: false,
+          isStreaming: this.running || this.submitting,
+          isCompacting: this.compacting,
           steeringMode: 'all',
           followUpMode: 'one-at-a-time',
           sessionId: this.options.sessionId,

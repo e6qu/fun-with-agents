@@ -98,6 +98,11 @@ export function initialState(parameters: AgentParameters, zero: Millis): AgentSt
   };
 }
 
+// A message is in flight before the user_message event if a submit hook is still checking it.
+export function promptPending(state: AgentState): boolean {
+  return state.asides.some((aside) => aside.then.kind === 'Deliver');
+}
+
 export function topSlots(state: AgentState): readonly Slot[] {
   return state.phase.kind === 'AwaitingTools' ? state.phase.slots : [];
 }
@@ -670,6 +675,11 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       return {
         ...next,
         phase: { kind: 'Stopped', reason: event.reason },
+        // Halted actors never consume another verdict. A cancelled prompt must not be delivered
+        // by a late hook, but unrelated notification hooks can still finish after a user stop.
+        asides: event.reason.kind === 'CoreFault' || event.reason.kind === 'RecoveryFailed' ? []
+          : event.reason.kind === 'UserStopped' || event.reason.kind === 'Cancelled' ? state.asides.filter((aside) => aside.then.kind !== 'Deliver')
+          : state.asides,
         hold: { kind: 'NoHold' },
         steering: 'None',
         completion: 'Open',
