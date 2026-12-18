@@ -256,6 +256,7 @@ async function remoteTools(config: Config, store: Store, egress: EgressProxy, id
       // The whole fetch of one list, a handful of requests, is given what one request by a tool is given.
       deadlineMs: config.deadlines.egress,
       maxPages: config.extensions.mcp.maxListPages,
+      maxDescriptionBytes: config.extensions.mcp.maxDescriptionBytes,
     });
     if (!catalogue.ok) throw new Error(describeCatalogueError(catalogue.error));
     const admitted = admitTools(server, catalogue.value.tools, config.extensions.mcp.maxDescriptionBytes);

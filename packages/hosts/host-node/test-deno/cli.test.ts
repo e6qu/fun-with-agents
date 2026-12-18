@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -134,4 +134,23 @@ test('30.6, F2, F3: the commands that are Node only say so on Deno, and --sessio
   const recorded = spawnSync(host.binary, [...own, 'record', '--config', configFile, '--dir', sessions, '--session', 'named', record], { env: environment, encoding: 'utf8', timeout: 60_000 });
   assert.equal(recorded.status, 0, recorded.stderr);
   assert.ok(existsSync(join(sessions, 'named', 'session.sqlite')), 'the session is the directory of its name');
+});
+
+test('the Deno launcher passes the configured hooks file to policy and session commands only when granted', () => {
+  const parent = tempDirectory('launch-hooks');
+  const config = join(parent, 'config.json');
+  const path = join(parent, 'hooks.json');
+  writeFileSync(path, JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Write', hooks: [{ type: 'command', command: 'exit 2' }] }] } }));
+  writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(configFile, 'utf8')), hooksFile: { kind: 'File', path } }));
+  const run = (read: string, ...args: string[]) =>
+    spawnSync(host.binary, ['run', '--no-prompt', `--allow-read=${read}`, `--allow-run=${host.binary}`, launcher, ...args, '--config', config], { env: environment, encoding: 'utf8', timeout: 60_000 });
+  const denied = run(config, 'policy');
+  assert.equal(denied.status, 1);
+  assert.match(denied.stderr, /hooksFile .*cannot be read/);
+  const granted = `${config},${path}`;
+  const policy = run(granted, 'policy');
+  assert.equal(policy.status, 0, policy.stderr);
+  const record = JSON.stringify({ kind: 'Improvement', summary: 's', rationale: 'r', component: 'cli', evidence: '' });
+  const recorded = run(granted, 'record', '--dir', join(parent, 'session'), record);
+  assert.equal(recorded.status, 0, recorded.stderr);
 });

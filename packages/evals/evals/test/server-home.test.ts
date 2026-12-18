@@ -241,3 +241,27 @@ test('32.6, 21.4: each session has its page, protocol and channel under /session
     await served.close();
   }
 });
+
+test('the home serves only the exact session directory and regular store, never aliases', async () => {
+  const served = await serveHome('home-links', scriptedProvider('anthropic', []).provider);
+  try {
+    assert.equal((await ask(served.base, { kind: 'NewSession', name: 'work', workspace: none })).kind, 'Done');
+    const original = join(served.directory, 'work');
+    symlinkSync(original, join(served.directory, 'alias'));
+    const externalPins = join(tempDirectory('linked-pins'), 'pins.json');
+    writeFileSync(externalPins, JSON.stringify({ sessions: ['work'], workspaces: [] }));
+    symlinkSync(externalPins, join(served.directory, 'pins.json'));
+    assert.equal((await readHome(served.base)).sessions.find((entry) => entry.name === 'work')?.pinned, false);
+    const indirect = join(served.directory, 'indirect');
+    mkdirSync(indirect);
+    symlinkSync(join(original, 'session.sqlite'), join(indirect, 'session.sqlite'));
+    assert.deepEqual((await readHome(served.base)).sessions.map((session) => session.name), ['work']);
+    for (const name of ['alias', 'indirect', 'WORK']) {
+      const pin = await ask(served.base, { kind: 'Pin', target: { kind: 'Session', name }, pinned: true });
+      assert.equal(pin.kind, 'Refused', name);
+      assert.equal((await fetch(`${served.base}/sessions/${name}/v3/session`, { headers: auth })).status, 404, name);
+    }
+  } finally {
+    await served.close();
+  }
+});

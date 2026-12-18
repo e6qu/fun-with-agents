@@ -9,7 +9,7 @@
 // session's signals, under the span of the prompt that started them (OB2).
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
@@ -22,6 +22,7 @@ import type { HarnessLauncher } from '../evaluation/local.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 import { AcpAgent } from '../interop/acp/acp-agent.ts';
 import { buildVersion, openProcessSignals, stderrTelemetry } from '../observability/process-signals.ts';
+import { hasSession } from '../session/session-directories.ts';
 import { makePrivateDirectory } from '../session/private-directory.ts';
 import { parseNodeSessionConfig } from '../session/node-config.ts';
 
@@ -77,7 +78,7 @@ export async function acpCommand(host: RuntimeHost, harness: HarnessLauncher, ar
     write: writeLine,
     observe,
     open: (name) => openStdioSession(host, harness, options.value, join(sessions, name)),
-    exists: (name) => existsSync(join(sessions, name, 'session.sqlite')),
+    exists: (name) => hasSession(sessions, name),
     nameProblem: (name) => {
       const problem = sessionNameProblem(name);
       return problem.kind === 'Some' ? problem.value : undefined;
@@ -91,8 +92,11 @@ export async function acpCommand(host: RuntimeHost, harness: HarnessLauncher, ar
   });
   process.stderr.write(`fwa acp: sessions in ${sessions}\n`);
   // A prompt still running when the editor closes its end is let finish, as for `fwa rpc`; after a signal it is not.
-  if ((await serveLines((text) => agent.receive(text))) === 'InputEnded') await agent.untilAtRest();
-  agent.close();
-  for (const opened of agent.open()) await opened.workspace.terminate();
+  try {
+    if ((await serveLines((text) => agent.receive(text))) === 'InputEnded') await agent.untilAtRest();
+  } finally {
+    agent.close();
+    for (const opened of agent.open()) await opened.workspace.terminate();
+  }
   return 0;
 }

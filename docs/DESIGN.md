@@ -2361,12 +2361,15 @@ improve the agent itself.
   the role its tools are listed as, and for each allowed tool its local name, its name on
   the server and whether it changes anything. Nothing unlisted is usable. Every request
   leaves through the egress proxy as a role and for an effect, and the proxy attaches the
-  credential. A server's tool list is fetched once, at session creation, and stored, so
-  definitions do not change under a session and reopening needs no network.
+  credential. The session keeps the server's tool list with its URL and listing role.
+  A valid list covering the configured tools reopens offline for that URL and role.
+  Changing either requires a fresh listing. Each request remains charged to the role
+  that made it, including after a failed refresh or a change of listing role.
 - **When a server fails.** At session creation, an unreachable server, a configured tool
   it does not offer, or a schema that cannot be converted fails the opening with the
-  reason. At a call, an unreachable or misbehaving server fails that call; a request the
-  proxy refuses is a denial.
+  reason. On HTTP 404 for a legacy session ID, the client discards that ID and
+  reconnects once. It retries the call or restarts the listing without the old cursor.
+  Other failures during a call fail that call. A proxy refusal is a denial.
 - **Deferred tools (T4).** A deferred source's tool is not in a request until
   `tool_search` finds it. The search matches every query word against the tool's name,
   source and description, and says how each found tool is called.

@@ -60,13 +60,11 @@ async function fwaDialect(stdio: StdioSession, observe: Observer): Promise<void>
     if (!parsed.ok) {
       // Unlike a WebSocket, standard input is not ended for one bad line: the reply says why, and the next line is read.
       observe.warn(`a line from the client does not parse at ${parsed.error.path}`);
-      void send({ kind: 'Refused', id: 0, error: { kind: 'BadRequest', detail: `the line does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}` } });
-      return;
+      return send({ kind: 'Refused', id: 0, error: { kind: 'BadRequest', detail: `the line does not parse at ${parsed.error.path}: expected ${parsed.error.expected}, found ${parsed.error.found}` } });
     }
     const call = parsed.value;
     if (call.kind === 'Hello') {
-      void send({ kind: 'Refused', id: 0, error: { kind: 'BadRequest', detail: 'there is no Hello on standard input: the client that started this process has the session already' } });
-      return;
+      return send({ kind: 'Refused', id: 0, error: { kind: 'BadRequest', detail: 'there is no Hello on standard input: the client that started this process has the session already' } });
     }
     observe.count('fwa.server.requests', '{request}', 1, [['rpc.method', call.kind]]);
     const span = observe.start(`rpc ${call.kind}`, 'Server', [['rpc.method', call.kind], ['rpc.request.id', String(call.id)]]);
@@ -76,9 +74,9 @@ async function fwaDialect(stdio: StdioSession, observe: Observer): Promise<void>
     else spans.set(call.id, span);
     // A message or command sent without a trace continues this request's, so its turn is under this span (OB2).
     const trace = some(formatTraceparent(span.context));
-    if (call.kind === 'Send' && call.request.trace.kind === 'None') calls.call({ ...call, request: { ...call.request, trace } });
-    else if (call.kind === 'Command' && call.request.trace.kind === 'None') calls.call({ ...call, request: { ...call.request, trace } });
-    else calls.call(call);
+    if (call.kind === 'Send' && call.request.trace.kind === 'None') return calls.call({ ...call, request: { ...call.request, trace } });
+    if (call.kind === 'Command' && call.request.trace.kind === 'None') return calls.call({ ...call, request: { ...call.request, trace } });
+    return calls.call(call);
   });
   if (end === 'InputEnded') await untilAtRest(stdio.opened);
   calls.closeAll();
@@ -135,8 +133,11 @@ export async function rpcCommand(host: RuntimeHost, harness: HarnessLauncher, ar
   const stdio = await openStdioSession(host, harness, options.value, options.value.directory);
   const observe = stdioObserver(stdio.opened, dialect === 'fwa' ? 'rpc' : 'pi');
   process.stderr.write(`fwa rpc: the ${dialect} dialect, session in ${options.value.directory}\n`);
-  if (dialect === 'fwa') await fwaDialect(stdio, observe);
-  else await piDialect(stdio, observe, options.value.directory, values.session);
-  await stdio.opened.workspace.terminate();
+  try {
+    if (dialect === 'fwa') await fwaDialect(stdio, observe);
+    else await piDialect(stdio, observe, options.value.directory, values.session);
+  } finally {
+    await stdio.opened.workspace.terminate();
+  }
   return 0;
 }

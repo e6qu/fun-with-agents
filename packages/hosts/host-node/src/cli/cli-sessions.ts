@@ -10,7 +10,7 @@
 //
 // Node only: the Deno launcher grants one session directory, and a fork needs two.
 
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { DatabaseSync } from 'node:sqlite';
@@ -21,6 +21,7 @@ import { sessionNameProblem } from './cli-main.ts';
 import { INTEROP_USAGE, parsedArguments } from './usage.ts';
 import { readSessionStore, sessionReading } from '../session/read-session.ts';
 import { readSqliteStore } from '../session/sqlite-store.ts';
+import { hasSession, sessionNames } from '../session/session-directories.ts';
 import { readServedRole, saveMetadata } from '../session/session-metadata.ts';
 import { readSelection, saveSelection } from '../session/local-selection.ts';
 import { holdSessionDirectory } from '../session/session-lock.ts';
@@ -72,26 +73,31 @@ function atRest(events: readonly AgentEvent[]): boolean {
 
 function listSessions(directory: string): number {
   if (!existsSync(directory)) throw new Error(`there is no directory ${directory}`);
-  const names = readdirSync(directory)
-    .filter((name) => sessionNameProblem(name).kind === 'None' && existsSync(join(directory, name, 'session.sqlite')))
-    .sort();
+  const names = sessionNames(directory);
   if (names.length === 0) process.stderr.write(`# ${directory} holds no session\n`);
+  let status = 0;
   for (const name of names) {
-    const here = join(directory, name);
-    const open = processLockHeld(join(here, 'session.lock'));
-    // Closed after it is read: a directory may hold many sessions, and each store would otherwise stay open until collected.
-    const events = readSqliteStore(join(here, 'session.sqlite'), (store) => sessionReading(store).events(MAIN_AGENT));
-    const last = events.at(-1);
-    const when = last === undefined ? 'no events' : `last event ${new Date(last.at).toISOString()} ${last.kind}`;
-    process.stdout.write(`${name}\t${open ? 'open' : 'closed'}\t${atRest(events) ? 'at rest' : 'mid-turn'}\t${when}\n`);
+    try {
+      const here = join(directory, name);
+      const open = processLockHeld(join(here, 'session.lock'));
+      // Closed after it is read: a directory may hold many sessions, and each store would otherwise stay open until collected.
+      const events = readSqliteStore(join(here, 'session.sqlite'), (store) => sessionReading(store).events(MAIN_AGENT));
+      const last = events.at(-1);
+      const when = last === undefined ? 'no events' : `last event ${new Date(last.at).toISOString()} ${last.kind}`;
+      process.stdout.write(`${name}\t${open ? 'open' : 'closed'}\t${atRest(events) ? 'at rest' : 'mid-turn'}\t${when}\n`);
+    } catch (cause) {
+      // Keep other sessions visible, but signal a partial listing to scripts.
+      process.stderr.write(`fwa sessions: cannot list "${name}": ${cause instanceof Error ? cause.message : String(cause)}\n`);
+      status = 1;
+    }
   }
-  return 0;
+  return status;
 }
 
 function forkSession(directory: string, from: string, to: string): number {
   const source = join(directory, from);
   const target = join(directory, to);
-  if (!existsSync(join(source, 'session.sqlite'))) throw new Error(`there is no session "${from}" in ${directory}`);
+  if (!existsSync(directory) || !hasSession(directory, from)) throw new Error(`there is no session "${from}" in ${directory}`);
   if (existsSync(target)) throw new Error(`${target} exists already: the fork needs a name no session has`);
   // Neither may be opened while the copy is made: the source would change under it, and the new one would be half there.
   holdSessionDirectory(source);
@@ -110,6 +116,8 @@ function forkSession(directory: string, from: string, to: string): number {
   } finally {
     placed.close();
   }
+  const workspace = lstatSync(join(source, 'workspace'), { throwIfNoEntry: false });
+  if (workspace && !workspace.isDirectory()) throw new Error('Invalid workspace directory');
   const selection = readSelection(source);
   const servedRole = readServedRole(source);
   // Claim the name exclusively before the cleanup block. A concurrent fork
@@ -122,7 +130,9 @@ function forkSession(directory: string, from: string, to: string): number {
     if (servedRole) saveMetadata(target, 'mcp-serve-role', servedRole);
     for (const database of DATABASES) {
       const file = join(source, database);
-      if (!existsSync(file)) continue;
+      const entry = lstatSync(file, { throwIfNoEntry: false });
+      if (!entry) continue;
+      if (!entry.isFile()) throw new Error(`Invalid database file: ${file}`);
       const copying = new DatabaseSync(file, { readOnly: true });
       try {
         // A consistent copy, write-ahead log included, of a database no other process has open.

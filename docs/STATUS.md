@@ -608,7 +608,8 @@ How installs resolve, from the Pyodide lock and a package index, and editable in
 - **A hook told of a stop never stops a later turn** (H4): a `Notification` or `SessionEnd` hook that
   fails after the next message opened a turn, or one asked again as the session opens after a crash,
   is an error in the log. `core/test/agent.test.ts`.
-- **Only the Node host reads a hooks file**; the other hosts refuse a `hooksFile` that is a file.
+- **Node and Deno read external hooks files.** The [Deno launcher](USAGE.md#deno) needs read
+  access to the named file. Browser, Workers and Wasmtime hosts require inline hooks.
 - **Decision hooks cannot rewrite a call** (`onYes` is `Deny` or `AddContext`).
 
 ### Decision models

@@ -183,3 +183,15 @@ test('29.5, 9.3, F3: --dialect pi switches the model with set_model and answers 
   piClient.close();
   assert.equal(await piClient.ended, 0);
 });
+
+test('pi refuses excessive JSON nesting and can answer a subsequent request', async (t) => {
+  const client = rpc(t, 'pi', tempDirectory('pi-depth'), { kind: 'say' });
+  client.send('{"type":"get_state","nested":' + '['.repeat(600) + ']'.repeat(600) + '}');
+  const refused = await client.next((message) => message['type'] === 'response', 'pi parse error');
+  assert.equal(refused['success'], false);
+  assert.match(String(refused['error']), /nested/);
+  client.send({ type: 'get_state', id: 'next' });
+  assert.equal((await client.next((message) => message['id'] === 'next', 'pi state'))['success'], true);
+  client.close();
+  assert.equal(await client.ended, 0);
+});

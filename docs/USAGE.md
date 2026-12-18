@@ -222,6 +222,13 @@ directories and files the command names.
 deno run --no-prompt --allow-read=examples/config.claude.json --allow-run="$(command -v deno)" packages/hosts/host-node/src/cli/deno-launch.ts run --config examples/config.claude.json --dir ./session "Add a test for parseDate"
 ```
 
+For an external hooks file, set `hooksFile` to an object such as
+`{"kind":"File","path":"/absolute/path/hooks.json"}`. Give the launcher read access
+to both files, for example `--allow-read=examples/config.claude.json,/absolute/path/hooks.json`.
+This applies to `policy`, `sandbox verify`, and commands that open a session. A missing
+grant stops startup. The launcher passes the named file to the child without
+granting its parent directory.
+
 ## Working on a project
 
 Import a project, let the agent work, review its changes and take them out
@@ -664,6 +671,15 @@ fwa sessions fork work try-other --dir ./sessions
 
 `mcp serve`, `egress serve`, `rpc`, `acp`, `sessions` and `relay` run on Node only.
 
+Use the exact session name shown by `sessions list`, including case. The sessions
+API, ACP loader and `sessions` commands ignore symbolic links in place of session
+directories or their `session.sqlite` files. If a store is unreadable, `sessions list`
+prints the other sessions, reports the affected name on stderr and exits with code 1.
+Empty path options are rejected.
+For scripts that close stdin after sending a request, `acp` and `rpc` finish pending
+replies before exiting. Keep reading stdout until it closes. All stdio protocols
+require UTF-8. Invalid byte sequences or oversized lines end the connection.
+
 ### Serving tools over MCP
 
 Point an MCP client at the `mcp serve` command above. It uses standard input and
@@ -706,10 +722,13 @@ the generated programming interface. Grant the listing role and each caller an
 egress rule for the endpoint. If credentials are needed, configure a secret binding
 restricted to those roles, host, method and path.
 
-The agent fetches the catalog at session creation and reuses the saved definitions
-on resume. Start a fresh session to pick up schema changes. An unavailable or
-ambiguous configured tool stops creation. A legacy session that expires with HTTP
-404 gets one reconnect and retry. A request for interactive input fails the call.
+The agent saves a valid catalog and reuses it on resume. Changing the endpoint
+or `listAs` requires a fresh listing, as does a missing or ambiguous configured tool.
+Start a fresh session to pick up other schema changes. An unavailable or ambiguous
+configured tool stops creation. If a legacy session expires with HTTP 404, the
+agent reconnects once and retries the call or restarts the listing at page one.
+Each attempt counts against the original caller's budget. A request for interactive
+input fails the call.
 
 ## The coding benchmark
 

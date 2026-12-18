@@ -46,3 +46,25 @@ test('21.4: a server that cannot listen ends the session it opened, and its real
     await new Promise<void>((done) => taken.close(() => done()));
   }
 });
+
+test('empty paths are rejected before resolving directories or granting Deno permissions', () => {
+  for (const args of [
+    ['run', '--config', CONFIG, '--dir', '', '--session', 'job', 'Hello'],
+    ['import', '--config', CONFIG, '--dir', 'store', ''],
+    ['export', '--config', CONFIG, '--dir', 'store', '--to='],
+    ['chat', '--config', CONFIG, '--dir', 'store', '--sandbox', 'a', '--sandboxes='],
+  ]) assert.equal(parseCommandLine(args).kind, 'Wrong', args.join(' '));
+});
+
+test('a short API token is refused before session startup can resume any work', async () => {
+  const directory = join(tempDirectory('serve-token'), 'session');
+  process.env['FWA_TEST_SHORT_TOKEN'] = 'too-short';
+  const parsed = parseCommandLine(['serve', '--config', CONFIG, '--dir', directory, '--listen', '127.0.0.1:0', '--token-env', 'FWA_TEST_SHORT_TOKEN', '--follow-queue', '8']);
+  assert.ok(parsed.kind === 'Line' && parsed.line.command === 'serve');
+  try {
+    await assert.rejects(serve(nodeHost(), { kind: 'Unavailable', why: 'test' }, parsed.line), /at least 32/);
+    assert.ok(!existsSync(directory));
+  } finally {
+    delete process.env['FWA_TEST_SHORT_TOKEN'];
+  }
+});

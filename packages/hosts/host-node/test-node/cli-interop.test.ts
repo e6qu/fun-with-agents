@@ -9,7 +9,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -142,6 +142,7 @@ test('30.6, 29.5, F2, F3: a named session is chatted with from a script, the mod
   assert.equal(again.status, 0, again.stderr);
   assert.equal(readFileSync(join(sessions, 'again.jsonl'), 'utf8'), text, 'the same session exports to the same file');
 
+  symlinkSync(work, join(sessions, 'alias'));
   const listed = fwa({ kind: 'say' }, ['sessions', 'list', '--dir', sessions]);
   assert.equal(listed.status, 0, listed.stderr);
   assert.match(listed.stdout, /^work\tclosed\tat rest\tlast event \d{4}-\d\d-\d\dT[\d:.]+Z \w+\n$/);
@@ -163,8 +164,17 @@ test('30.6, 29.5, F2, F3: a named session is chatted with from a script, the mod
     ['copy', 'work'],
   );
 
+  mkdirSync(join(sessions, 'broken'));
+  writeFileSync(join(sessions, 'broken', 'session.sqlite'), 'not a database');
+  const partial = fwa({ kind: 'say' }, ['sessions', 'list', '--dir', sessions]);
+  assert.equal(partial.status, 1);
+  assert.match(partial.stderr, /broken/);
+  assert.equal(partial.stdout, both.stdout, 'one bad store does not hide the healthy sessions');
+
   const refusals: readonly (readonly [readonly string[], RegExp])[] = [
     [['sessions', 'fork', 'work', 'copy', '--dir', sessions], /copy exists already/],
+    [['sessions', 'fork', 'alias', 'other', '--dir', sessions], /there is no session "alias"/],
+    [['sessions', 'fork', 'WORK', 'other', '--dir', sessions], /there is no session "WORK"/],
     [['sessions', 'fork', 'nothing', 'other', '--dir', sessions], /there is no session "nothing"/],
     [['sessions', 'fork', 'work', '../out', '--dir', sessions], /"\.\.\/out" is not a session name/],
     [['sessions', 'fork', 'work', '--dir', sessions], /takes two arguments/],

@@ -11,16 +11,7 @@ import { relay } from './cli-relay.ts';
 import { serve } from './cli-serve.ts';
 import { INTEROP_USAGE, LOCAL_USAGE, LOGIN_USAGE, RELAY_USAGE, SERVE_USAGE } from './usage.ts';
 import { nodeHost } from '../hosts/node-host.ts';
-
-function exitWith(running: Promise<number>): void {
-  running.then(
-    (code) => process.exit(code),
-    (cause: unknown) => {
-      process.stderr.write(`${cause instanceof Error ? cause.message : String(cause)}\n`);
-      process.exit(1);
-    },
-  );
-}
+import { exitWith } from './exit.ts';
 
 if (process.argv[2] === 'local') {
   exitWith(import('./cli-local.ts').then(({ localCommand }) => localCommand(process.argv.slice(3))));
