@@ -11,7 +11,7 @@ import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { client, parseJson } from '@fwa/codec';
-import { decisionsReport, describeDecisionFailure, describeDenial, err, isLocalSource, none, ok, renderDecisionsReport, some, userLine, utf8Decode } from '@fwa/core';
+import { canResumeAfter, decisionsReport, describeDecisionFailure, describeDenial, err, isLocalSource, none, ok, promptPending, renderDecisionsReport, some, userLine, utf8Decode } from '@fwa/core';
 import type { AgentEvent, DecisionRecord, ModelRef, Option, Priority, Result, StopReason, WorkspaceMove } from '@fwa/core';
 import { messageProviders } from '@fwa/provider-anthropic';
 import { localProviders, openaiProviders } from '@fwa/provider-openai';
@@ -643,6 +643,7 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     }
     if (notice.event.kind === 'stopped') {
       endLine();
+      if (!canResumeAfter(notice.event.reason)) queuedTurns = 0;
       if (queuedTurns > 0) {
         // The turn a queued message starts is under way: the one waited for has not ended yet.
         queuedTurns -= 1;
@@ -706,6 +707,7 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     if (!sent.ok) {
       turnEnded = () => undefined;
       turn = 'None';
+      if (opened.session.messageAllowed(MAIN_AGENT).kind === 'NotNow') return 'Refused';
       process.stderr.write(`! not sent: ${sent.error}\n`);
       return 'NotSent';
     }
@@ -726,8 +728,8 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
   // A turn that was running when the session was last open (the process was killed, or interrupted twice) is
   // resumed by opening it. It ends before anything new is sent, or the new message would wait in the mailbox
   // behind it, and its stop would be taken for the end of the new one.
-  const phase = opened.session.stateOf(MAIN_AGENT).phase;
-  if (phase.kind !== 'Idle' && phase.kind !== 'Stopped') {
+  const initial = opened.session.stateOf(MAIN_AGENT);
+  if (promptPending(initial) || (initial.phase.kind !== 'Idle' && initial.phase.kind !== 'Stopped')) {
     process.stderr.write('# resuming the turn that was running when this session was last open\n');
     await waitForTurn(() => ok(null));
   }
@@ -746,10 +748,7 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     return finish(2);
   }
   const deliver = (text: string, priority: Priority): Result<null, string> => {
-    if (images.length === 0) {
-      opened.session.send(text, priority);
-      return ok(null);
-    }
+    if (images.length === 0) return opened.session.send(text, priority);
     const sent = opened.session.sendWithImages(none, text, images, priority);
     images = [];
     return sent;
@@ -759,10 +758,7 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     const asked = answerSchema.kind === 'Some' ? promptWithSchema(request, answerSchema.value) : request;
     const send =
       goal?.ok === true
-        ? (): Result<null, string> => {
-            opened.session.sendGoal({ ...goal.value, objective: asked }, 'Next');
-            return ok(null);
-          }
+        ? () => opened.session.sendGoal({ ...goal.value, objective: asked }, 'Next')
         : () => deliver(asked, 'Next');
     const how = await waitForTurn(send);
     if (how === 'Refused') return finish(refused());

@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { none } from '@fwa/core';
+import { ClientService, MAIN_AGENT, NoticeFanout } from '@fwa/runtime';
 import { agentProcess } from '@fwa/host-node/testing';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider, scriptedProviderByAgent } from '../src/index.ts';
 import type { ScriptedReply } from '../src/index.ts';
@@ -195,7 +197,22 @@ test('K7: recovery that keeps failing at one event halts the agent once, after t
 
     // Opened again, it is still halted, it opens, and nothing more is written.
     const again = await reopen();
-    await again.workspace.terminate();
+    try {
+      const { session } = again;
+      const service = new ClientService(session, new NoticeFanout(), { followQueueLimit: 16, sandbox: again.sandbox, signals: { kind: 'Files' } });
+      const refused = service.send({ text: 'nothing should be queued', images: [], priority: 'Later', trace: none });
+      assert.ok(!refused.ok && refused.error.kind === 'BadRequest');
+      assert.match(refused.error.detail, /halted/);
+      assert.equal(session.messageAllowed(MAIN_AGENT).kind, 'NotNow');
+      assert.equal(session.sendTo(MAIN_AGENT, none, 'new turn', [], 'Next').ok, false);
+      assert.equal(session.sendWithImages(none, 'new turn', [], 'Next').ok, false);
+      assert.equal(session.changeModel(session.stateOf(MAIN_AGENT).model.model).ok, false);
+      session.send('late message', 'Next');
+      session.stop();
+      assert.equal(database.prepare("SELECT count(*) AS n FROM mailbox WHERE actor = 'main'").get()?.['n'], 0);
+    } finally {
+      await again.workspace.terminate();
+    }
     assert.equal(rows().length, before.length + 1);
   } finally {
     database.close();

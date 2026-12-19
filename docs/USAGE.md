@@ -20,6 +20,14 @@ A model refusal, a reply cut short by the model’s token limit, or an empty fin
 ends the run with exit code 3. With `--json-schema`, stdout stays empty even if the partial
 text would pass validation. You can send a new prompt in the same session.
 
+A transient provider error can trigger a retry until the first piece of reply text reaches
+the client. If the stream fails after that, the turn fails so the client never receives
+two answers joined together. Internal summaries stay in the session log.
+
+A session that has exhausted a session-wide limit or halted during recovery refuses
+new prompts immediately. Use a new session directory to continue. The CLI exits with
+code 1 for a refused prompt, and the API and MCP return an error to the caller.
+
 Set policy directly by editing the JSON file you pass to `--config`. Each role has tools and
 path permissions. The `egress` rules control network requests and `project.protectedPaths`
 protects specific files. Run `fwa policy --config <file>` to check the file and print the rules.

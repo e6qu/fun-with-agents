@@ -1340,6 +1340,10 @@ the awaited effects committed but never answered. The core decides each:
 
 A log that cannot be folded fails the start; after the configured number of attempts at that
 position the actor halts and is reported for (K7), and the rest of the session runs on.
+The runtime checks whether the runner halted even if recovery could only restore the
+initial state. It refuses new messages before storing images or queuing work.
+`Session.send`, `sendIn`, `sendWithImages` and `sendGoal` return a result for admission.
+Callers wait for a turn only after successful admission.
 
 Events, mailbox messages and outbox effects share one wire version, and older text
 is read through pure upgrades, one step per version (X16;
@@ -3578,7 +3582,9 @@ As built:
   core records them in the agent's state as asides and goes on, except that a user
   message waits for its hooks before it reaches the agent. A turn is not over until
   its asides have answered, so their context reaches the next model call. The state
-  holds them in a field of its own.
+  holds them in a field of its own. While a submit hook checks a message, the next
+  `Later` message stays queued. Stopping the pending prompt discards its delivery,
+  so a late hook answer cannot start work after cancellation.
 - **When each point is reached.**
 
   | Point | Runs |
@@ -4496,7 +4502,7 @@ the session runs.
 | `steer`, `follow_up` | `Next` and `Later` priority (8.3, A2): a steering message goes to the running turn at its next step; a follow-up starts a turn of its own when the running one stops. `queue_update` reports both. |
 | `abort` | Stops the turn, and is answered once the agent has settled. |
 | `get_state`, `get_messages`, `get_last_assistant_text`, `get_session_stats`, `get_commands` | Read from the conversation as followed. `sessionId` and `sessionName` are the session's directory name. `sessionFile` and `contextUsage` are left out: there is no pi session file, and the context's size is the model's to report. |
-| `get_available_models`, `set_model`, `cycle_model` | The models the configuration's roles name for the provider. After a turn the switch waits for a summary. If that fails, the command reports the failure and the original model stays selected. The summary stays outside the run. |
+| `get_available_models`, `set_model`, `cycle_model` | The models the configuration's roles name for the provider. After a turn the switch waits for a summary. If that fails, the command reports the failure and the original model stays selected. The summary stays outside the run. During the switch, `get_state` reports `isCompacting` and overlapping switches or prompts return an error. |
 | `get_available_thinking_levels` | The configured effort of the current model, as pi's level (`max` is said `xhigh`, pi's highest). |
 | Events | `agent_start`, `turn_start` and `turn_end` around each model step, `message_start`, `message_update` (each streamed piece of text), `message_end`, `tool_execution_start` and `tool_execution_end`, `queue_update`, `agent_end` and `agent_settled`. Policy denials and interrupted calls appear as tool errors in live events and history. |
 | Refused, each with why | `set_thinking_level` and `cycle_thinking_level` (effort is part of the configured model), `set_steering_mode` and `set_follow_up_mode` (one behaviour each, reported by `get_state`), `clear_queue` (a message is in the log once sent), `compact`, `set_auto_compaction`, `set_auto_retry` and `abort_retry` (configured), `bash` and `abort_bash` (the user runs no shell in the session), `new_session`, `switch_session`, `fork`, `clone`, `get_fork_messages`, `get_tree` and `get_entries` (one session per process, with no branches inside it), `export_html` and `set_session_name`. |

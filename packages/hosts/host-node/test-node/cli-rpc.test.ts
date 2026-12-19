@@ -6,7 +6,7 @@
 // `fwa rpc` is Node only.
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -218,6 +218,64 @@ test('pi returns a policy error live and in history, and reports a failed model 
   pi.send({ type: 'get_state' });
   const state = await pi.next((message) => message['command'] === 'get_state', 'the state');
   assert.equal(((state['data'] as Message)['model'] as Message)['id'], 'claude-opus-5-5');
+  pi.close();
+  assert.equal(await pi.ended, 0);
+});
+
+test('pi keeps the first model switch pending when another request arrives mid-summary', async (t) => {
+  const directory = tempDirectory('rpc-pi');
+  const replies = [{ text: 'first' }, { text: 'internal summary', waitMs: 1200 }];
+  const pi = rpc(t, 'pi', directory, { kind: 'script', directory, replies }, twoModels(directory));
+  pi.send({ type: 'prompt', message: 'First.' });
+  await pi.next((message) => message['type'] === 'agent_settled', 'the first prompt');
+  pi.send({ id: 'm1', type: 'set_model', provider: 'anthropic', modelId: SMALL });
+  await pi.untilStderr(ASKED, 2);
+  pi.send({ id: 'state', type: 'get_state' });
+  pi.send({ id: 'm2', type: 'cycle_model' });
+  pi.send({ id: 'p2', type: 'prompt', message: 'Overlapping.' });
+  const state = await pi.next((message) => message['id'] === 'state', 'the state');
+  assert.equal((state['data'] as Message)['isCompacting'], true);
+  for (const id of ['m2', 'p2']) {
+    const refused = await pi.next((message) => message['id'] === id, 'overlapping command');
+    assert.equal(refused['success'], false);
+  }
+  assert.equal((await pi.next((message) => message['id'] === 'm1', 'the original switch'))['success'], true);
+  assert.doesNotMatch(JSON.stringify(pi.lines()), /internal summary/);
+  pi.close();
+  assert.equal(await pi.ended, 0);
+});
+
+test('pi settles even when a session limit prevents a queued follow-up from running', async (t) => {
+  const directory = tempDirectory('rpc-pi');
+  const settings = JSON.parse(readFileSync(CONFIG, 'utf8'));
+  settings.bounds.modelTurnsPerSession = 1;
+  const config = resolve(directory, 'limit.json');
+  writeFileSync(config, JSON.stringify(settings));
+  const replies = [{ tool: 'read_file', input: { path: 'example.txt' }, waitMs: 1200 }];
+  const pi = rpc(t, 'pi', directory, { kind: 'script', directory, replies }, config);
+  pi.send({ id: 'p1', type: 'prompt', message: 'First.' });
+  await pi.untilStderr(ASKED);
+  pi.send({ id: 'p2', type: 'follow_up', message: 'Second.' });
+  assert.equal((await pi.next((message) => message['id'] === 'p2', 'the queued follow-up'))['success'], true);
+  await pi.next((message) => message['type'] === 'agent_end', 'the command ending at its bound');
+  pi.send({ id: 'p3', type: 'prompt', message: 'Third.' });
+  assert.equal((await pi.next((message) => message['id'] === 'p3', 'the refused prompt'))['success'], false);
+  pi.send({ type: 'get_state' });
+  const state = await pi.next((message) => message['command'] === 'get_state', 'the state');
+  assert.equal((state['data'] as Message)['pendingMessageCount'], 0);
+  assert.equal(pi.lines().filter((message) => message['type'] === 'agent_settled').length, 1);
+  pi.close();
+  assert.equal(await pi.ended, 0);
+});
+
+test('pi can abort alongside a refused prompt and start another one', async (t) => {
+  const directory = tempDirectory('rpc-pi');
+  const pi = rpc(t, 'pi', directory, { kind: 'say' });
+  pi.send('{"id":"empty","type":"prompt","message":" "}\n{"id":"abort","type":"abort"}');
+  assert.equal((await pi.next((message) => message['id'] === 'empty', 'the prompt refusal'))['success'], false);
+  assert.equal((await pi.next((message) => message['id'] === 'abort', 'the idle abort'))['success'], true);
+  pi.send({ type: 'prompt', message: 'Valid.' });
+  await pi.next((message) => message['type'] === 'agent_settled', 'the next prompt');
   pi.close();
   assert.equal(await pi.ended, 0);
 });

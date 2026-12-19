@@ -14,7 +14,7 @@
 // Calls run one at a time, in the order they came, because a turn is the
 // unit the agent works in.
 
-import { MODEL_SOURCES, CallId, TokenCount, err, jsonPayload, ok, some, utf8Decode } from '@fwa/core';
+import { MODEL_SOURCES, CallId, TokenCount, err, jsonPayload, ok, promptPending, some, utf8Decode } from '@fwa/core';
 import type { AgentEvent, AssistantMessage, ContextItem, ModelFailure, ModelRequest, ProviderName, Result, StopReason, ToolResultItem, TraceContext } from '@fwa/core';
 import { toJsonSchema } from '@fwa/codec';
 import type { ModelCallContext, ModelProvider } from '@fwa/ports';
@@ -127,14 +127,18 @@ export class McpBridge implements ServedTools {
   private next(): void {
     const session = this.session;
     if (session === undefined || this.current !== undefined) return;
-    const phase = session.stateOf(MAIN_AGENT).phase;
+    const state = session.stateOf(MAIN_AGENT);
     // A turn left running when the session was last open is resumed by opening it; the next call waits for its end.
-    if (phase.kind !== 'Idle' && phase.kind !== 'Stopped') return;
+    if (promptPending(state) || (state.phase.kind !== 'Idle' && state.phase.kind !== 'Stopped')) return;
     const pending = this.queue.shift();
     if (pending === undefined) return;
     this.current = pending;
     // The text is for the log's reader: what the agent does is decided by the stand-in model.
-    session.sendIn(some(pending.trace), `The MCP client calls the tool "${pending.name}".`, 'Next');
+    const sent = session.sendIn(some(pending.trace), `The MCP client calls the tool "${pending.name}".`, 'Next');
+    if (!sent.ok) {
+      this.finish({ text: sent.error, isError: true });
+      queueMicrotask(() => this.next());
+    }
   }
 
   private finish(result: ServedResult): void {

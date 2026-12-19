@@ -16,6 +16,7 @@ import process from 'node:process';
 import { test } from 'node:test';
 import { none } from '@fwa/core';
 import { readSignalDirectory } from '../src/observability/signal-files.ts';
+import { exhaustRecovery } from './recovery-fixture.ts';
 import { tempDirectory } from '../test/support.ts';
 
 const root = resolve(import.meta.dirname, '../../../..');
@@ -408,6 +409,27 @@ test('policy and mcp serve load the configured hooks file and enforce its tool d
     const result = said(await client.ask('tools/call', call('write_file', { path: 'file.txt', content: 'hello' })));
     assert.equal(result.isError, true);
     assert.match(result.text, /denied-by-hook/);
+  } finally {
+    await client.close();
+  }
+});
+
+test('MCP answers every call on a halted session without waiting for a turn', async () => {
+  const directory = tempDirectory('mcp-halted');
+  const configFile = config(directory);
+  const sessionDir = join(directory, 'session');
+  const first = serve(configFile, sessionDir, 'implementer');
+  await first.ask('tools/call', call('read_file', { path: 'example.txt' }));
+  assert.equal((await first.close()).code, 0);
+  exhaustRecovery(sessionDir);
+  const client = serve(configFile, sessionDir, 'implementer');
+  try {
+    const requests = [1, 2].map(() => client.ask('tools/call', call('read_file', { path: 'example.txt' })));
+    for (const response of await Promise.all(requests)) {
+      const result = said(response);
+      assert.equal(result.isError, true);
+      assert.match(result.text, /halted|RecoveryFailed/);
+    }
   } finally {
     await client.close();
   }

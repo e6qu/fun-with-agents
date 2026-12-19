@@ -12,6 +12,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
+import { exhaustRecovery } from './recovery-fixture.ts';
 import { tempDirectory } from '../test/support.ts';
 
 const root = resolve(import.meta.dirname, '../../../..');
@@ -167,7 +168,7 @@ test('M5: `run` and `chat` on a session that has ended and cannot be resumed say
 
   const ended = fwa('say', ['run', ...session(directory, config), 'Third.']);
   assert.equal(ended.status, 1, `it ended: ${String(ended.status)} ${ended.stderr}`);
-  assert.match(ended.stderr, /! error: UnexpectedMessage \(this session has ended and cannot take another message\)/);
+  assert.doesNotMatch(ended.stderr, /UnexpectedMessage|fake model: asked/, 'an ended session rejects the prompt before delivery');
   assert.match(ended.stderr, /! this session has ended \(LimitReached \(ModelTurnsPerSession\)\) and takes no more messages/);
 
   const chat = start('say', ['chat', ...session(directory, config)]);
@@ -302,4 +303,16 @@ test('M5: help is printed with exit 0, and a command line that is not taken is r
     assert.equal(ran.stdout, '');
   }
   assert.equal(existsSync(directory), false, 'no command that was refused made a session');
+});
+
+test('a halted session refuses run on the first failed recovery and subsequent opens', () => {
+  const directory = tempDirectory('cli-halted');
+  assert.equal(fwa('say', ['run', ...session(directory), 'First.']).status, 0);
+  exhaustRecovery(directory);
+  for (const prompt of ['Second.', 'Third.']) {
+    const ran = fwa('say', ['run', ...session(directory), prompt]);
+    assert.equal(ran.status, 1, ran.stderr);
+    assert.match(ran.stderr, /RecoveryFailed/);
+    assert.doesNotMatch(ran.stderr, /fake model: asked/);
+  }
 });

@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, CONFIGURED_DECISIONS, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, budgetedMode, deniedBefore, effectiveDecideFirst, hookActs, hookSubject, probeStep, currentRequest, reportOutcome, reportRecords, sameDecisionSettings, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, agentHalt, haltedWorkflowGrowth, nodeAgents, workflowHalt, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, CONFIGURED_DECISIONS, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, budgetedMode, canResumeAfter, deniedBefore, effectiveDecideFirst, hookActs, hookSubject, probeStep, promptPending, currentRequest, reportOutcome, reportRecords, sameDecisionSettings, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, agentHalt, haltedWorkflowGrowth, nodeAgents, workflowHalt, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   DecisionHookSpec,
   DecisionMode,
@@ -745,21 +745,24 @@ export class Session {
 
   // The client side (A2, G4).
   /** A goal for the main agent (30.4): its turn ends when the goal's checks pass, or at a bound. */
-  sendGoal(goal: Goal, priority: Priority): void {
+  sendGoal(goal: Goal, priority: Priority): Result<null, string> {
+    const allowed = this.messageAllowed(MAIN_AGENT);
+    if (allowed.kind === 'NotNow') return err(allowed.reason);
     // A goal comes from no traced request: its turn starts a trace of its own (OB2).
     this.observe.beginIn(MAIN_AGENT, none);
     this.agent(MAIN_AGENT).runner.deliver({ kind: 'UserGoal', at: this.deps.timers.now(), goal, priority });
     this.observe.mailbox(MAIN_AGENT, this.deps.store.mailboxDepth(MAIN_AGENT));
+    return ok(null);
   }
 
   /** A message from no traced request: its turn starts a trace of its own. */
-  send(text: string, priority: Priority): void {
-    this.sendIn(none, text, priority);
+  send(text: string, priority: Priority): Result<null, string> {
+    return this.sendIn(none, text, priority);
   }
 
   /** `trace` is the span of the client request that sent the message: the turn it starts continues it (OB2). */
-  sendIn(trace: Option<TraceContext>, text: string, priority: Priority): void {
-    this.deliverUserMessage(trace, text, [], priority);
+  sendIn(trace: Option<TraceContext>, text: string, priority: Priority): Result<null, string> {
+    return this.sendWithImages(trace, text, [], priority);
   }
 
   private deliverUserMessage(trace: Option<TraceContext>, text: string, images: readonly ImageRef[], priority: Priority): void {
@@ -781,6 +784,9 @@ export class Session {
    * `trace` is as for `sendIn`.
    */
   sendWithImages(trace: Option<TraceContext>, text: string, images: readonly Uint8Array[], priority: Priority): Result<null, string> {
+    // K6/K7: a halted runner cannot even log a refusal. Do not retain orphaned images or mail.
+    const allowed = this.messageAllowed(MAIN_AGENT);
+    if (allowed.kind === 'NotNow') return err(allowed.reason);
     const limits = this.deps.config.images;
     if (images.length > limits.maxPerMessage) return err(`a message may carry at most ${limits.maxPerMessage} images; this one has ${images.length}`);
     const accepted: { readonly mediaType: ImageMediaType; readonly bytes: Uint8Array }[] = [];
@@ -828,24 +834,28 @@ export class Session {
   }
 
   stop(): void {
+    if (this.agent(MAIN_AGENT).runner.isHalted) return;
     this.agent(MAIN_AGENT).runner.deliver({ kind: 'StopRequested', at: this.deps.timers.now() });
   }
 
   // What a person may ask of any agent or workflow (32.3).
   /**
-   * Whether `actor` takes a user message now. The main agent always does (the
-   * core says so in its log when it cannot). Another agent does only while it
-   * runs: a delegated agent is not resumed once stopped, so a message then
-   * would never be read.
+   * The main agent takes messages during a turn and between resumable turns.
+   * A delegated agent takes them only while it runs.
    */
   messageAllowed(actor: ActorId): client.Allowed {
     const kind = this.conversationKind(actor);
     if (kind.kind === 'None') return { kind: 'NotNow', reason: `this session has no conversation "${actor}"` };
     if (kind.value === 'Directory') return { kind: 'NotNow', reason: 'the session directory is a record of links, not an agent' };
     if (kind.value === 'Workflow') return { kind: 'NotNow', reason: "a workflow takes no messages: send one to a node's agent while it runs" };
-    if (actor === MAIN_AGENT) return { kind: 'Allowed' };
-    const phase = this.stateOf(actor).phase.kind;
-    if (phase === 'Idle' || phase === 'Stopped') return { kind: 'NotNow', reason: 'this agent is not running, and a delegated agent is not started again by a message' };
+    const runner = this.agent(actor).runner;
+    if (runner.isHalted) return { kind: 'NotNow', reason: 'the agent was halted' };
+    const phase = runner.state.phase;
+    if (actor === MAIN_AGENT) {
+      if (phase.kind === 'Stopped' && !canResumeAfter(phase.reason)) return { kind: 'NotNow', reason: `this session has ended (${phase.reason.kind}) and takes no more messages` };
+      return { kind: 'Allowed' };
+    }
+    if (phase.kind === 'Idle' || phase.kind === 'Stopped') return { kind: 'NotNow', reason: 'this agent is not running, and a delegated agent is not started again by a message' };
     return { kind: 'Allowed' };
   }
 
@@ -864,8 +874,10 @@ export class Session {
       case 'Agent': {
         // A halted agent takes no more messages, whatever its state was when it halted (K6, K7).
         if (this.agent(actor).runner.isHalted) return { kind: 'NotNow', reason: 'the agent was halted' };
-        const phase = this.stateOf(actor).phase.kind;
-        return phase === 'Idle' || phase === 'Stopped' ? { kind: 'NotNow', reason: 'nothing is running' } : { kind: 'Allowed' };
+        const state = this.stateOf(actor);
+        if (state.phase.kind !== 'Idle' && state.phase.kind !== 'Stopped') return { kind: 'Allowed' };
+        if (promptPending(state) && (state.phase.kind === 'Idle' || canResumeAfter(state.phase.reason))) return { kind: 'Allowed' };
+        return { kind: 'NotNow', reason: 'nothing is running' };
       }
     }
   }
@@ -878,13 +890,9 @@ export class Session {
    * of the agent's role, grants, policy or sandbox.
    */
   sendTo(actor: ActorId, trace: Option<TraceContext>, text: string, images: readonly Uint8Array[], priority: Priority): Result<null, string> {
+    if (actor === MAIN_AGENT) return this.sendWithImages(trace, text, images, priority);
     const allowed = this.messageAllowed(actor);
     if (allowed.kind === 'NotNow') return err(allowed.reason);
-    if (actor === MAIN_AGENT) {
-      if (images.length > 0) return this.sendWithImages(trace, text, images, priority);
-      this.sendIn(trace, text, priority);
-      return ok(null);
-    }
     if (images.length > 0) return err('images may be sent only to the main agent');
     this.agent(actor).runner.deliver({ kind: 'UserMessage', at: this.deps.timers.now(), text, images: [], priority });
     this.observe.mailbox(actor, this.deps.store.mailboxDepth(actor));
@@ -1038,9 +1046,11 @@ export class Session {
    * summary and is sent nothing its predecessor said, reasoning included.
    */
   changeModel(name: string): Result<ModelRef, string> {
+    const allowed = this.messageAllowed(MAIN_AGENT);
+    if (allowed.kind === 'NotNow') return err(allowed.reason);
     // The core refuses a switch while a turn runs with an error in the log; refused here, the user is told why instead.
-    const phase = this.stateOf(MAIN_AGENT).phase.kind;
-    if (phase !== 'Idle' && phase !== 'Stopped') return err('the model can be changed only between turns: wait for this one to end, or stop it');
+    const state = this.stateOf(MAIN_AGENT);
+    if (promptPending(state) || (state.phase.kind !== 'Idle' && state.phase.kind !== 'Stopped')) return err('the model can be changed only between turns: wait for this one to end, or stop it');
     const chosen = chooseModel(this.modelOffer(), name);
     if (!chosen.ok) return chosen;
     this.agent(MAIN_AGENT).runner.deliver({ kind: 'ModelChanged', at: this.deps.timers.now(), model: chosen.value });
@@ -1060,6 +1070,7 @@ export class Session {
    * settings are when it is called.
    */
   changeDecisions(change: client.DecisionChange): Result<client.DecisionsView, string> {
+    if (this.agent(MAIN_AGENT).runner.isHalted) return err('the main agent was halted');
     const changed = applyDecisionChange(this.deps.config, this.decisionsSent ?? this.stateOf(MAIN_AGENT).decisionSettings, change);
     if (!changed.ok) return changed;
     this.decisionsSent = changed.value;
@@ -1801,16 +1812,23 @@ export class Session {
       for (;;) {
         const started = timers.now();
         const span = this.observe.begin(effect, `chat ${body.model.model}`, 'Client', [['gen_ai.operation.name', 'chat'], ['gen_ai.system', body.model.provider], ['gen_ai.request.model', body.model.model], ['fwa.retried', retried]], []);
+        let streaming = true;
+        let published = false;
         const result = await this.inSpan(span, effect, records, () =>
           provider.call(request, {
             idempotencyKey: effect,
             signal,
             fetch: proxied,
             parseToolCall: (name, args) => tools.parse(name, args, parseContext),
-            onDelta,
+            onDelta: (text) => {
+              // Internal summaries and stale callbacks must never appear in a later answer.
+              if (!streaming || signal.aborted || request.purpose !== 'Turn' || text === '') return;
+              published = true;
+              onDelta(text);
+            },
             image: (image) => this.imageBytes(image),
           }),
-        );
+        ).finally(() => { streaming = false; });
         if (result.ok) {
           const cost = microUsd(usageCost(result.value.usage, body.model.pricing));
           this.observe.modelCall(span, body.model.provider, body.model.model, started, some({ input: result.value.usage.input, output: result.value.usage.output, costMicroUsd: cost }), none);
@@ -1823,7 +1841,8 @@ export class Session {
         // Principle 2: the identical request may be repeated a bounded number of
         // times under the same idempotency key. Nothing else is tried.
         const failure: Result<AssistantMessage, ModelFailure> = result.error.kind === 'ProviderError' ? { ok: false, error: { ...result.error, retried } } : result;
-        if (signal.aborted || !retryable(result.error) || retried >= config.modelRetries) return failure;
+        // Clients cannot retract a partial stream. Retrying now would concatenate two answers.
+        if (published || signal.aborted || !retryable(result.error) || retried >= config.modelRetries) return failure;
         retried++;
         // Once nobody waits for the answer, the wait ends and the request is not repeated.
         await new Promise<void>((resolve) => {
