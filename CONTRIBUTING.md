@@ -12,6 +12,7 @@ together, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) how the code works.
 |---|---|---|
 | Node | 26 or newer | Everything. Node runs the `.ts` files directly, by type stripping |
 | pnpm | 10.28.0 (`packageManager` in `package.json`) | Installing; `corepack enable` gives the pinned one |
+| Lean, Java, curl | Lean 4.36.0 and JDK 21 | [Formal checks](#formal-checks-for-recovery) |
 | Deno | 2.9.6 | `pnpm run test:deno` and `pnpm run budgets` (on `PATH`) |
 | Chromium | The build the pinned Playwright runs | `test:browser`, `test:a11y`, `budgets`. `FWA_BROWSER=firefox` or `webkit` runs `test:browser` in that engine, after `pnpm --filter @fwa/host-browser exec playwright install --with-deps firefox` (or `webkit`) |
 | Python | 3.13 | `test:wasmtime` |
@@ -118,6 +119,7 @@ that imports `node:` anything needs an entry of its own, out of reach of the bun
 
 | Command | What it does | CI job (`.github/workflows/ci.yml`) |
 |---|---|---|
+| `pnpm run formal` | [Lean checkpoint proof and TLA+ recovery checks against SQLite](#formal-checks-for-recovery) | `formal` |
 | `pnpm run typecheck` | `tsc` over the Node code, and over the DOM code of the web client, the browser host, the design system, the site and the accessibility tests | `check` |
 | `pnpm run lint` | `scripts/check-core.ts`: the rules for pure code above | `check` |
 | `pnpm run test:portable` | The Node suite except `evaluator-local.test.ts`, which requires a dedicated user and a clean commit. The Linux job runs that test too. | `macos` |
@@ -168,6 +170,164 @@ content security policy (axe is put in through the debugging protocol); and keyb
 order with no trap, focus shown, the skip link, and each component's keys. A user interface you
 change keeps these passing; a new one adds its own, with `violations` and `describe` from
 `@fwa/design/a11y-testing`.
+
+## Formal checks for recovery
+
+Run `pnpm run formal` from the repository root after `pnpm install --frozen-lockfile`.
+On macOS or Linux, install [Elan](https://lean-lang.org/install/manual/), a JDK (21 in CI)
+and curl. Elan selects the version in [lean-toolchain](scripts/formal/lean-toolchain).
+To prepare for an offline run, run these once with network access.
+
+```sh
+elan toolchain install "$(cat scripts/formal/lean-toolchain)"
+(cd scripts/formal && lean --version)
+java -version
+pnpm run formal
+```
+
+The [formal job](.github/workflows/ci.yml) runs separately from `pnpm run check` on every
+push and pull request. It verifies the SHA-256 of the Linux Lean archive.
+[check.ts](scripts/formal/check.ts) fetches [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0)
+into `.toolchains/tla2tools-1.8.0.jar` on first use and verifies the digest on every run.
+A checksum mismatch stops the check. Compare the release asset and pin before replacing a
+damaged cache entry. For upgrades, change the Lean pin and CI archive digest together,
+or the TLC version and digest in `toolsJar` together. Review changes in diagnostic output.
+All inputs are scripted. No model credentials, inference, user prompts or production data
+are involved. Temporary databases and generated TLA+ files live under `scripts/with-temp.ts`.
+
+### What the checks establish
+
+| Question | Evidence | Limit |
+|---|---|---|
+| Can replay start at the last checkpoint without changing the state (K8)? | A Lean theorem for any finite list of modeled events | A checkpoint replaces the whole state and ordinary events are total, deterministic functions |
+| Can a crash lose a write obligation or dispatch a write twice (K2, K3, D17)? | TLC explores the reachable states of a single write protocol and checks safety and deadlocks | One actor, one request, one workspace write, one possible final answer |
+| Do these abstractions describe the code we ship? | Observations from the production runner, agent, codecs and SQLite, compared on every run | Finite conformance tests. There is no machine-checked refinement proof of TypeScript, SQLite or the OS |
+
+[observe.ts](scripts/formal/observe.ts) uses the [same binding as Session](packages/agent/runtime/src/session/agent-binding.ts),
+[ActorRunner](packages/agent/runtime/src/session/runner.ts) and the [Node SQLite host](packages/hosts/host-node/src/session/sqlite-store.ts)
+over the [shared SQL store](packages/agent/runtime/src/store/sql-store.ts). It sends a user message,
+answers the model call with a scripted write, and controls when the workspace answers.
+The agent makes the decisions, including [how to resume](packages/agent/core/src/agent/agent.ts).
+A second SQLite connection observes committed rows. The runner's port records actual dispatches.
+`hold` and `release` separate commits from mailbox processing. A restart discards the old
+runner and reopens the file. The harness also throws after individual writes inside the
+transaction and checks that rollback preserved the projected state.
+
+### Lean and checkpoint integrity
+
+[Checkpoint.lean](scripts/formal/Checkpoint.lean) defines two operations independently.
+`replay` folds every event. `retain` scans events in order, discarding the prefix only when
+it sees a checkpoint. `scan` proves the accumulator law by induction. `checkpointRecovery`
+specializes it to an empty accumulator. The theorem quantifies over the state type, starting
+state and log with no premises. It covers empty logs, arbitrary changes and repeated
+checkpoints. A separate type check fixes the required theorem signature. Concrete examples
+check that replay uses the saved value and that the scan really shortens a log.
+
+**Axioms and assumptions.** The accepted dependency list is empty, including standard Lean
+axioms. Warnings are errors. The driver requires the exact [axiom report](https://lean-lang.org/doc/reference/latest/Axioms)
+for the named theorem and rejects common escape hatches such as `sorry` and `native_decide`.
+Lean's kernel checks the proof. We also trust the toolchain and driver to report and execute
+the intended definitions. The meaning of an event is a modeling decision. We assume a
+readable log in sequence order and successful decoding. The model represents the checkpoint
+as its replacement state after advancing the sequence and resetting the checkpoint counter.
+A proof of suffix replay alone would still pass if a producer saved a corrupt state.
+
+To check that boundary, the harness compares each saved state with the full prefix fold,
+checks [applyEvent](packages/agent/core/src/agent/agent-apply.ts) from both fresh and accumulated
+states against the expected replacement, and compares the runner's restored state field by
+field with full replay before processing `Resumed`. For each restart it sends Lean a line of
+event tags (`C` for a checkpoint, `.` otherwise). Lean runs the proved scan and returns how many
+rows should be read. The driver compares this with the actual `readEvents` window selected
+by `foldFrom` and `latestOfKind`. For example, `..C..C.` must read two rows.
+
+```sh
+(cd scripts/formal && lean Checkpoint.lean)
+(cd scripts/formal && printf '..C..C.\n' | lean --run Checkpoint.lean)
+```
+
+### TLA+ and crash recovery
+
+[Recovery.tla](scripts/formal/Recovery.tla) defines the initial state and possible steps without
+access to observations. Start with one durable model reply requesting a non-replayable write.
+
+| Model step | Corresponding operation | What changes |
+|---|---|---|
+| `Issue` | `pump` commits the decision | Consume the reply, append the tool call and record the pending effect. Prepare one dispatch |
+| `Dispatch` | `dispatch` calls the workspace port | Consume the volatile entry and count the send |
+| `Recover` | `start` sees an unanswered effect | Lose volatile work, settle the outbox row and queue its ID in `Resumed` |
+| `ReportUnknown` | `onResumed` handles that write | Consume the recovery message and record `tool_outcome_unknown` |
+| `Answer` | `answer(..., true)` | Settle the outbox row and queue the workspace answer together |
+| `Complete` | `pump` handles the durable answer | Consume the answer and record the successful result |
+
+`Conservation` counts the original reply or its call exactly once. Each call must be accounted
+for by one pending effect, recovery ticket, queued answer, result or unknown outcome.
+`DispatchSafety` bounds sends by calls and answered writes by sends. The send count is
+history and never enables or disables an action. A crash before dispatch can legitimately
+produce an unknown outcome with zero sends. A durable answer must survive restart.
+Only completed states have an explicit idle loop. Deadlock checking stays enabled.
+
+**Axioms and assumptions.** There are no TLA+ `ASSUME` or `AXIOM` declarations, fairness
+conditions, state constraints or disabled invariants. [Conformance.cfg](scripts/formal/Conformance.cfg)
+selects `Init`, `Next` and all four [TLC invariants](https://docs.tlapl.us/using:tlc:config_file).
+The bounds and environment live in `Initial` and `Steps`. We assume atomic durable SQLite
+transactions, one active runner, no messages from a dead process, a single successful
+workspace answer if one arrives, and no competing requests, timeouts or crash-loop halt.
+A restart that changes none of the tracked fields is a stutter. Detached notifications,
+other model calls and empty recovery messages are outside the projection. This checks safety
+within those bounds. It gives no guarantee of progress, physical disk survival, exactly-once
+external execution, or recovery of replayable programs and other tools.
+
+[Conformance.tla](scripts/formal/Conformance.tla) imports both the model and the generated
+`Observations.tla`. `Conforms` checks that each trace starts at the initial state, follows
+legal steps or stutters, and ends with an outcome. `Covered` requires an observed pair for
+every reachable model transition in `Steps`. The driver also checks the reachable state count.
+The current cases use checkpoint intervals 1, 4 and 1000, crashes before and after dispatch,
+restart with an answer queued, a second restart with recovery pending, normal completion and
+faults after append, effect insert, dequeue, settlement and enqueue. The negative checks
+remove an outbox insert, leave a dispatch ready and corrupt the observed send count. Each must
+fail for the intended invariant. A syntax error or timeout cannot pass as a counterexample.
+
+### Changing a contract or investigating a failure
+
+1. Write down the concrete loss or duplication that must be impossible, a valid example
+   and a failing example. Name the production functions and exactly what is observed.
+   List each premise, axiom, bound, ignored field, failure mode and trusted component here
+   and beside the model. Explain why the implementation satisfies each premise or add a test.
+2. For a new checkpoint rule, change the event interpretation, prove the accumulator step
+   and rerun the two Lean commands. Update the independent replacement checks and add a
+   log that distinguishes the new rule. For a new crash boundary, add a `scenario` in
+   `observe.ts` and capture it through the real runner. For example, a new durable queue
+   needs a field in `snapshot` and `Initial`, a step describing its transaction, and a term
+   in the conservation equation.
+3. Run `pnpm run formal`. Add `--trace` to print the case names, read windows and state
+   tables. For a Lean mismatch compare the last checkpoint position with the row count.
+   For a TLC failure compare adjacent snapshots with `Steps`. A `Covered` failure needs a concrete witness or a correction to
+   the model. A `Conforms` failure needs an explanation of the observed behavior. Keep the
+   smallest reproducer as a regression test. Change the expected state count or configuration
+   guard only after accounting for the difference and rerunning the negative controls.
+4. Review the property separately from the proof, especially for AI-generated changes.
+   Reject a new premise that states the goal, an impossible precondition, a guard that
+   filters out the failure, or a test that takes its expectations from the code under test.
+   Require a reachable witness and a deliberate defect that breaks the property. The source
+   checks catch common mistakes and cannot decide whether a specification is meaningful.
+   The contracts and driver are under the existing protected `scripts/**` rule.
+
+### Research behind these checks
+
+- [Lean's proof validation guide](https://lean-lang.org/doc/reference/latest/ValidatingProofs/)
+  distinguishes checking a term from checking what the statement means. The arXiv audit
+  [Faults in Our Formal Benchmarking](https://arxiv.org/abs/2606.29493) found vacuous
+  theorems and unsound assumptions in Lean benchmarks. This motivates reviewing the type,
+  auditing transitive dependencies and exercising concrete examples independently.
+- [SysMoBench](https://arxiv.org/abs/2509.23130) and the authors' [ACM SIGOPS account](https://www.sigops.org/2026/can-llms-model-real-world-systems-in-tla/)
+  describe how plausible generated TLA+ can miss behaviors and invariants.
+  [Validating Traces of Distributed Programs Against TLA+ Specifications](https://arxiv.org/abs/2404.16075)
+  relates recorded executions to specifications. Here the observation is small enough to
+  check adjacent states directly and to require coverage in the other direction.
+- The Hacker News discussions on [Lean's trust boundary](https://news.ycombinator.com/item?id=47759709)
+  and [LLM-generated TLA+](https://news.ycombinator.com/item?id=48065254) raise practical
+  review questions about omitted properties and readable models. Treat these as practitioner
+  perspectives. The evidence for this repository comes from the checks above.
 
 ## Changing what is stored
 

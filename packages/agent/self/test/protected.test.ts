@@ -159,6 +159,7 @@ test('M6: the code that applies the policy to every call needs the owner, like t
     'packages/agent/tools/src/registry/definition.ts',
     'packages/agent/ext/src/mcp/admission.ts',
     'packages/agent/runtime/src/session/session.ts',
+    'packages/agent/runtime/src/session/agent-binding.ts',
     'packages/hosts/host-node/src/session/assemble-session.ts',
     'packages/agent/runtime/src/realm/realm-client.ts',
     'packages/hosts/host-node/src/cli/cli-relay.ts',

@@ -39,6 +39,7 @@ export const PROTECTED_PATHS: readonly ProtectedEntry[] = [
   { pattern: 'packages/agent/tools/src/registry/**', covers: 'policy enforcement', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/ext/**', covers: 'policy enforcement', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/runtime/src/session/session.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
+  { pattern: 'packages/agent/runtime/src/session/agent-binding.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
   { pattern: 'packages/hosts/host-node/src/session/assemble-session.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },
   { pattern: 'packages/agent/runtime/src/realm/**', covers: 'policy enforcement', agent: 'NeedsOwner' },
   { pattern: 'packages/hosts/host-node/src/cli/cli-relay.ts', covers: 'policy enforcement', agent: 'NeedsOwner' },

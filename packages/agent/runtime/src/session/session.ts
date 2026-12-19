@@ -2,7 +2,7 @@
 // (8.3 step 5). Everything here is mechanical. No tool is chosen, no result
 // interpreted, and nothing is retried by a different route.
 
-import { ActorId, CONFIGURED_DECISIONS, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, budgetedMode, canResumeAfter, deniedBefore, effectiveDecideFirst, hookActs, hookSubject, probeStep, promptPending, currentRequest, reportOutcome, reportRecords, sameDecisionSettings, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, agentHalt, haltedWorkflowGrowth, nodeAgents, workflowHalt, hiddenPatterns, invocationHash, makeAgent, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
+import { ActorId, CONFIGURED_DECISIONS, Count, EventSeq, ExecutionId, JUDGE_QUESTION, absurd, budgetedMode, canResumeAfter, deniedBefore, effectiveDecideFirst, hookActs, hookSubject, probeStep, promptPending, currentRequest, reportOutcome, reportRecords, sameDecisionSettings, checkImage, describeImageRefusal, err, hashBytes, ok, octetPayload, assembleJudgeRequest, assembleRequest, changedFiles, decisionHookAnswer, describeFsError, evidenceText, childParameters, directoryActor, hookDecisionState, judgeDecisionState, judgeStep, makeWorkflow, currentWorkflow, utf8Decode, agentHalt, haltedWorkflowGrowth, nodeAgents, workflowHalt, hiddenPatterns, invocationHash, jsonPayload, MicroUsd, none, programAccess, some, stopExchange, textPayload, toolDefinitions, toolOutcomeFor, usageCost } from '@fwa/core';
 import type {
   DecisionHookSpec,
   DecisionMode,
@@ -95,6 +95,7 @@ import type { TraceBook } from '../observability/trace-book.ts';
 import { correlation } from '../observability/observer.ts';
 import { SessionSignals } from './session-signals.ts';
 import type { EffectSpan } from './session-signals.ts';
+import { agentBinding } from './agent-binding.ts';
 import { ActorRunner } from './runner.ts';
 import { egressHookGate, hasEgressHooks } from './egress-hooks.ts';
 import type { EvaluationPort } from '../improve/evaluation.ts';
@@ -210,38 +211,6 @@ interface HookAsk {
   readonly spec: DecisionHookSpec;
   readonly mode: DecisionMode;
   readonly budget: 'Within' | 'Spent';
-}
-
-function priorityOfAgentMessage(message: AgentMessage): Priority {
-  switch (message.kind) {
-    case 'UserMessage':
-    case 'UserGoal':
-      return message.priority;
-    case 'StopRequested':
-    case 'CancelRequested':
-    case 'DeletionRequested':
-    case 'Resumed':
-      return 'Interrupt';
-    case 'ModelChanged':
-      return 'Later';
-    case 'DecisionSettingsChanged':
-      return 'Next';
-    case 'SandboxNotice':
-      return 'Next';
-    case 'WorkspaceMoved':
-      // Ahead of any message that waited while the workspace moved: the turn it opens is in the moved files.
-      return 'Interrupt';
-    case 'ModelResult':
-    case 'JudgeResult':
-    case 'ToolResult':
-    case 'HookVerdict':
-    case 'EgressHookVerdict':
-    case 'EgressResult':
-    case 'WorkspaceResult':
-    case 'Mail':
-    case 'EffectFailed':
-      return 'Next';
-  }
 }
 
 /** How a hook's answer ends its span. */
@@ -1232,21 +1201,9 @@ export class Session {
   }
 
   private agentBinding(parameters: AgentParameters): ActorBinding<AgentState, AgentMessage, AgentEvent> {
-    const zero = this.deps.timers.now();
-    return {
-      id: parameters.self,
-      actor: makeAgent(parameters, zero),
-      messages: wire.agentMessage,
-      events: wire.agentEvent,
-      eventVersion: wire.EVENT_SCHEMA_VERSION,
-      eventUpgrades: wire.EVENT_UPGRADES,
-      describe: (event) => ({ seq: event.seq, at: event.at, kind: event.kind }),
-      checkpointKind: some('checkpoint'),
-      priorityOf: priorityOfAgentMessage,
-      resumed: (at, unanswered) => ({ kind: 'Resumed', at, unanswered }),
-      effectFailed: (at, effect, failure) => ({ kind: 'EffectFailed', at, effect, failure }),
-      halt: (next, at, reason, state) => agentHalt(parameters, state, next, at, reason, this.unrecordedChildren(parameters.self, new Set(state.children.map((child) => child.id)))),
-    };
+    return agentBinding(parameters, this.deps.timers.now(), (next, at, reason, state) =>
+      agentHalt(parameters, state, next, at, reason, this.unrecordedChildren(parameters.self, new Set(state.children.map((child) => child.id)))),
+    );
   }
 
   private directoryBinding(): ActorBinding<DirectoryState, DirectoryMessage, DirectoryEvent> {
