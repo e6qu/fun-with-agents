@@ -1,5 +1,5 @@
 ---- MODULE Conformance ----
-EXTENDS Recovery, Sequences, Observations
+EXTENDS Safety, Sequences, Observations
 
 \* The initial state and transitions above never consult the observations.
 \* Ignore stutters such as an empty Resumed or a rolled-back transaction.

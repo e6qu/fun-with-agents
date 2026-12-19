@@ -255,12 +255,14 @@ export class ActorRunner<S, M, E> {
     const { store, timers } = this.host;
     return timers.after(deadlineMs, () => {
       if (!this.open.has(effect)) return;
-      this.open.delete(effect);
       store.transaction(() => {
         store.settleEffect(this.id, effect);
         const failed = this.binding.effectFailed(timers.now(), effect, { kind: 'DeadlineExceeded' });
         store.enqueue(this.id, 'Next', this.binding.messages.encode(failed));
       });
+      // A rollback leaves the outbox entry pending. Queued work that starts
+      // afterwards must still be able to arm its deadline via workStarted.
+      this.open.delete(effect);
       this.host.expired(this.id, effect);
       this.pump();
     });
