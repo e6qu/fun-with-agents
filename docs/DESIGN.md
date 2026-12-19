@@ -1338,8 +1338,18 @@ the awaited effects committed but never answered. The core decides each:
   the agent's `layer` then; or `Unrecorded`), not from the decision settings or the layer at
   the restart.
 
+On recovery the runner checks the sequence of rows from the latest checkpoint, compares
+each decoded event's sequence, time and kind with its row and checks that a checkpoint's
+saved sequence matches its own. A newer event schema in that window refuses startup before
+the recovery counter advances. An older build must not write a halt into a newer log.
+
 A log that cannot be folded fails the start; after the configured number of attempts at that
 position the actor halts and is reported for (K7), and the rest of the session runs on.
+Only a halt report may use a partial fold. If the checkpoint itself is unreadable, the
+runner reads its predecessors for that report, stopping at the first unreadable row.
+An outbox payload must match its row's ID and mode before settlement or dispatch. A
+mismatch fails normal startup. Once halted, the runner leaves malformed entries in place
+and can still deliver valid detached reports.
 The runtime checks whether the runner halted even if recovery could only restore the
 initial state. It refuses new messages before storing images or queuing work.
 `Session.send`, `sendIn`, `sendWithImages` and `sendGoal` return a result for admission.

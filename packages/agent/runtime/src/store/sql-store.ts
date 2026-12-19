@@ -216,8 +216,9 @@ export function sqlStore(db: SqlConnection, name: string): Store {
       db.run('UPDATE outbox SET settled = 1 WHERE actor = ? AND id = ?', [actor, id]);
     },
 
-    pendingEffects: (actor) =>
-      db.all('SELECT id, mode, deadline_at, body FROM outbox WHERE actor = ? AND settled = 0 ORDER BY ord', [actor])
+    pendingEffects: (actor, only) =>
+      db.all('SELECT id, mode, deadline_at, body FROM outbox WHERE actor = ? AND settled = 0 AND (? IS NULL OR mode = ?) ORDER BY ord',
+        [actor, only ?? null, only ?? null])
         .map((row): StoredEffect => {
           const mode = text(row, 'mode');
           if (mode !== 'Awaited' && mode !== 'Detached') throw new Error(`outbox holds an unknown effect mode "${mode}"`);

@@ -5,12 +5,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { checkLean } from './check-lean.ts';
+import { observeHalts } from './halt/observe.ts';
 import { observe } from './observe.ts';
 
 const source = import.meta.dirname;
 const work = mkdtempSync(join(tmpdir(), 'recovery-'));
 const read = (file: string) => readFileSync(join(source, file), 'utf8');
-const { windows, traces, writes } = observe(work, process.argv.includes('--trace'));
+const verbose = process.argv.includes('--trace');
+const { windows, traces, writes } = observe(work, verbose);
+const halts = observeHalts(work, verbose);
 
 function toolsJar() {
   const version = '1.8.0';
@@ -28,17 +31,18 @@ function toolsJar() {
   return jar;
 }
 
-function tlc() {
-  const jar = toolsJar();
-  const model = read('Recovery.tla');
-  const safety = read('Safety.tla');
+type Traces = ReadonlyArray<ReadonlyArray<Record<string, number>>>;
+
+function tlc(jar: string, directory: string, cases: Traces, invariants: string, states: number) {
+  const model = read(join(directory, 'Recovery.tla'));
+  const safety = read(join(directory, 'Safety.tla'));
   const conformance = read('Conformance.tla');
-  const config = read('Conformance.cfg');
+  const config = read(join(directory, 'Conformance.cfg'));
   assert.doesNotMatch(model + safety + conformance, /\b(ASSUME|ASSUMPTION|AXIOM)\b/);
   assert.doesNotMatch(model + safety, /\b(Traces|Observations)\b/);
-  assert.equal(config.trim(), 'INIT Init\nNEXT Next\nINVARIANT Conservation DispatchSafety ResponseSafety Conforms Covered');
+  assert.equal(config.trim(), `INIT Init\nNEXT Next\nINVARIANT ${invariants} Conforms Covered`);
 
-  function observations(subset: typeof traces) {
+  function observations(subset: Traces) {
     const evidence = subset.map(trace => {
       const states = trace.map(state => Object.entries(state).map(([field, n]) => {
         assert.ok(Number.isSafeInteger(n) && Number(n) >= 0);
@@ -48,7 +52,7 @@ function tlc() {
     });
     writeFileSync(join(work, 'Observations.tla'), `---- MODULE Observations ----\nTraces == {\n${evidence.join(',\n')}\n}\n====\n`);
   }
-  observations(traces);
+  observations(cases);
 
   function check(spec: string, cfg: string) {
     writeFileSync(join(work, 'Recovery.tla'), spec);
@@ -64,35 +68,32 @@ function tlc() {
 
   const run = check(model, config);
   assert.equal(run.status, 0, run.log);
-  assert.match(run.log, /\b14 distinct states found\b/, run.log);
-  console.log(`TLC: 14 reachable states, all transitions covered by ${traces.length} SQLite traces.`);
+  assert.match(run.log, new RegExp(`\\b${states} distinct states found\\b`), run.log);
+  console.log(`TLC ${directory === '.' ? 'write' : directory}: ${states} reachable states, all transitions covered by ${cases.length} SQLite traces.`);
 
-  // Drop the outbox insert. The conservation invariant itself must find the loss
-  // even when we disable the independent checks against the implementation.
-  const broken = check(model.replace('!.pending = @ + 1', '!.pending = @'), 'INIT Init\nNEXT Next\nINVARIANT Conservation\n');
-  assert.notEqual(broken.status, 0);
-  assert.match(broken.log, /Invariant Conservation is violated/, broken.log);
-  console.log('TLC: rejected a missing outbox insert.');
+  // Exercise each safety invariant without the independent conformance checks.
+  function reject(before: string, after: string, property: string) {
+    const mutant = model.replace(before, after);
+    assert.notEqual(mutant, model, `missing mutation target ${before}`);
+    const result = check(mutant, `INIT Init\nNEXT Next\nINVARIANT ${property}\n`);
+    assert.notEqual(result.status, 0);
+    assert.ok(result.log.includes(`Invariant ${property} is violated`), result.log);
+    console.log(`TLC: ${property} rejected replacing ${before} with ${after}.`);
+  }
+  return { reject, observations, verify: () => check(model, config) };
+}
 
-  const repeated = check(model.replace('!.ready = @ - 1', '!.ready = @'), 'INIT Init\nNEXT Next\nINVARIANT DispatchSafety\n');
-  assert.notEqual(repeated.status, 0);
-  assert.match(repeated.log, /Invariant DispatchSafety is violated/, repeated.log);
-  console.log('TLC: rejected a dispatch that left its entry ready.');
-
-  const lost = check(model.replace('!.failed = @ + 1', '!.failed = @'), 'INIT Init\nNEXT Next\nINVARIANT ResponseSafety\n');
-  assert.notEqual(lost.status, 0);
-  assert.match(lost.log, /Invariant ResponseSafety is violated/, lost.log);
-  console.log('TLC: rejected a missing timeout error.');
-
-  const silent = check(model.replace('!.late = @ + 1', '!.late = @'), 'INIT Init\nNEXT Next\nINVARIANT ResponseSafety\n');
-  assert.notEqual(silent.status, 0);
-  assert.match(silent.log, /Invariant ResponseSafety is violated/, silent.log);
-  console.log('TLC: rejected a missing late-answer error.');
+function checkWrites(jar: string) {
+  const { reject, observations, verify } = tlc(jar, '.', traces, 'Conservation DispatchSafety ResponseSafety', 14);
+  reject('!.pending = @ + 1', '!.pending = @', 'Conservation');
+  reject('!.ready = @ - 1', '!.ready = @', 'DispatchSafety');
+  reject('!.failed = @ + 1', '!.failed = @', 'ResponseSafety');
+  reject('!.late = @ + 1', '!.late = @', 'ResponseSafety');
 
   // Every remaining execution is legal. The absent deadline witnesses
   // must still fail coverage, independently of forward conformance.
   observations(traces.filter(trace => !trace.some(s => s.timeouts > 0)));
-  const uncovered = check(model, config);
+  const uncovered = verify();
   assert.notEqual(uncovered.status, 0);
   assert.match(uncovered.log, /Invariant Covered is violated/, uncovered.log);
   console.log('TLC: rejected missing deadline coverage.');
@@ -101,11 +102,21 @@ function tlc() {
   // Conversely, corrupt only the evidence. A valid model must reject a duplicate dispatch.
   const path = join(work, 'Observations.tla');
   writeFileSync(path, readFileSync(path, 'utf8').replace('sent |-> 1', 'sent |-> 2'));
-  const mismatch = check(model, config);
+  const mismatch = verify();
   assert.notEqual(mismatch.status, 0);
   assert.match(mismatch.log, /Invariant Conforms is violated|invariant of Conforms is equal to FALSE/, mismatch.log);
   console.log('TLC: rejected a duplicate dispatch in the observations.');
 }
 
-checkLean(work, windows, writes);
-tlc();
+function checkHalts(jar: string) {
+  const { reject } = tlc(jar, 'halt', halts.traces, 'HaltIntegrity ReportIntegrity', 6);
+  reject('x.tries < 3', 'x.tries < 2', 'HaltIntegrity');
+  reject('!.marker = 1', '!.marker = 0', 'HaltIntegrity');
+  reject('!.pending = @ + 1', '!.pending = @', 'ReportIntegrity');
+  reject('!.pending = @ - 1', '!.pending = @', 'ReportIntegrity');
+}
+
+checkLean(work, windows, writes, halts.prefixes);
+const jar = toolsJar();
+checkWrites(jar);
+checkHalts(jar);

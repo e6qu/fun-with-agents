@@ -149,6 +149,101 @@ const other = actor('main.1');
 const never = (): Promise<void> => new Promise(() => undefined);
 const fresh = (name: string): Store => openSqliteStore(join(tempDirectory(name), 'store.sqlite'));
 
+test('X16: even a parseable event from a newer build cannot consume the recovery budget', () => {
+  const store = fresh('runner-newer');
+  const r = rig();
+  const body = events.encode({ kind: 'added', seq: 0, at: 1, n: 9 });
+  store.appendEvents(main, [{ seq: 0, at: 1, version: 2, kind: 'added', body }]);
+  store.setValue('recovery:main', '0:4');
+  for (let i = 0; i < 6; i++) {
+    const runner = new ActorRunner(binding(main), r.host(never, store));
+    assert.throws(() => runner.start(), /newer than this build/);
+    assert.deepEqual(store.getValue('recovery:main'), { kind: 'Some', value: '0:4' });
+  }
+  assert.equal(store.mailboxDepth(main), 0);
+  assert.deepEqual(store.lastSeq(main), { kind: 'Some', value: 0 });
+  assert.deepEqual(r.performed, []);
+});
+
+test('X16: an unreadable earlier row cannot hide a newer schema during recovery', () => {
+  const store = fresh('runner-newer-tail');
+  store.appendEvents(main, [
+    { seq: 0, at: 1, version: 1, kind: 'added', body: '{}' },
+    { seq: 1, at: 1, version: 2, kind: 'added', body: '{}' },
+  ]);
+  assert.throws(() => new ActorRunner(binding(main), rig().host(never, store)).start(), /event 1 .*newer than this build/);
+  assert.deepEqual(store.getValue('recovery:main'), none);
+});
+
+test('K7: recovery checks the stored event envelope and contiguous sequence before applying it', () => {
+  const good = { seq: 0, at: 1, kind: 'added', version: 1, body: events.encode({ kind: 'added', seq: 0, at: 1, n: 9 }) };
+  for (const bad of [
+    { ...good, version: 0 },
+    { ...good, at: 2 },
+    { ...good, kind: 'failed' },
+    { ...good, body: events.encode({ kind: 'added', seq: 2, at: 1, n: 9 }) },
+    { ...good, seq: 1, body: events.encode({ kind: 'added', seq: 1, at: 1, n: 9 }) },
+  ]) {
+    const store = fresh('runner-invalid');
+    store.appendEvents(main, [bad]);
+    const runner = new ActorRunner(binding(main), rig().host(never, store));
+    assert.throws(() => runner.start(), /log of main: event/);
+    assert.equal(runner.state.total, 0);
+    assert.equal(store.mailboxDepth(main), 0);
+  }
+});
+
+test('K7: corrupt outbox rows cannot redirect settlement, dispatch or block valid halt reports', () => {
+  for (const change of ['id', 'mode', 'body'] as const) {
+    const store = fresh('runner-bad-outbox');
+    const r = rig();
+    const b = binding(main);
+    const mail = b.actor.step(b.actor.initial, { kind: 'Add', n: 1, tell: other }).effects[0];
+    assert.ok(mail);
+    const first = new ActorRunner(b, r.host(never, store));
+    first.start();
+    first.deliver({ kind: 'Add', n: 2, tell: other });
+    const row = store.pendingEffects(main)[0];
+    assert.ok(row);
+    const bad = change === 'id' ? { ...row, body: row.body.replace(row.id, 'main#9:mail') }
+      : change === 'mode' ? { ...row, mode: 'Awaited' as const } : { ...row, body: '{}' };
+    store.putEffect(main, bad);
+    r.performed.length = 0;
+    const report = { ...mail, id: effectOf('main#1:report') };
+    const start = () => {
+      const runner = new ActorRunner({ ...b, halt: () => ({ events: [], effects: [report] }) },
+        { ...r.host(never, store), crashLoopLimit: 0 });
+      runner.start();
+      return runner;
+    };
+    assert.throws(start, /outbox of main/);
+    assert.deepEqual(store.pendingEffects(main), [bad]);
+    assert.deepEqual(r.performed, []);
+    assert.ok(start().isHalted);
+    assert.deepEqual(r.performed, [report.id]);
+    store.settleEffect(main, report.id);
+    assert.ok(start().isHalted);
+    assert.deepEqual(r.performed, [report.id]);
+    assert.deepEqual(store.pendingEffects(main), [bad], 'leave the damaged row intact');
+  }
+});
+
+test('an awaited effect with a mismatched payload cannot settle a different entry', () => {
+  const store = fresh('runner-wrong-effect');
+  const first = new ActorRunner(binding(main), rig().host(never, store));
+  first.start();
+  first.deliver({ kind: 'Ask' });
+  first.deliver({ kind: 'Ask' });
+  const [a, b] = store.pendingEffects(main);
+  assert.ok(a && b);
+  const wrong = { ...a, body: b.body };
+  store.putEffect(main, wrong);
+  const next = new ActorRunner(binding(main), rig().host(never, store));
+  assert.throws(() => next.start(), /disagrees with its stored id or mode/);
+  assert.deepEqual(store.pendingEffects(main), [wrong, b]);
+  assert.equal(store.mailboxDepth(main), 0);
+});
+
 test('a failed commit leaves the runner where its log is', () => {
   const real = fresh('runner-commit');
   let failNext = false;

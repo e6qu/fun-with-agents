@@ -157,7 +157,10 @@ export function storeConformanceCases(open: () => StoreUnderTest): readonly Conf
     store.putEffect(OTHER, effect('a', 'the child'));
     equal(store.pendingEffects(MAIN).map((stored) => stored.id), ['a', 'b', 'c'], 'in the order recorded');
     equal(store.pendingEffects(MAIN)[1], { id: 'b', mode: 'Detached', deadlineAt: AT + 1, body: 'second' }, 'as recorded');
+    equal(store.pendingEffects(MAIN, 'Awaited').map(e => e.id), ['a', 'c'], 'only the awaited effects, in order');
+    equal(store.pendingEffects(MAIN, 'Detached').map(e => e.id), ['b'], 'only the detached effects');
     store.settleEffect(MAIN, 'b');
+    equal(store.pendingEffects(MAIN, 'Detached'), [], 'a settled report stays settled');
     store.settleEffect(MAIN, 'no-such-effect');
     equal(store.pendingEffects(MAIN).map((stored) => stored.id), ['a', 'c'], 'a settled effect is not pending; an unknown id is ignored');
     store.putEffect(MAIN, effect('b', 'again'));

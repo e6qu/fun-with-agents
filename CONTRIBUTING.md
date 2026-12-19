@@ -203,6 +203,8 @@ are involved. Temporary databases and generated TLA+ files live under `scripts/w
 | Which rows must be read (K8)? | Two Lean proofs of the exact selected suffix, with and without a checkpoint | Relies on ordered events and correct checkpoint tags |
 | What if a successful write reply arrives after expiry (K4)? | Lean checks the first relevant message and counts every later write reply over arbitrary finite message lists | Notices are projected onto one non-replayable write |
 | Can a crash or deadline lose a write obligation or dispatch it twice (K2, K3, K4, D17)? | TLC explores the reachable states of the write protocol and checks safety and deadlocks | One actor, one request, one workspace write, at most one successful reply and one timeout |
+| How far can recovery trust a damaged log (K7)? | Lean characterizes the longest consecutive usable prefix. The runner must apply exactly that many rows | A row's readability is supplied independently by a fault fixture |
+| Does a repeatedly failing actor halt and report once (K7)? | A second TLC model checks the stop, marker, pending report and receipt against SQLite | One broken actor, one retry, one directory report, simulated directory receipt |
 | Do these abstractions describe the code we ship? | Observations from the production runner, agent, codecs and SQLite, compared on every run | Finite conformance tests. There is no machine-checked refinement proof of TypeScript, SQLite or the OS |
 
 [observe.ts](scripts/formal/observe.ts) uses the [same binding as Session](packages/agent/runtime/src/session/agent-binding.ts),
@@ -225,8 +227,8 @@ that never enables expiry cannot exhibit a late reply. These need independent ch
 
 [check-lean.ts](scripts/formal/check-lean.ts) builds the contract first in a fresh directory.
 It contains the event semantics and the expected outcome of a message sequence. It cannot
-call the candidate scan or message transition. The two proof modules import that contract.
-The audit imports the proofs and requires all four results at fixed types without additional
+call the candidate scan or message transition. The three proof modules import that contract.
+The audit imports the proofs and requires all five results at fixed types without additional
 hypotheses. Lean checks the proofs and reports the transitive dependencies of the required
 results with [`#print axioms`](https://lean-lang.org/doc/reference/latest/Axioms).
 
@@ -260,7 +262,7 @@ states against the expected replacement, and compares the runner's restored stat
 field with full replay before processing `Resumed`. For each restart it sends Lean a line of
 event tags (`C` for a checkpoint, `.` otherwise). Lean runs the proved scan and returns how many
 rows should be read. The driver compares this with the actual `readEvents` window selected
-by `foldFrom` and `latestOfKind` and checks each returned row against the log suffix. For example, `..C..C.` must read two rows.
+by `recoveryLog` and `latestOfKind` and checks each returned row against the log suffix. For example, `..C..C.` must read two rows.
 
 ### Lean and late replies
 
@@ -278,6 +280,28 @@ reads the mailbox row by ID before deletion and includes its tag only after comm
 each observed prefix it compares Lean's predicted success, unknown and late counts against
 the committed events. In particular `T.W` must give `0 1 1`. The inputs contain no result
 counts. Use `pnpm run formal --trace` to see the cases.
+
+### Lean and damaged logs
+
+[Prefix.lean](scripts/formal/Prefix.lean) checks a sequence of optional row indices. For
+every start, length `k` and row list, the scanner accepts at least `k` rows if and only if
+the first `k` rows exactly equal the consecutive indices beginning at the start. The
+forward direction rules out crossing a gap or unreadable row. The reverse direction rules
+out discarding readable history. A scan that always returns zero fails this contract.
+
+[The fault fixture](scripts/formal/halt/observe.ts) encodes real agent decisions and then
+damages a checkpoint, JSON body, row sequence, timestamp or kind, or removes a row.
+It labels the chosen damage independently of the parser. For example, `P6,6,7,X,9` starts
+at 6 with an unreadable third row. `P6,6,7,9` has a gap. Both must give two successful
+applications. The driver also compares the entire halted state with the original intact
+prefix. If the checkpoint itself is unreadable, a halt report uses readable history before
+that checkpoint. Normal startup still fails at it.
+
+**Assumptions.** Lean reasons about indices and the supplied unreadable marks. It does
+not verify decoding, detect arbitrary changes to well-formed data or authenticate the log.
+The runner checks the selected recovery window, normally the latest checkpoint and its
+tail. It refuses a newer schema before counting an attempt. Corrupt outbox metadata and
+newer versions have separate [runner tests](packages/hosts/host-node/test/runner.test.ts).
 
 ### TLA+ and crash recovery
 
@@ -333,6 +357,28 @@ Negative checks drop an outbox insert, leave a dispatch ready, omit a deadline o
 error, remove all expiry witnesses and corrupt the observed send count. Each must fail
 for its intended invariant. A syntax error or timeout cannot pass as a counterexample.
 
+### TLA+ and durable halt reports
+
+The [halt model](scripts/formal/halt/Recovery.tla) follows one actor at a fixed unreadable
+log position. With one retry allowed, two starts fail. The next attempt writes a stop
+event, the durable halt marker and the directory report in one transaction. Reopening a
+halted actor can deliver a pending report. A receipt and its settlement commit together.
+[HaltIntegrity and ReportIntegrity](scripts/formal/halt/Safety.tla) check the timing of the
+halt and reconcile independent counts from the event log, recovery key, outbox and mailbox.
+The model uses the marker to decide whether to restart. It never uses the stop count as
+a guard against a duplicate stop.
+
+**Bounds and assumptions.** The count saturates at three attempts. The runner and
+`agentHalt` are real. The harness replaces the directory with a mailbox receipt and runs
+each fault with no crash, with rollback of the halt, with a crash after the halt or with
+rollback of delivery. It restarts again to check that delivery stays settled. It assumes
+one active runner and atomic SQLite transactions. This covers the durable receipt and
+leaves actual directory processing, physical storage faults and eventual delivery outside
+the claim. There are no added axioms, fairness assumptions or state constraints.
+The [halt configuration](scripts/formal/halt/Conformance.cfg) uses the same trace and
+coverage checks as the write model. Negative controls halt too early, omit the marker,
+lose the pending report or leave a delivered report pending.
+
 ### Changing a contract or investigating a failure
 
 1. Write down the concrete loss or duplication that must be impossible, a valid example
@@ -344,7 +390,12 @@ for its intended invariant. A syntax error or timeout cannot pass as a counterex
    log that distinguishes the new rule. For a new crash boundary, add a `scenario` in
    `observe.ts` and capture it through the real runner. For example, a new durable queue
    needs a field in `snapshot` and `Initial`, a step describing its transaction, and a term
-   in the conservation equation.
+   in the conservation equation. For a new protocol, follow `scripts/formal/halt/`. Provide
+   `Recovery.tla` with `Initial`, `Steps`, `Done`, `Init` and `Next`, a separate `Safety.tla`,
+   a `Conformance.cfg` and observed traces. Register the model and negative controls in
+   `check.ts`. For a Lean result add its independent specification to `Contract.lean`, its
+   required type and axiom query to `Audit.lean`, and the proof module, expected report
+   and implementation comparison to `check-lean.ts`.
 3. Run `pnpm run formal`. Add `--trace` to print the case names, read windows and state
    tables. For a Lean mismatch compare the last checkpoint position with the row count.
    For a TLC failure compare adjacent snapshots with `Steps`. A `Covered` failure needs
