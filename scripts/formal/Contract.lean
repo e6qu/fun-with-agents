@@ -1,0 +1,46 @@
+-- Required semantics, compiled before any candidate algorithms or proofs.
+-- This file cannot call retain or acceptNotice.
+-- K8. A checkpoint carries the complete replacement state, including the
+-- updated sequence and reset counter. An ordinary event may read any field.
+set_option warningAsError true
+
+inductive Event (α : Type) where
+  | change (apply : α → α)
+  | checkpoint (replacement : α)
+
+def applyEvent (state : α) : Event α → α
+  | .change f => f state
+  | .checkpoint saved => saved
+
+def replay (initial : α) (log : List (Event α)) := log.foldl applyEvent initial
+
+-- K4 and section 23.2. Project the mailbox onto one non-replayable write.
+-- A successful reply after a deadline or recovery is evidence of a late
+-- answer. It must not turn uncertainty into a recorded tool success.
+inductive Notice where
+  | unrelated
+  | written
+  | uncertain
+
+inductive Outcome where
+  | success
+  | unknown
+
+abbrev Resolution := Option Outcome × Nat
+
+-- Independent specification over the whole input, without using the transition.
+def writes : List Notice → Nat
+  | [] => 0
+  | msg :: rest =>
+    match msg with
+    | .written => writes rest + 1
+    | .unrelated => writes rest
+    | .uncertain => writes rest
+
+def expected : List Notice → Resolution
+  | [] => (none, 0)
+  | msg :: rest =>
+    match msg with
+    | .unrelated => expected rest
+    | .written => (some .success, writes rest)
+    | .uncertain => (some .unknown, writes rest)

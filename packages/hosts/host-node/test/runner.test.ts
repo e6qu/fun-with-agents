@@ -284,6 +284,33 @@ test('an awaited effect that passes its deadline fails once, and the host is tol
   assert.deepEqual(runner.state.failed, ['main#0:ask'], 'the deadline does not fire twice');
 });
 
+test('K4: rolling back expiry keeps the effect open when queued work starts', () => {
+  const store = fresh('runner-expiry-rollback');
+  let fault = false;
+  const r = rig();
+  const runner = new ActorRunner(binding(main), r.host(never, {
+    ...store,
+    enqueue: (...args) => {
+      store.enqueue(...args);
+      if (fault) throw new Error('injected failure after enqueue');
+    },
+  }));
+  runner.start();
+  runner.deliver({ kind: 'Ask' });
+  fault = true;
+  assert.throws(() => r.timers[0]?.(), /injected failure/);
+  assert.equal(store.mailboxDepth(main), 0);
+  assert.equal(store.pendingEffects(main).length, 1);
+  assert.deepEqual(r.expired, []);
+  fault = false;
+  runner.workStarted(effectOf('main#0:ask'));
+  assert.equal(r.timers.length, 2);
+  r.timers[1]?.();
+  assert.deepEqual(r.expired, ['main#0:ask']);
+  assert.deepEqual(runner.state.failed, ['main#0:ask']);
+  assert.deepEqual(store.pendingEffects(main), []);
+});
+
 test('K4: an awaited effect whose work starts late has its whole deadline from the start, not from when it was asked for', () => {
   const store = fresh('runner-started');
   const r = rig();
