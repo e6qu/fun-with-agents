@@ -10,6 +10,7 @@
   "packageManager": "pnpm@10.28.0",
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p packages/ui/ui-web/tsconfig.json && tsc --noEmit -p packages/hosts/host-browser/tsconfig.json && tsc --noEmit -p packages/hosts/host-cloudflare/tsconfig.json && tsc --noEmit -p packages/ui/design/tsconfig.json && tsc --noEmit -p packages/ui/site/tsconfig.json && tsc --noEmit -p tsconfig.a11y.json",
+    "formal": "node scripts/with-temp.ts node scripts/formal/check.ts",
     "lint": "node scripts/check-core.ts",
     "test": "node scripts/with-temp.ts node --test --test-concurrency=4 \"packages/*/*/test/**/*.test.ts\" \"packages/*/*/test-node/**/*.test.ts\"",
     "test:portable": "node scripts/with-temp.ts node --test --test-concurrency=4 \"packages/*/*/test/**/*.test.ts\" \"packages/*/*/test-node/**/!(evaluator-local).test.ts\"",

@@ -6,6 +6,7 @@
 /packages/agent/tools/src/registry/** @e6qu
 /packages/agent/ext/** @e6qu
 /packages/agent/runtime/src/session/session.ts @e6qu
+/packages/agent/runtime/src/session/agent-binding.ts @e6qu
 /packages/hosts/host-node/src/session/assemble-session.ts @e6qu
 /packages/agent/runtime/src/realm/** @e6qu
 /packages/hosts/host-node/src/cli/cli-relay.ts @e6qu
