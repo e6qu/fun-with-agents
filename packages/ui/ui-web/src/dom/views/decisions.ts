@@ -99,7 +99,7 @@ export class DecisionsTab implements LazyView {
       el(
         'div',
         { class: 'view-head' },
-        el('h2', { class: 'view-path' }, 'Decisions'),
+        el('h2', { class: 'view-title' }, 'Decisions'),
         el('span', { class: 'view-meta' }, decisions.services.length === 0 ? 'Off' : decisions.services.map((service) => `${service.name} (${service.model})`).join(' · ')),
       ),
     ];

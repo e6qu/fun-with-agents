@@ -5,7 +5,7 @@
 
 import type { ActorId, Priority, TaskStanding } from '@fwa/core';
 import { ActorId as ActorIdBrand, userLine } from '@fwa/core';
-import { MenuButton, button, chatMessage, contextRing, diffBlock, el, emptyState, focusedWithin, icon, iconButton, makeIconButton, notice, scrollable, stateDot, toolGroup, toolLine, turnDivider } from '@fwa/design';
+import { MenuButton, button, chatMessage, contextRing, diffBlock, el, emptyState, focusedWithin, icon, iconButton, makeIconButton, notice, scrollable, stateDot, toolGroup, toolLine, turnDivider, visuallyHidden } from '@fwa/design';
 import type { CardFacts, NoticeTone, StateKind, Tooltip } from '@fwa/design';
 import { acceptedTypes, attachment, describeAttachment, describeImageLimits, refusedBeforeReading } from '../pure/attachments.ts';
 import type { Attachment } from '../pure/attachments.ts';
@@ -230,7 +230,8 @@ export class Chat {
     });
     this.empty.hidden = true;
     this.list.before(this.empty);
-    this.working.replaceChildren(stateDot('run', ''), 'Working', this.workingWhat);
+    // The pulse says that a turn runs; the line says only what it does now, Thinking or the call it makes.
+    this.working.replaceChildren(stateDot('run', ''), visuallyHidden('Working: '), this.workingWhat);
 
     const info = context.info;
     this.attachInput.accept = acceptedTypes(info.images);
