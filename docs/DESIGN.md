@@ -693,6 +693,11 @@ manifest in v1, because there the hard limit would be the only stop.
 
 - The realm runs one program at a time; another asked for meanwhile waits its turn.
 - Both time limits count from when the realm starts the program, so waiting costs none.
+- Before dispatch a stop completes just that request as killed, even while the worker
+  is waking. Other requests can use the same wake. After dispatch, host returns and
+  stops go to the link that received the program. A queued cancellation can return
+  `Killed` without `Started`. A running program sends `Started` once before host calls
+  or a normal exit. A broken link fails pending work without replaying it.
 - The hard kill comes a configured grace period after the cooperative limit.
 - A kill (32.5) is heard through the cooperative mechanism where the host can read it
   while a program runs. On Node the interrupt check also reads the realm's input
@@ -4176,7 +4181,9 @@ ends by itself, within five seconds.
   same confinement (section 11): no network, no secrets, an empty environment, reads
   limited as M2 set them (the code, the binaries and its own database directory), writes
   only to its database directory. It is started when the process starts, and again,
-  on the same database, when a session joins after it ended (28.6).
+  on the same database, when a session joins after it ended (28.6). Under the
+  workspace lock the child checks for a regular, nonempty file and the root layer
+  in the sandbox records before accepting a reopen.
 - **Its own confinement.** On Deno it runs under the permission model: it reads this
   checkout and its sandbox's directory, writes that directory, starts Deno (for its
   realm), and has its socket as its only network. On Node it runs without the
@@ -4190,7 +4197,8 @@ ends by itself, within five seconds.
   handed out to the sessions' agents, so each session's proxy redacts the others'
   too (24.3).
 - **Joining.** A session's first frame names its directory, its name and its realm
-  settings. The process refuses another protocol version, other settings, and a session
+  settings. Each connection can join once, including while the first join is still
+  pending. The process refuses another protocol version, other settings, and a session
   already connected under the same name. Otherwise the session is a member (made at its
   first join: `s1`, `s2`, ...), and is told the sandbox's id and name, its member id and
   the working tree's layer. On the session's side that is answered as `Ready` with the
@@ -4214,8 +4222,12 @@ ends by itself, within five seconds.
   session's queue cannot keep another's waiting behind all of it.
   An indexer that a running program asked for goes to the realm at once, since that
   program waits for it (22.7).
-- **Everything else** (file operations, host returns, kills, wheel unpacks, git) goes to
-  the realm at once and interleaves as section 7 says.
+- **Queued stops.** The sandbox process removes the waiting command for that
+  connection and execution ID. It replies to the program and the stop separately.
+  The cancelled entry consumes no turn. A command already handed to the realm
+  follows the running or waiting rules in section 7.1.
+- **Other requests** (file operations, host returns, forwarded stops, wheel unpacks,
+  git) go to the realm at once and interleave as section 7 says.
 - **The build's mounts** (`/self`, `/tools`, section 16) are replaced by one session at a
   time: from a member's first staging step to its commit, other members' steps wait. Two
   sessions of different builds in one sandbox replace each other's mounts as each opens.
@@ -4307,7 +4319,10 @@ host. A remote session cannot silently fall back to local placement.
 
 A worker connection carries one realm. Idle release waits for an empty request
 map. Requests arriving during shutdown wait for the link to close and share
-one reopen of the same database. For remote placement the S4 commit point
+one reopen of the same database. The agent records the base layer ID in the
+session store before installing mounts. Local realms verify it under the workspace
+lock. For remote placement the agent checks the replica against that ID before
+connecting to a worker. The remote S4 commit point
 is the agent-side SQLite transaction recording a verified workspace delta.
 The checksum seals a candidate inside that transaction. At startup a matching
 `Ready` must confirm creation or reopening and the expected root layer if known.

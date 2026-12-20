@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { truncateSync } from 'node:fs';
+import { renameSync, truncateSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -169,3 +169,32 @@ test('recovery refuses an empty local database and never uploads a local session
   truncateSync(join(directory, 'workspace', 'workspace.sqlite'));
   await assert.rejects(open(directory, config, provider), /missing or empty/);
 });
+
+for (const placement of ['local', 'remote']) {
+  test(`${placement} recovery rejects a different complete database before using it`, async t => {
+    const service = placement === 'remote' ? await serve() : undefined;
+    if (service) t.after(service.shutdown);
+    let connections = 0;
+    service?.server.on('upgrade', () => connections++);
+    const environment = service?.environment ?? {};
+    const a = tempDirectory('original');
+    const b = tempDirectory('unrelated');
+    const create = (directory: string) => open(directory, config, provider, undefined, environment);
+    const first = await create(a);
+    await first.workspace.terminate();
+    const other = await create(b);
+    await other.workspace.terminate();
+    const before = connections;
+    const original = join(a, 'workspace');
+    const saved = join(a, 'saved');
+    renameSync(original, saved);
+    renameSync(join(b, 'workspace'), original);
+    await assert.rejects(first.workspace.fs({ kind: 'Stat', layer: mainState(first).layer, path: target }), /root changed/);
+    await assert.rejects(create(a), /root changed/);
+    assert.equal(connections, before, 'a mismatched replica must never be uploaded');
+    renameSync(original, join(b, 'workspace'));
+    renameSync(saved, original);
+    const restored = await create(a);
+    await restored.workspace.terminate();
+  });
+}

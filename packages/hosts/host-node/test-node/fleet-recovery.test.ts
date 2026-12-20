@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, statSync, truncateSync, unlinkSync } from 'node:fs';
 import { test } from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
+import { jsonPayload } from '@fwa/core';
 import { realmMessage } from '@fwa/ports';
 import { RealmClient } from '@fwa/runtime';
 import { layer, path } from '../../../agent/core/test/support.ts';
@@ -29,13 +30,14 @@ async function fixture() {
   const settings = { workingDirectory: '/workspace', pageCacheBytes, maxFileBytes, maxLayerDepth, processKillGraceMs: 2000, chunking };
   let input: (line: string) => void = () => assert.fail();
   let end: () => void = () => assert.fail();
-  const start = remoteStarter({
+  const starter = (existing: boolean) => remoteStarter({
     connect(receive, ended) {
       input = receive;
       end = ended;
       return { send: async () => {}, close() {} };
     },
-  }, file, settings, false);
+  }, file, settings, existing);
+  let start = starter(false);
   async function connect() {
     const replies: string[] = [];
     const errors: string[] = [];
@@ -53,7 +55,7 @@ async function fixture() {
     const replica = new Replica(file, true);
     try { return [...replica.restore()]; } finally { replica.close(); }
   }
-  return { connect, stored, file, settings };
+  return { connect, stored, file, settings, restart() { start = starter(true); } };
 }
 
 for (const [failure, reply] of [
@@ -184,6 +186,8 @@ test('legacy replicas pin their root on the first successful reopen', async () =
   const db = new DatabaseSync(f.file);
   db.exec('DROP TABLE identity');
   db.close();
+  await assert.rejects(f.connect(), /root changed/);
+  f.restart();
   const s = await f.connect();
   s.input(frames(old)[1]!);
   s.input('R' + ready('Opened', layer('L2')));
@@ -250,3 +254,56 @@ test('worker stops sending the snapshot when the link closes during a block', { 
     w.ended();
   }
 });
+
+for (const failure of ['host call before start', 'duplicate start']) {
+  test(`a ${failure} cannot publish a workspace delta`, async () => {
+    const f = await fixture();
+    const s = await f.connect();
+    s.input(frames(old)[1]!);
+    s.input('R' + ready('Opened'));
+    s.link.send(JSON.stringify({ id: 8, body: { kind: 'Exec' } }));
+    await tick();
+    const start = 'R' + realmMessage.encode({ id: 8, body: { kind: 'Started' } });
+    if (failure === 'duplicate start') s.input(start);
+    frames(next).forEach(s.input);
+    s.input(failure === 'duplicate start' ? start : 'R' + realmMessage.encode({
+      id: 8, body: { kind: 'HostCall', tool: 'read', index: 0, args: jsonPayload('{}') },
+    }));
+    s.end();
+    assert.deepEqual(f.stored(), frames(old));
+    assert.deepEqual(s.errors, ['unexpected worker reply']);
+  });
+}
+
+for (const failure of ['bad reply', 'send throws']) {
+  test(`broken link (${failure}) releases the last slot and never retries a write`, async () => {
+    let launches = 0;
+    let sends = 0;
+    const start = new SandboxCapacity(1).wrap(events => {
+      launches++;
+      events.line(ready('Opened'));
+      const close = () => events.ended('closed');
+      return {
+        send(line) {
+          sends++;
+          if (launches === 1) {
+            if (failure === 'send throws') throw new Error('broken pipe');
+            events.line('invalid');
+          } else events.line(realmMessage.encode({ id: JSON.parse(line).id, body: { kind: 'Done' } }));
+        },
+        leave: close, kill: close,
+      };
+    });
+    const options = workspaceOptions(tempDirectory('broken-realm'), '');
+    const { workspace } = await RealmClient.open({ ...options, start });
+    try {
+      await assert.rejects(workspace.commitMounts(), /broken pipe|does not parse/);
+      assert.equal(sends, 1);
+      await workspace.commitMounts();
+      assert.equal(sends, 2);
+      assert.equal(launches, 2);
+    } finally {
+      await workspace.terminate();
+    }
+  });
+}

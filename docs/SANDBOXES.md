@@ -59,6 +59,11 @@ HTTP 503. The client retries a failed upgrade twice before sending credentials.
 Provision headroom for bursts. A slow cloud scaling policy can take longer than
 these retries. No request in flight is automatically replayed by the transport.
 
+Stopping a program before dispatch cancels just that program. A second request
+waiting for the same worker can continue. In a named sandbox a queued stop removes
+the program from the shared queue. Once the program has been sent, cancellation
+depends on the executor and the configured grace period (design 7.1).
+
 ## SSH or a single cloud VM
 
 Use a dedicated unprivileged worker account on a trusted macOS or Linux host,
@@ -209,6 +214,12 @@ server's tokens. Keep the model key, worker token and client server token distin
   Placement is recorded. Reopening with the wrong mode or a missing workspace
   fails closed. A new endpoint can resume a remote session. A session fork
   copies the replica with the other databases. Back up the entire stopped session.
+- A private session saves the base layer ID in `session.sqlite`. A local realm
+  verifies it on reopen. A remote session checks it against the replica before
+  connecting. Older sessions save this ID on the first successful workspace open
+  after upgrade. If you see `workspace root changed`, restore the matching session
+  and workspace together. A fork or an older snapshot can share that root ID.
+  This check cannot establish freshness or detect every possible file swap.
 - The worker restores into a fresh private directory and starts the same Node
   permission-confined realm as a local session, with an empty child environment.
   The supervisor observes committed SQLite changes, serializes a consistent image
@@ -222,7 +233,8 @@ server's tokens. Keep the model key, worker token and client server token distin
   The digest detects corruption and the ID checks consistency. Both rely on a
   trusted worker to restore the requested workspace and execute correctly.
 - Later replies must match a dispatched request ID and its expected reply type.
-  Only a running program can send intermediate notices. The agent commits any
+  A program sends `Started` at most once and must do so before any host call.
+  A stop while queued can finish without `Started`. The agent commits any
   verified delta before delivering a matching reply, including a request fault
   since the operation may already have changed the workspace.
 - A lost link fails outstanding requests. Check uncertain side effects before

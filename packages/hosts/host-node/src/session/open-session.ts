@@ -142,6 +142,10 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
   makePrivateDirectory(options.directory);
   holdSessionDirectory(options.directory);
   const store = openSqliteStore(join(options.directory, 'session.sqlite'));
+  const rootKey = 'private-workspace-root';
+  const pinned = store.getValue(rootKey);
+  const root = pinned.kind === 'Some' ? pinned.value : undefined;
+  const established = root !== undefined || store.getActor(MAIN_AGENT).kind === 'Some';
   if (placement.kind === 'Own') {
     const recorded = store.getValue(SANDBOX_KEY);
     if (recorded.kind === 'Some') throw new Error(`this session was made in sandbox "${recorded.value.split(' ')[1] ?? ''}"; open it with --sandbox and --sandboxes`);
@@ -150,7 +154,6 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
     const saved = store.getValue(placementKey);
     const mode = remote ? 'remote-v1' : 'local';
     const workspace = lstatSync(database, { throwIfNoEntry: false });
-    const established = store.getActor(MAIN_AGENT).kind === 'Some';
     if (workspace && !workspace.isFile()) throw new Error('invalid session workspace database');
     if (established && !workspace?.size) throw new Error('the session workspace database is missing or empty');
     // Pre-fleet sessions used the local SQLite schema. Never quietly send
@@ -159,7 +162,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
       throw new Error('private sandbox placement changed, restore the original FWA_SANDBOX_URL setting');
     }
     if (saved.kind === 'None') store.setValue(placementKey, mode);
-  } else if (store.getValue(SANDBOX_KEY).kind === 'None' && store.getActor(MAIN_AGENT).kind === 'Some') {
+  } else if (store.getValue(SANDBOX_KEY).kind === 'None' && established) {
     // Said before the sandbox is asked anything, so a session that does not belong there is not made one of its members.
     throw new Error('this session was made with a sandbox of its own; open it without --sandbox');
   }
@@ -192,11 +195,22 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
 
   const openWorkspace = (prelude: () => string, log: Observer): Promise<OpenedRealm> => {
     if (placement.kind === 'Own') {
+      // Bind both local files and remote replicas to this session before
+      // installing mounts. The session store survives a swapped workspace.
+      const pin = async (opened: OpenedRealm) => {
+        try {
+          if (root === undefined) store.setValue(rootKey, opened.root);
+          return opened;
+        } catch (error) {
+          await opened.workspace.terminate();
+          throw error;
+        }
+      };
       if (remote && fleet) {
         return import('../sandbox/sandbox-client.ts').then(({ sandboxSettingsOf }) => RealmClient.open({
-          start: capacity.wrap(fleet.remoteStarter(remote, database, sandboxSettingsOf(config), store.getActor(MAIN_AGENT).kind === 'Some')),
+          start: capacity.wrap(fleet.remoteStarter(remote, database, sandboxSettingsOf(config), established, root)),
           prelude, hardKillGraceMs: config.processKillGraceMs, idleMs, log,
-        }));
+        })).then(pin);
       }
       return NodeWorkspace.open({
         idleMs, capacity,
@@ -208,10 +222,11 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
           chunking: config.filesystem.chunking,
           workingDirectory: config.workingDirectory,
         }),
+        ...(established ? { recovery: root === undefined ? { kind: 'Reopen' } : { kind: 'Match', root } } : {}),
         prelude,
         hardKillGraceMs: config.processKillGraceMs,
         log,
-      });
+      }).then(pin);
     }
     const sandbox = placement.sandbox;
     if (named.kind === 'None' || notices.kind === 'None' || tokens.kind === 'None') throw new Error('the sandbox client was not loaded');

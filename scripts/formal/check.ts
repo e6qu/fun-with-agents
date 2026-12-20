@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { checkLean } from './check-lean.ts';
+import { observeCancellations } from './cancel/observe.ts';
 import { observeHalts } from './halt/observe.ts';
 import { observeModels } from './model/observe.ts';
 import { observeReplicas } from './replica/observe.ts';
@@ -18,6 +19,7 @@ const { windows, traces, writes } = observe(work, verbose);
 const halts = observeHalts(work, verbose);
 const models = observeModels(work, verbose);
 const replicas = observeReplicas(work, verbose);
+const cancellations = await observeCancellations(work, verbose);
 
 function toolsJar() {
   const version = '1.8.0';
@@ -136,9 +138,18 @@ function checkReplicas(jar: string) {
   reject('!.rejected = @ + 1', '!.rejected = @', 'Acknowledgement');
 }
 
+function checkCancellation(jar: string) {
+  const { reject } = tlc(jar, 'cancel', cancellations, 'Dispatch Completion', 19);
+  reject('IF x.result = 0', 'IF x.result <= 2', 'Dispatch');
+  reject('!.kills = @ + 1', '!.kills = @', 'Dispatch');
+  reject('!.peer = 1', '!.peer = 2', 'Completion');
+  reject('!.stop = 1, !.result = 2', '!.stop = 1, !.result = 0', 'Completion');
+}
+
 checkLean(work, windows, writes, halts.prefixes, models.charges);
 const jar = toolsJar();
 checkWrites(jar);
 checkHalts(jar);
 checkModels(jar);
 checkReplicas(jar);
+checkCancellation(jar);

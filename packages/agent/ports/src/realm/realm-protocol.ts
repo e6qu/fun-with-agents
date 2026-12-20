@@ -149,3 +149,22 @@ export const realmMessage: Codec<RealmMessage> = fields<RealmMessage>({
     Fault: { detail: string },
   }),
 });
+
+// Validate the sequence as well as each message's shape. A queued program
+// may be cancelled before Started. A running one can make many host calls.
+export type ReplyPhase = RealmRequestBody['kind'] | 'Running';
+
+const expected: Record<RealmRequestBody['kind'], RealmMessageBody['kind']> = {
+  Fs: 'FsDone', SharedTree: 'SharedTreeDone', Exec: 'ProcessDone', HostReturn: 'Done', Kill: 'Done',
+  InstallWheel: 'WheelDone', Git: 'GitDone', Npm: 'NpmDone', StageMounts: 'Done', StageFiles: 'Done',
+  CommitMounts: 'Done', MountOverlays: 'Overlays',
+};
+
+export function realmReply(phase: ReplyPhase, body: RealmMessageBody): 'Invalid' | 'More' | 'Final' {
+  if (body.kind === 'Fault') return 'Final';
+  if (body.kind === 'Started') return phase === 'Exec' ? 'More' : 'Invalid';
+  if (body.kind === 'HostCall') return phase === 'Running' ? 'More' : 'Invalid';
+  if (phase === 'Running') return body.kind === 'ProcessDone' ? 'Final' : 'Invalid';
+  if (phase === 'Exec' && body.kind === 'ProcessDone' && body.end.kind !== 'Killed') return 'Invalid';
+  return body.kind === expected[phase] ? 'Final' : 'Invalid';
+}

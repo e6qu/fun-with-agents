@@ -45,3 +45,8 @@ export const realmOptions: Codec<RealmOptions> = fields<RealmOptions>({
   workspaceMount: string,
 });
 
+
+// Passed separately from the public RealmOptions so an existing host can
+// keep its initial open settings and tighten the requirement on each wake.
+export type RealmRecovery = { readonly kind: 'Reopen' } | { readonly kind: 'Match'; readonly root: string };
+export const realmRecovery = tagged<RealmRecovery, 'kind'>('kind', { Reopen: {}, Match: { root: string } });
