@@ -18,8 +18,8 @@ export function workerServer(token: string, capacity: number) {
   });
   server.on('upgrade', (request, socket: Socket, head) => {
     socket.on('error', () => socket.destroy());
-    if (request.url !== '/realm' || request.headers.origin) return socket.destroy();
-    if (connections.size >= capacity) return socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+    if (request.url !== '/realm' || request.headers.origin) return void socket.destroy();
+    if (connections.size >= capacity) return void socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
     connections.add(socket);
     socket.once('close', () => connections.delete(socket));
     acceptWebSocket(request, socket, head, {
