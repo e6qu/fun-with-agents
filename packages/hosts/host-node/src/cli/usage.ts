@@ -82,7 +82,9 @@ name is 1 to 64 letters, digits, "-" and "_", starting with a letter or digit.
 Each takes --sandbox <name> --sandboxes <directory> (both, or neither) for a
 session whose programs run in a named sandbox, shared with the other sessions
 allocated to it; without them a session has a sandbox of its own. A session
-stays in the sandbox it was made in. Each also takes --trace, which writes
+stays in the sandbox it was made in. On Node set FWA_SANDBOX_URL to ssh://alias
+or wss://host/realm for private remote sessions (see docs/SANDBOXES.md).
+Each also takes --trace, which writes
 each signal the session keeps (a log, a span, a metric) to standard error as a
 line of JSON, as well as to its signal files; without it, only warnings and
 errors are shown there.

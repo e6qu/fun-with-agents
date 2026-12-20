@@ -19,6 +19,9 @@ or a scripted demo agent with no key.
   sandbox on a copy-on-write SQLite filesystem. Its only way to the network is the egress proxy,
   which applies per-role rules and budgets and is the only place secrets are attached. See [the
   sandbox](docs/HARNESS.md#the-sandbox) and [the egress proxy](docs/DESIGN.md#24-egress-proxy).
+- **Private compute per conversation.** Release idle sandboxes and resume locally,
+  through SSH or on managed workers in AWS, Google Cloud or Azure. See the
+  [sandbox and inference deployment guide](docs/SANDBOXES.md).
 - **A pure core.** Every decision is a function of the event log, so a session can be replayed,
   rewound and recovered after a crash. Agents, subagents and workflows are crash-only actors with
   durable mailboxes. See [how the code works](docs/ARCHITECTURE.md).

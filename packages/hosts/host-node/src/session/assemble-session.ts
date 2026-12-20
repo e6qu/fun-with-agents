@@ -411,46 +411,39 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
       mounts,
       () => makeDirectories(opened.workspace, opened.root, config),
     );
-  } catch (cause) {
-    // Nothing else holds the realm yet, and a caller that is refused a session has nothing to close.
-    await opened.workspace.terminate();
-    throw cause;
-  }
+    const sitePackages = WorkspacePath.parse(SITE_PACKAGES);
+    if (!sitePackages.ok) throw new Error('the site-packages directory is not a workspace path');
+    const packagesPort = createWheelInstaller({ lock: readLock, compiled: options.profile.compiledPython, baseUrl: config.pythonWheels.baseUrl, index: config.pythonWheels.index, workspace: opened.workspace, sitePackages: sitePackages.value, workspaceMount: config.workingDirectory });
 
-  const sitePackages = WorkspacePath.parse(SITE_PACKAGES);
-  if (!sitePackages.ok) throw new Error('the site-packages directory is not a workspace path');
-  const packagesPort = createWheelInstaller({ lock: readLock, compiled: options.profile.compiledPython, baseUrl: config.pythonWheels.baseUrl, index: config.pythonWheels.index, workspace: opened.workspace, sitePackages: sitePackages.value, workspaceMount: config.workingDirectory });
-
-  const running = new Session({
-    config,
-    identity,
-    session: session.value,
-    store,
-    timers,
-    telemetry: options.telemetry,
-    traces,
-    workspace: opened.workspace,
-    hooks,
-    // 27.2: each decision service is asked through the same proxy as everything else, as its own role.
-    decisions: new Map(config.decisions.kind === 'On' ? config.decisions.services.map((service) => [service.name, decisionsFor(egress, service)] as const) : []),
-    egress,
-    providers: options.providers,
-    tools,
-    callableFromCode: callable.map((descriptor) => descriptor.name),
-    packages: packagesPort,
-    facts,
-    manifest: summariseManifest(manifest),
-    sources: manifest.source.files,
-    evaluation: options.evaluation,
-    initialLayer: opened.root,
-    notify: options.notify,
-  });
-  try {
+    const running = new Session({
+      config,
+      identity,
+      session: session.value,
+      store,
+      timers,
+      telemetry: options.telemetry,
+      traces,
+      workspace: opened.workspace,
+      hooks,
+      // 27.2: each decision service is asked through the same proxy as everything else, as its own role.
+      decisions: new Map(config.decisions.kind === 'On' ? config.decisions.services.map((service) => [service.name, decisionsFor(egress, service)] as const) : []),
+      egress,
+      providers: options.providers,
+      tools,
+      callableFromCode: callable.map((descriptor) => descriptor.name),
+      packages: packagesPort,
+      facts,
+      manifest: summariseManifest(manifest),
+      sources: manifest.source.files,
+      evaluation: options.evaluation,
+      initialLayer: opened.root,
+      notify: options.notify,
+    });
     running.start();
+    return { session: running, workspace: opened.workspace, config };
   } catch (cause) {
-    // A log that cannot be recovered (K7 counts the attempts) leaves no session to close the realm.
+    // Includes mount failures, provider validation in the constructor and recovery.
     await opened.workspace.terminate();
     throw cause;
   }
-  return { session: running, workspace: opened.workspace, config };
 }

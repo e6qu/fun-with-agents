@@ -44,6 +44,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
       - run: pnpm run lint
+      - name: Restore a workspace across two container connections
+        run: bash scripts/test-sandbox-image.sh
       - name: Fetch the wheels the Python tests install
         run: FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels" bash scripts/fetch-test-wheels.sh
       - name: Check that the committed QuickJS binary matches its pin

@@ -1,0 +1,227 @@
+# Scaling private conversation sandboxes
+
+The Node agent can run on a laptop or server. Give each conversation a session
+directory. Each private session has its own files, layers and confined process.
+A worker can serve successive conversations without sharing a working tree.
+The agent retains its log, workspace replica, policy, model credentials and egress
+proxy. The model provider and worker location are independent choices.
+
+## Rollout plan
+
+1. Start locally with two disposable sessions. Set the agent limit from the memory
+   available for active sandboxes. Exercise a long program and an idle restart.
+2. Install a matching worker build on an SSH host or run the container smoke test.
+   Check restart and recovery with a scratch project before sending private files.
+3. Put workers behind private TLS ingress. Start with one realm per container.
+   Set CPU, memory, scratch space, request timeouts and replica bounds, then run
+   the scaling plan against a dedicated service. Increase capacity only after
+   measuring peak memory, cold starts, transfer time and rejected connections.
+4. Send new sessions to that endpoint. Drain old connections before rolling
+   out a different build. Keep the previous worker image and agent backup until
+   the replacement passes the recovery test.
+
+## Local agent and local compute
+
+Use the [Node installation](USAGE.md) on macOS or Linux. Private sessions are the
+default. Supply the model credentials on the agent machine. For multiple conversations
+use a different session name for each, or start the sessions server.
+
+```sh
+export FWA_SANDBOX_LIMIT=8 FWA_SANDBOX_IDLE_MS=60000
+export FWA_TOKEN="$(openssl rand -hex 32)"
+fwa serve --sessions --dir ./sessions --config config.json \
+  --listen 127.0.0.1:8080 --token-env FWA_TOKEN --follow-queue 10000
+```
+
+| Setting | Default | Scope |
+|---|---|---|
+| `FWA_SANDBOX_URL` | unset, local child | Agent. `ssh://alias` or `wss://host/realm` enables remote compute |
+| `FWA_SANDBOX_LIMIT` | 16 | Active and starting private realms per agent host, 1–1024 |
+| `FWA_SANDBOX_IDLE_MS` | 60000 | Private idle time after readiness or the last completed request, 100–86400000 ms |
+| `FWA_SANDBOX_TOKEN` | required for WebSocket | Separate shared worker credential, 32–256 token characters. Generate 32 random bytes in hex |
+| `FWA_SANDBOX_CAPACITY` | 1 | Connections per WebSocket worker process, 1–1024, including handshakes |
+| `FWA_SANDBOX_BIND`, `PORT` | 127.0.0.1, 8080 | Worker listener. The container binds to 0.0.0.0 |
+
+The same settings work for `fwa run`, `fwa serve` and `fwa mcp`. Embedders pass
+them in `openNodeSession`'s `environment` and share that object across sessions
+to share the limit. Set it before opening the first session. Unset the URL to
+use local compute. `--local` selects local **inference** separately. Deno continues
+to use local realms. Named sandboxes remain an explicit choice for sharing
+and cannot be combined with remote placement.
+
+The first open prepares the workspace. Idle compute drops to zero even with a
+browser tab connected. A pending request, including a program waiting for a host
+tool, keeps its realm alive. Concurrent requests after idle share one start.
+At capacity the agent returns an error. A full worker refuses the upgrade with
+HTTP 503. The client retries a failed upgrade twice before sending credentials.
+Provision headroom for bursts. A slow cloud scaling policy can take longer than
+these retries. No request in flight is automatically replayed by the transport.
+
+## SSH or a single cloud VM
+
+Use a dedicated unprivileged worker account on a trusted macOS or Linux host,
+including EC2, Compute Engine or Azure VMs. Install the same checkout and Node
+version as the agent (CI uses 26.15.0), then `pnpm install --frozen-lockfile`.
+Install this executable as `fwa-sandbox-worker` on the remote noninteractive
+PATH, adjusting the two absolute paths. Keep the checkout read-only to the worker.
+
+```sh
+#!/bin/sh
+cd /opt/fwa || exit 1
+exec /usr/local/bin/node scripts/sandbox-worker.ts --stdio
+```
+
+Set the user, host, port and key in the agent machine's SSH config. Verify the
+server host key independently and provision known_hosts before running unattended.
+Restrict the account's key to the worker command and disable forwarding and PTYs.
+Keep login output off stdout. The client runs OpenSSH in batch mode, requires host
+key checking, disables forwarding and uses the fixed command above.
+
+```sh
+export FWA_SANDBOX_URL=ssh://worker-east
+node scripts/with-temp.ts node scripts/smoke-sandbox.ts
+fwa run --dir ./sessions/one --config config.json "Create and test hello.py"
+```
+
+Each connection starts one worker. On a shared SSH machine also set OS resource
+limits and a per-account session limit. The agent-side limit applies to one agent
+host. Use a managed VM group and a WebSocket endpoint below to scale machine count.
+
+## Containers and VM groups
+
+Build the image from the repository root on the target architecture. Publish it
+to your private registry and use the same immutable digest across replicas.
+Run `bash scripts/test-sandbox-image.sh` to exercise two real connections locally.
+
+```sh
+docker build -f scripts/sandbox.Dockerfile -t fwa-worker .
+export FWA_SANDBOX_TOKEN="$(openssl rand -hex 32)"
+docker run --rm --read-only --tmpfs /tmp:rw,nosuid,nodev,size=1g --cap-drop ALL \
+  -p 127.0.0.1:8181:8080 -e FWA_SANDBOX_TOKEN fwa-worker
+```
+
+For a local test, share the token with the agent and use
+`ws://127.0.0.1:8181/realm`. Plaintext is accepted only on numeric loopback.
+For a cloud deployment supply the token from the platform secret manager,
+restrict ingress to agent networks, terminate TLS at the ingress and forward
+HTTP/1.1 upgrades on `/realm`. The HTTP health check is `GET /health`. The worker
+authenticates the first WebSocket message before accepting workspace data.
+An ingress requiring its own HTTP Authorization header needs a trusted gateway
+or tunnel that supplies it. Keep the worker away from cloud management credentials,
+host mounts, Docker sockets and other tenants. Treat it as trusted with every
+file in the workspace, including deleted data retained in database pages.
+
+| Platform | Dedicated deployment target and scaling signal |
+|---|---|
+| AWS ECS | Run the image as a service on Fargate or EC2, inject the worker token via task secrets and route the service through an [Application Load Balancer](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-listeners.html). Use HTTP/1.1 targets on port 8080. [Service scaling](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html) targets 55% CPU and memory. |
+| Google Cloud Run | Deploy the image as a [WebSocket service](https://cloud.google.com/run/docs/triggering/websockets) with internal ingress and a secret environment reference. The plan selects one concurrent request per instance, HTTP/1.1 and the 3600 second request timeout. A connection can end at this limit even during a program. |
+| Azure Container Apps (ACA) | Deploy the image with [internal HTTP ingress](https://learn.microsoft.com/en-us/azure/container-apps/ingress-overview), port 8080 and a secret reference. Use a single active revision. The [HTTP rule](https://learn.microsoft.com/en-us/azure/container-apps/scale-app) targets one concurrent request per replica. |
+| AWS EC2 | Install the image in a launch template behind an ALB. An [Auto Scaling group](https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html) targets 55% CPU. |
+| Google Compute Engine | Use a regional [managed instance group](https://cloud.google.com/compute/docs/autoscaler/scaling-cpu) behind an HTTPS load balancer, with a template starting the container. Target 55% CPU. |
+| Azure VMs | Use a VM scale set behind an HTTPS gateway. The [Azure Monitor profile](https://learn.microsoft.com/en-us/rest/api/monitor/autoscale-settings/create-or-update?view=rest-monitor-2022-10-01) adds a VM above 55% average CPU over five minutes and removes one below 25% over fifteen minutes. |
+
+Set `FWA_SANDBOX_URL=wss://workers.example.org/realm` on the agent and run
+the smoke command above. It sends a disposable session including the build's
+`/self` mount, writes a file, disconnects, reopens and checks the contents.
+
+### Apply a scaling plan
+
+Use existing dedicated services, load balancers, registries and network policies.
+The [planner](../scripts/scale-sandboxes.ts) configures their autoscaling.
+It never creates networks, supplies secrets or grants access. Save **one** line
+as `fleet.json` with your resource names, region and limits.
+
+```jsonl
+{"kind":"ecs","cluster":"agents","name":"workers","region":"us-east-1","min":1,"max":8}
+{"kind":"ec2","name":"worker-group","region":"us-east-1","min":1,"max":8}
+{"kind":"run","project":"my-project","name":"workers","region":"us-central1","min":0,"max":8}
+{"kind":"gce","project":"my-project","name":"worker-group","region":"us-central1","min":1,"max":8}
+{"kind":"aca","subscription":"SUBSCRIPTION-ID","group":"agents","name":"workers","region":"eastus","min":0,"max":8}
+{"kind":"vmss","subscription":"SUBSCRIPTION-ID","group":"agents","name":"workers","region":"eastus","min":1,"max":8}
+```
+
+```sh
+node scripts/scale-sandboxes.ts fleet.json
+node scripts/scale-sandboxes.ts fleet.json --apply
+```
+
+The first command prints argument arrays offline. The second runs the AWS CLI v2,
+gcloud or Azure CLI in the operator's current account. ACA uses the resource group's
+app location. Use explicit cloud profiles or service identities with scoped permissions.
+Record existing policies before applying. This changes live limits, may create revisions
+or replace policies, and can incur charges. Multiple calls are sequential and can
+partially succeed. Inspect the provider's state after an error. Reapply the previous
+plan or restore the original settings to roll back. Scale-to-zero is available in
+the Run and ACA plans. A CPU threshold does not measure waiting connections.
+Set enough minimum capacity for low-CPU traffic, monitor refusals and tune the
+provider policies for your workload.
+
+### Local cloud tests
+
+`bash scripts/test-sandbox-aws.sh` starts a disposable
+[sockerless-cloud](https://github.com/e6qu/sockerless-cloud) AWS simulator with
+the process runtime on a random loopback port. It creates simulator resources,
+applies both AWS plans through the real CLI and verifies the bounds and policies.
+It uses fake credentials and no host Docker socket. The optional argument selects
+a compatible local image, such as a pinned [Floci](https://github.com/floci-io/floci)
+AWS emulator with the required ECS and Auto Scaling APIs. This checks control
+plane requests. It does not measure real scaling latency or start cloud VMs.
+
+## Cloud inference on the agent
+
+Start with the model JSON in [USAGE.md](USAGE.md#model-sources). Replace
+`provider`, `model`, `baseUrl` and the prices. Use the actual model's input,
+output and cache prices. Generate a complete policy using the variable **name**,
+then supply its value to the agent only. The built-in proxy binds each credential
+to the exact POST endpoint. Use models with tool calling and usage reporting.
+
+| Provider | Example base URL and model | Authentication |
+|---|---|---|
+| [Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html) | `https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1` and a supported model ID such as `openai.gpt-oss-120b-1:0` | A Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK`. This adapter does not sign SigV4 requests. |
+| [Vertex AI](https://docs.cloud.google.com/gemini/platform/models/migrate/openai/auth-and-credentials) | `https://aiplatform.googleapis.com/v1/projects/PROJECT/locations/global/endpoints/openapi` and `google/MODEL-ID` | OAuth access token for a principal with inference permission on the project |
+| [Azure OpenAI / Foundry](https://learn.microsoft.com/en-us/azure/foundry/openai/latest) | `https://RESOURCE.openai.azure.com/openai/v1` with the lowercase resource hostname and your deployment name | Resource API key or Entra bearer token |
+
+```sh
+node scripts/model-config.ts bedrock.json AWS_BEARER_TOKEN_BEDROCK bearer > bedrock.config.json
+node scripts/model-config.ts vertex.json VERTEX_ACCESS_TOKEN bearer > vertex.config.json
+node scripts/model-config.ts azure.json AZURE_OPENAI_API_KEY api-key > azure.config.json
+node scripts/model-config.ts azure.json AZURE_ACCESS_TOKEN bearer > entra.config.json
+
+export VERTEX_ACCESS_TOKEN="$(gcloud auth print-access-token)"
+export AZURE_ACCESS_TOKEN="$(az account get-access-token --resource https://cognitiveservices.azure.com/ --query accessToken -o tsv)"
+fwa policy --config vertex.config.json
+fwa run --config vertex.config.json --dir ./sessions/vertex "Write hello.py and run it."
+```
+
+Run only the commands for the chosen provider. OAuth tokens expire. For unattended
+operation use a launcher that renews credentials before reopening the session, or
+an authenticated proxy that refreshes upstream credentials. The process reads its
+own environment. Changing a parent shell's variables cannot rotate a running
+server's tokens. Keep the model key, worker token and client server token distinct.
+
+## Recovery and operational limits
+
+- The agent keeps one authoritative replica per remote session under
+  `workspace/workspace.sqlite`. It uses a different schema from a local realm.
+  Placement is recorded. Reopening with the wrong mode or a missing workspace
+  fails closed. A new endpoint can resume a remote session. A session fork
+  copies the replica with the other databases. Back up the entire stopped session.
+- The worker restores into a fresh private directory and starts the same Node
+  permission-confined realm as a local session, with an empty child environment.
+  The supervisor observes committed SQLite changes, serializes a consistent image
+  and transmits changed 64 KiB blocks. The agent checks ordered indices, lengths
+  and a SHA-256 manifest and commits the delta atomically before handing a reply
+  to the workspace client. The digest detects corruption. The worker is trusted
+  to execute correctly. A partial delta rolls back on disconnect.
+- A lost link fails outstanding requests. Check uncertain side effects before
+  retrying. The next workspace request restores from the last local commit.
+  A worker can lose unreplicated writes. There is no guarantee of exactly-once
+  external effects. Budget for a full image upload on each wake and a full
+  in-memory scan after changes. Remote limits are 256 MiB per workspace image
+  and 64 MiB per frame. Use local compute for larger workspaces.
+- The worker removes scratch space on disconnect and kills abandoned realms
+  after 90 seconds without traffic. The agent sends a heartbeat every 20 seconds.
+  Use ephemeral local scratch, set OS or container quotas and arrange cleanup
+  after a supervisor crash. A private session can keep its agent-side state and
+  SQLite connections while the sandbox is asleep. Scaling compute does not
+  provide high availability for the agent host.

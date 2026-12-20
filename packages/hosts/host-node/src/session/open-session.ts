@@ -7,7 +7,7 @@
 // A session's programs run in a sandbox of its own, a realm it starts and
 // ends, or in a named sandbox that other sessions may share (section 28).
 
-import { mkdirSync } from 'node:fs';
+import { lstatSync, mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
@@ -29,6 +29,7 @@ import { NodeWorkspace } from '../realm/node-workspace.ts';
 import { realmOptionsFor } from '../realm/realm-files.ts';
 import { nodeTimers } from './ports.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
+import { capacityFor } from '../sandbox/fleet/capacity.ts';
 import type { Joined, NamedSandbox } from '../sandbox/sandbox-client.ts';
 import { readSelfSources, repoRoot } from './self-sources.ts';
 import { holdSessionDirectory } from './session-lock.ts';
@@ -125,6 +126,19 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
   // A browser's configuration names two origins and where its keys are; neither means anything here.
   if (config.browser.kind !== 'NoBrowser') throw new Error('this configuration is for the browser host (browser.kind is "Browser"); on this host it must be "NoBrowser"');
 
+  const capacity = capacityFor(options.environment);
+  const address = options.environment['FWA_SANDBOX_URL'];
+  const idleMs = Number(options.environment['FWA_SANDBOX_IDLE_MS'] ?? 60_000);
+  if (!Number.isSafeInteger(idleMs) || idleMs < 100 || idleMs > 86_400_000) throw new Error('FWA_SANDBOX_IDLE_MS must be 100 to 86400000');
+  if (address !== undefined && (placement.kind !== 'Own' || options.host.name !== 'node')) {
+    throw new Error('remote sandboxes require a private Node session');
+  }
+  if (address && config.secrets.names.some(source => source.variable === 'FWA_SANDBOX_TOKEN')) {
+    throw new Error('FWA_SANDBOX_TOKEN is reserved for worker authentication');
+  }
+  const fleet = address === undefined ? undefined : await import('../sandbox/fleet/client.ts');
+  const remote = address === undefined ? undefined : fleet?.transport(address, options.environment['FWA_SANDBOX_TOKEN']);
+  const database = join(options.directory, 'workspace', 'workspace.sqlite');
   makePrivateDirectory(options.directory);
   holdSessionDirectory(options.directory);
   const store = openSqliteStore(join(options.directory, 'session.sqlite'));
@@ -132,6 +146,19 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
     const recorded = store.getValue(SANDBOX_KEY);
     if (recorded.kind === 'Some') throw new Error(`this session was made in sandbox "${recorded.value.split(' ')[1] ?? ''}"; open it with --sandbox and --sandboxes`);
     makePrivateDirectory(join(options.directory, 'workspace'));
+    const placementKey = 'private-workspace';
+    const saved = store.getValue(placementKey);
+    const mode = remote ? 'remote-v1' : 'local';
+    const workspace = lstatSync(database, { throwIfNoEntry: false });
+    const established = store.getActor(MAIN_AGENT).kind === 'Some';
+    if (workspace && !workspace.isFile()) throw new Error('invalid session workspace database');
+    if (established && !workspace?.size) throw new Error('the session workspace database is missing or empty');
+    // Pre-fleet sessions used the local SQLite schema. Never quietly send
+    // an existing local workspace off-host or start over with an empty one.
+    if (saved.kind === 'Some' ? saved.value !== mode : remote && (workspace || established)) {
+      throw new Error('private sandbox placement changed, restore the original FWA_SANDBOX_URL setting');
+    }
+    if (saved.kind === 'None') store.setValue(placementKey, mode);
   } else if (store.getValue(SANDBOX_KEY).kind === 'None' && store.getActor(MAIN_AGENT).kind === 'Some') {
     // Said before the sandbox is asked anything, so a session that does not belong there is not made one of its members.
     throw new Error('this session was made with a sandbox of its own; open it without --sandbox');
@@ -165,9 +192,16 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
 
   const openWorkspace = (prelude: () => string, log: Observer): Promise<OpenedRealm> => {
     if (placement.kind === 'Own') {
+      if (remote && fleet) {
+        return import('../sandbox/sandbox-client.ts').then(({ sandboxSettingsOf }) => RealmClient.open({
+          start: capacity.wrap(fleet.remoteStarter(remote, database, sandboxSettingsOf(config), store.getActor(MAIN_AGENT).kind === 'Some')),
+          prelude, hardKillGraceMs: config.processKillGraceMs, idleMs, log,
+        }));
+      }
       return NodeWorkspace.open({
+        idleMs, capacity,
         host: options.host,
-        realm: realmOptionsFor(join(options.directory, 'workspace', 'workspace.sqlite'), {
+        realm: realmOptionsFor(database, {
           pageCacheBytes: config.filesystem.pageCacheBytes,
           maxFileBytes: config.filesystem.maxFileBytes,
           maxLayerDepth: config.filesystem.maxLayerDepth,

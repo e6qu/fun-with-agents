@@ -1,0 +1,8 @@
+**
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!packages/*/*/package.json
+!packages/*/*/src/**/*.ts
+!packages/sandbox/wasm-tools/dist/*.wasm
+!scripts/sandbox-worker.ts

@@ -8,16 +8,19 @@
 
 import { spawn } from 'node:child_process';
 import { RealmClient } from '@fwa/runtime';
-import type { Observer, OpenedRealm, RealmLinkEvents } from '@fwa/runtime';
+import type { Observer, OpenedRealm, RealmLinkEvents, StartRealm } from '@fwa/runtime';
 import { onLines } from './lines.ts';
 import { endOrphanedRealm } from './realm-lock.ts';
 import { realmOptions } from './realm-options.ts';
 import type { RealmOptions } from './realm-options.ts';
+import type { SandboxCapacity } from '../sandbox/fleet/capacity.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 
 export interface NodeWorkspaceOptions {
   /** The runtime the agent runs on. It says how a realm is started confined. */
   readonly host: RuntimeHost;
+  readonly idleMs?: number;
+  readonly capacity?: SandboxCapacity;
   readonly realm: RealmOptions;
   /** Returns the script that defines a program's `tools` object (section 10). */
   readonly prelude: () => string;
@@ -79,15 +82,16 @@ export function startRealmProcess(host: RuntimeHost, realm: RealmOptions, events
 export const NodeWorkspace = {
   /** Starts the realm and waits until it reports that it is contained and ready. */
   open(options: NodeWorkspaceOptions): Promise<Opened> {
+    const start: StartRealm = events => {
+      const realm = startRealmProcess(options.host, options.realm, events, options.log);
+      return { send: realm.send, kill: realm.kill, leave: realm.kill };
+    };
     return RealmClient.open({
       prelude: options.prelude,
+      ...(options.idleMs === undefined ? {} : { idleMs: options.idleMs }),
       hardKillGraceMs: options.hardKillGraceMs,
       log: options.log,
-      start: (events) => {
-        const realm = startRealmProcess(options.host, options.realm, events, options.log);
-        // The realm is this session's own sandbox: leaving it is ending it.
-        return { send: realm.send, kill: realm.kill, leave: realm.kill };
-      },
+      start: options.capacity?.wrap(start) ?? start,
     });
   },
 };
