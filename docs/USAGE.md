@@ -177,7 +177,14 @@ For example, to switch the example to Kimi Code, set `provider` to `kimi`, set `
 - These settings select upstream APIs for the agent. The separate `fwa egress serve` command
   still exposes its two fixed routes for external clients.
 
+For runnable authentication examples see [cloud inference](SANDBOXES.md#cloud-inference-on-the-agent).
+
 ## Running a session
+
+On Node, private sandboxes sleep after a minute of inactivity and wake on demand.
+[Scaling private sandboxes](SANDBOXES.md) covers capacity, remote hosts over SSH,
+ECS, Cloud Run, Azure Container Apps and VM groups. Set placement before creating
+the session. Model selection is independent of sandbox placement.
 
 ```bash
 ANTHROPIC_API_KEY=... fwa run --config examples/config.claude.json --dir ./session "Write hello.py and run it."

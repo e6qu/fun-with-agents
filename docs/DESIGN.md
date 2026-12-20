@@ -253,7 +253,7 @@ once the component it measures exists; the measurements are in
 
 | ID | Requirement |
 |---|---|
-| E1 | The egress proxy is the only component that opens connections to the outside. The workspace realm has no network, and the agent's own code has no other client. In the browser's `relay` mode the proxy runs on the relay server, and the browser's single permitted connection is to it. |
+| E1 | All agent-directed external traffic goes through the egress proxy. The workspace realm has no network. A Node host may carry its private realm protocol over a dedicated operator-configured link (28.10). In the browser's `relay` mode the proxy runs on the relay server, and the browser's single permitted connection is to it. |
 | E2 | Default deny. A request is sent only if a rule allows its role, scheme, exact host, method and path prefix. HTTPS only. |
 | E3 | Every redirect is checked against the rules as a new request. |
 | E4 | Only the egress proxy's code reads secret values. The model, the core, the event log and the sandbox never hold one. One exception is configured, never assumed: a token the proxy mints, which lives at most an hour, may be handed out to the roles the configuration names (24.3). A stored secret is never handed out. Where the host allows, the store is also isolated from the rest of the agent (24.4). |
@@ -4294,6 +4294,26 @@ and nothing is built for them:
 - **Cloudflare.** A named sandbox would be a Durable Object of its own holding the
   workspace facet, which each session's agent object reaches over RPC with the same
   frames; the account's bindings take the socket's place as the boundary.
+
+### 28.10 Private worker placement
+
+Each private Node conversation owns its workspace. Its agent host starts a realm
+locally, over a batch SSH command or through a worker service. Only the operator
+selects that transport. The address, worker identity and scaling commands are
+outside the tool catalogue. A remote worker belongs to the same trust domain as
+a local workspace operator. The supervisor can read the entire workspace.
+Confinement still applies to every program and all model calls stay on the agent
+host. A remote session cannot silently fall back to local placement.
+
+A worker connection carries one realm. Idle release waits for an empty request
+map. A new request reopens the same database. For remote placement the S4
+commit point is the agent-side SQLite transaction recording a complete,
+verified workspace delta. The worker's temporary file is disposable. Each
+reply follows replication of the corresponding committed changes. If a link
+fails the workspace client fails outstanding work, preserving the existing
+unknown-outcome rule for interrupted effects. There is no shared SQLite file
+across machines. See [deployment and bounds](SANDBOXES.md).
+
 
 ## 29. Modularity and interoperability (I1 to I6, D53, D54)
 

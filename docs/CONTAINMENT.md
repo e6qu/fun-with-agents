@@ -161,3 +161,12 @@ directory is checked to be that user's alone (mode 0700) before it is used.
 - **The operator's grants.** A tool, a destination or a secret the configuration grants is used as
   granted. `git_push` will not move a branch it did not create, but a repository the egress rules
   allow and the credential may write is written.
+
+## Remote private realms on Node
+
+The [worker supervisor](../packages/hosts/host-node/src/sandbox/fleet/worker.ts)
+runs the same permission-confined Node child as a local session. The supervisor
+has its own authenticated channel, scratch directory and SQLite reader. Trust
+the operator with workspace contents and execution integrity. A worker does
+not need model credentials. Use the [deployment guidance](SANDBOXES.md) for
+TLS, key separation, quotas, placement and the remote commit boundary.

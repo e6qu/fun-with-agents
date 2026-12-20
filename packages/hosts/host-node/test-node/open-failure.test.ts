@@ -40,3 +40,12 @@ test('3.8, K1: a session whose opening fails after its realm was started leaves 
   while (children() > before && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(children(), before, 'the realm started for the session is still running');
 });
+
+test('a provider mismatch at session construction releases the sandbox slot', async () => {
+  const environment = { ...ENVIRONMENT, FWA_SANDBOX_LIMIT: '1' };
+  const config = exampleConfig(DEFAULT_EXAMPLE);
+  const mismatch = { ...scriptedProvider('anthropic', []).provider, name: 'openai' as const };
+  await assert.rejects(open(tempDirectory('missing-provider'), config, mismatch, undefined, environment), /no adapter/);
+  const opened = await open(tempDirectory('after-refusal'), config, scriptedProvider('anthropic', []).provider, undefined, environment);
+  await opened.workspace.terminate();
+});

@@ -45,6 +45,8 @@ export type StartRealm = (events: RealmLinkEvents) => RealmLink;
 
 export interface RealmClientOptions {
   readonly start: StartRealm;
+  /** Private realms can release compute between requests. Their database outlives the link. */
+  readonly idleMs?: number;
   /** Returns the script that defines a program's `tools` object (section 10). */
   readonly prelude: () => string;
   /** How long past its time limit a program may run before the realm is killed. */
@@ -109,6 +111,18 @@ export class RealmClient implements Workspace {
       const waiting = new Map<number, Waiting>();
       const onEnd: (() => void)[] = [];
       const held: { realm: Realm | undefined } = { realm: undefined };
+      let idle: ReturnType<typeof setTimeout> | undefined;
+      const armIdle = (): void => {
+        if (options.idleMs === undefined || waiting.size) return;
+        clearTimeout(idle);
+        idle = setTimeout(() => {
+          const realm = held.realm;
+          if (!realm?.alive || waiting.size) return;
+          // Stop routing requests before asking the transport to disconnect.
+          realm.alive = false;
+          realm.link.leave();
+        }, options.idleMs);
+      };
       const link = options.start({
         line: (line) => {
           const message = parseJson(realmMessage, line);
@@ -120,6 +134,7 @@ export class RealmClient implements Workspace {
           if (id === 0) {
             if (body.kind === 'Ready' && !ready && held.realm !== undefined) {
               ready = true;
+              armIdle();
               resolve({ realm: held.realm, root: body.root, database: body.database });
             } else if (body.kind === 'Fault') {
               if (!ready) reject(new Error(`the workspace realm refused to start: ${body.detail}`));
@@ -139,8 +154,10 @@ export class RealmClient implements Workspace {
           }
           waiting.delete(id);
           request.settle(body);
+          armIdle();
         },
         ended: (detail) => {
+          clearTimeout(idle);
           if (held.realm !== undefined) held.realm.alive = false;
           const cause = new Error(`the workspace realm ended (${detail})`);
           if (!ready) reject(cause);

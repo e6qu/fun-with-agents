@@ -88,6 +88,9 @@ export async function serve(runtime: RuntimeHost, harness: HarnessLauncher, line
 async function serveHome(runtime: RuntimeHost, harness: HarnessLauncher, line: ServeLine, token: string, sandboxes: Option<string>): Promise<number> {
   const { host, port, followQueue } = line.serve;
   if (runtime.name !== 'node') throw new Error('`serve --sessions` runs on Node: the Deno launcher grants one session directory, and a server of many opens and makes them by name');
+  if (sandboxes.kind === 'Some' && process.env['FWA_SANDBOX_URL'] !== undefined) {
+    throw new Error('use private sessions without --sandboxes when FWA_SANDBOX_URL is set');
+  }
   const configText = readFileSync(line.config, 'utf8');
   const config = parseNodeSessionConfig(configText);
   // The server's own signals, beside each session's: what failed while no session was being answered is logged here.

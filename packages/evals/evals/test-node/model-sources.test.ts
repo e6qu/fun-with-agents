@@ -1,5 +1,7 @@
 // The same starter files the CLI accepts, using a local network double only.
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { workerServer } from '../../../hosts/host-node/src/sandbox/fleet/server.ts';
 import { test } from 'node:test';
 import { MODEL_SOURCES, isLocalSource } from '@fwa/core';
 import { wire } from '@fwa/codec';
@@ -54,6 +56,10 @@ test('reject unsafe or ambiguous model endpoints and unknown credentials before 
   for (const provider of ['openai', 'anthropic', 'unknown']) assert.equal(wire.modelRef.read({ ...model, provider }, '$').ok, false);
   const direct = { ...model, provider: 'openai', baseUrl: undefined };
   assert.throws(() => modelConfig(JSON.stringify(direct), 'KEY', 'api-key'), /bearer/);
+  for (const provider of ['bedrock', 'vertex', 'azure']) {
+    assert.throws(() => modelConfig(JSON.stringify({ ...model, provider }), 'CLOUD_KEY', 'x-api-key'), /bearer/);
+  }
+  assert.throws(() => modelConfig(JSON.stringify(model), 'FWA_SANDBOX_TOKEN', 'bearer'), /reserved/);
   const messages = { ...model, provider: 'messages' };
   assert.equal(wire.modelRef.read({ ...messages, baseUrl: model.baseUrl + '/v1' }, '$').ok, false);
   const proxy = parseNodeSessionConfig(modelConfig(JSON.stringify(messages), 'TEAM_KEY', 'x-api-key'));
@@ -62,38 +68,55 @@ test('reject unsafe or ambiguous model endpoints and unknown credentials before 
   assert.throws(() => modelConfig(JSON.stringify(model), 'KEY', 'typo'), /Choose/);
 });
 
-test('Azure tool loop through the real proxy sends only api-key, accounts for usage and keeps the secret out of the log', async () => {
-  const credential = 'not-a-live-key-123456789';
-  const baseUrl = 'https://team.openai.azure.com/openai/v1';
-  const config = modelConfig(JSON.stringify({ ...model, model: 'test-deployment', provider: 'azure', baseUrl }), 'AZURE_KEY', 'api-key');
-  const seen: Request[] = [];
-  const network: typeof fetch = async (input, init) => {
-    seen.push(new Request(input, init));
-    const first = seen.length === 1;
-    const message = first
-      ? { role: 'assistant', content: null, tool_calls: [{ id: 'tc-1', type: 'function', function: { name: 'write_file', arguments: '{"path":"test.txt","content":"ok"}' } }] }
-      : { role: 'assistant', content: 'Done' };
-    return Response.json({ choices: [{ finish_reason: first ? 'tool_calls' : 'stop', message }], usage: { prompt_tokens: 10, completion_tokens: 2 } });
-  };
-  const opened = await open(tempDirectory('azure'), config, chatProvider('azure'), network, { AZURE_KEY: credential });
-  try {
-    opened.session.send('Write test.txt.', 'Next');
-    const state = await settled(opened);
-    assert.deepEqual(state.phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
-    assert.equal(seen.length, 2);
-    for (const req of seen) {
-      assert.equal(req.url, baseUrl + '/chat/completions');
-      assert.equal(req.headers.get('api-key'), credential);
-      assert.equal(req.headers.get('authorization'), null);
+for (const [provider, baseUrl, name, auth] of [
+  ['azure', 'https://team.openai.azure.com/openai/v1', 'test-deployment', 'api-key'],
+  ['bedrock', 'https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1', 'openai.gpt-oss-120b-1:0', 'bearer'],
+  ['vertex', 'https://us-central1-aiplatform.googleapis.com/v1beta1/projects/demo/locations/us-central1/endpoints/openapi', 'google/gemini-2.5-flash', 'bearer'],
+] as const) {
+  test(`${provider} tool loop over a remote sandbox separates model and worker credentials and records usage`, async t => {
+    const credential = 'not-a-live-key-123456789';
+    const workerKey = 'sandbox-test-key'.repeat(3);
+    const instance = workerServer(workerKey, 1);
+    t.after(instance.shutdown);
+    instance.server.listen(0, '127.0.0.1');
+    await once(instance.server, 'listening');
+    const bound = instance.server.address();
+    assert.ok(bound && typeof bound !== 'string');
+    const config = modelConfig(JSON.stringify({ ...model, model: name, provider, baseUrl }), 'MODEL_KEY', auth);
+    const seen: Request[] = [];
+    const network: typeof fetch = async (input, init) => {
+      seen.push(new Request(input, init));
+      const first = seen.length === 1;
+      const message = first
+        ? { role: 'assistant', content: null, tool_calls: [{ id: 'tc-1', type: 'function', function: { name: 'write_file', arguments: '{"path":"test.txt","content":"ok"}' } }] }
+        : { role: 'assistant', content: 'Done' };
+      return Response.json({ choices: [{ finish_reason: first ? 'tool_calls' : 'stop', message }], usage: { prompt_tokens: 10, completion_tokens: 2 } });
+    };
+    const opened = await open(tempDirectory(provider), config, chatProvider(provider), network, {
+      MODEL_KEY: credential, FWA_SANDBOX_TOKEN: workerKey, FWA_SANDBOX_URL: `ws://127.0.0.1:${bound.port}/realm`,
+    });
+    try {
+      opened.session.send('Write test.txt.', 'Next');
+      const state = await settled(opened);
+      assert.deepEqual(state.phase, { kind: 'Stopped', reason: { kind: 'Completed' } });
+      assert.equal(seen.length, 2);
+      for (const req of seen) {
+        assert.equal(req.url, baseUrl + '/chat/completions');
+        assert.equal(req.headers.get('api-key'), auth === 'api-key' ? credential : null);
+        assert.equal(req.headers.get('authorization'), auth === 'bearer' ? 'Bearer ' + credential : null);
+        assert.ok(!JSON.stringify([...req.headers]).includes(workerKey));
+        assert.equal(JSON.parse(await req.clone().text()).model, name);
+      }
+      assert.match(await seen[1]!.text(), /added \/workspace\/test\.txt/);
+      const events = log(opened);
+      assert.equal(events.filter((event) => event.kind === 'egress_request').length, 2);
+      assert.ok(!JSON.stringify(events).includes(credential));
+      assert.ok(!JSON.stringify(events).includes(workerKey));
+      assert.equal(state.model.baseUrl, baseUrl);
+      assert.equal(state.counters.tokens, 24);
+      assert.equal(state.counters.spend, 28);
+    } finally {
+      await opened.workspace.terminate();
     }
-    assert.match(await seen[1]!.text(), /added \/workspace\/test\.txt/);
-    const events = log(opened);
-    assert.equal(events.filter((event) => event.kind === 'egress_request').length, 2);
-    assert.ok(!JSON.stringify(events).includes(credential));
-    assert.equal(state.model.baseUrl, baseUrl);
-    assert.equal(state.counters.tokens, 24);
-    assert.equal(state.counters.spend, 28);
-  } finally {
-    await opened.workspace.terminate();
-  }
-});
+  });
+}

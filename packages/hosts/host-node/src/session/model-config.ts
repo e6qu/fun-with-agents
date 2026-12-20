@@ -36,6 +36,11 @@ export function modelConfig(text: string, variable?: string, auth?: string): str
     if ((model.provider === 'anthropic' || model.provider === 'openai') && auth !== 'bearer') {
       throw new Error('Use bearer for a direct provider, or messages or responses for a custom header');
     }
+    if ((model.provider === 'bedrock' || model.provider === 'vertex') && auth !== 'bearer') {
+      throw new Error('Use bearer for Bedrock API keys and Vertex access tokens');
+    }
+    if (model.provider === 'azure' && auth === 'x-api-key') throw new Error('Use api-key or bearer for Azure');
+    if (variable === 'FWA_SANDBOX_TOKEN') throw new Error('FWA_SANDBOX_TOKEN is reserved for worker authentication');
     const binding = config.egress.bindings.find((entry: { secret: string }) => entry.secret === 'model-key');
     binding.hosts = [host];
     binding.requests = { kind: 'Only', methods: ['POST'], paths: [{ pathExact: path }] };
