@@ -108,7 +108,8 @@ export interface Store {
   readonly putEffect: (actor: ActorId, effect: StoredEffect) => void;
   /** Marks an effect answered or delivered. Unknown ids are ignored. */
   readonly settleEffect: (actor: ActorId, id: string) => void;
-  readonly pendingEffects: (actor: ActorId) => readonly StoredEffect[];
+  /** Unsettled rows in commit order, optionally restricted to one delivery mode. */
+  readonly pendingEffects: (actor: ActorId, mode?: StoredEffect['mode']) => readonly StoredEffect[];
 
   readonly putActor: (record: ActorRecord) => void;
   readonly getActor: (id: ActorId) => Option<ActorRecord>;

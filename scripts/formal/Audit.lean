@@ -1,5 +1,6 @@
 import Checkpoint
 import Write
+import Prefix
 
 -- These signatures belong to the contract. No caller-supplied premise is available.
 set_option warningAsError true
@@ -21,6 +22,11 @@ theorem requiredWrite (messages : List Notice) :
     messages.foldl acceptNotice (none, 0) = expected messages :=
   writeResolution messages
 
+theorem requiredPrefix (start k : Nat) (rows : List (Option Nat)) :
+    k ≤ usable start rows ↔ rows.take k = consecutive start k :=
+  prefixExact start k rows
+
+#print axioms requiredPrefix
 #print axioms requiredCheckpoint
 #print axioms requiredNoCheckpoint
 #print axioms requiredSuffix
@@ -45,6 +51,16 @@ def checkWrite (line : String) : IO Unit := do
   | some .success => IO.println s!"1 0 {late}"
   | some .unknown => IO.println s!"0 1 {late}"
 
+-- P<start>,<index>,..., with X at damaged rows. Gaps stay visible.
+def checkPrefix (line : String) : IO Unit := do
+  let first :: rest := line.splitOn "," | throw (IO.userError "missing start")
+  let some start := first.toNat? | throw (IO.userError "bad start")
+  let rows ← rest.mapM fun tag => do
+    if tag == "X" then return none
+    let some seq := tag.toNat? | throw (IO.userError "bad index")
+    return some seq
+  IO.println (usable start rows)
+
 def main : IO Unit := do
   let input ← IO.getStdin
   repeat
@@ -53,4 +69,5 @@ def main : IO Unit := do
     let tags := (line.drop 1).trimAscii.toString
     if line.startsWith "L" then checkWindow tags
     else if line.startsWith "M" then checkWrite tags
+    else if line.startsWith "P" then checkPrefix tags
     else throw (IO.userError "bad trace")

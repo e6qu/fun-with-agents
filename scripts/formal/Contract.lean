@@ -44,3 +44,9 @@ def expected : List Notice → Resolution
     | .unrelated => expected rest
     | .written => (some .success, writes rest)
     | .uncertain => (some .unknown, writes rest)
+
+-- K7. Each independently checkable row gives its index. An undecodable
+-- or inconsistent row is absent (none). Decoding itself is outside Lean.
+def consecutive (start : Nat) : Nat → List (Option Nat)
+  | 0 => []
+  | k + 1 => some start :: consecutive (start + 1) k

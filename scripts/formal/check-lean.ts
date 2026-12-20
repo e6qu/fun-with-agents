@@ -2,16 +2,17 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { PrefixCheck } from './halt/observe.ts';
 import type { Window, WriteCheck } from './observe.ts';
 
 const read = (file: string) => readFileSync(join(import.meta.dirname, file), 'utf8');
-const reports = ['requiredCheckpoint', 'requiredNoCheckpoint', 'requiredSuffix', 'requiredWrite'].map(name => `'${name}' does not depend on any axioms`);
+const reports = ['requiredPrefix', 'requiredCheckpoint', 'requiredNoCheckpoint', 'requiredSuffix', 'requiredWrite'].map(name => `'${name}' does not depend on any axioms`);
 
 function audit(lines: string[]) {
   assert.deepEqual(lines.splice(0, reports.length), reports, 'unapproved Lean dependencies');
 }
 
-export function checkLean(work: string, windows: Window[], writes: WriteCheck[]) {
+export function checkLean(work: string, windows: Window[], writes: WriteCheck[], prefixes: PrefixCheck[]) {
   // Start with an empty module directory. Ignore local compiled files and external LEAN_PATH.
   const toolchain = read('lean-toolchain');
   writeFileSync(join(work, 'lean-toolchain'), toolchain);
@@ -26,26 +27,29 @@ export function checkLean(work: string, windows: Window[], writes: WriteCheck[])
     assert.equal(result.status, 0, result.stdout + result.stderr);
   }
 
-  for (const name of ['Contract', 'Checkpoint', 'Write', 'Audit']) {
+  for (const name of ['Contract', 'Checkpoint', 'Write', 'Prefix', 'Audit']) {
     const source = read(name + '.lean');
     assert.doesNotMatch(source, /\b(axiom|sorry|admit|native_decide|unsafe|partial)\b/);
     if (name === 'Audit') writeFileSync(join(work, 'Audit.lean'), source);
     else compile(name, source);
   }
 
-  const input = [...windows.map(w => 'L' + w.tags), ...writes.map(w => 'M' + w.messages)].join('\n') + '\n';
+  const logs = prefixes.map(p => 'P' + [p.start, ...p.indices.map(index => index ?? 'X')].join(','));
+  const input = [...logs, ...windows.map(w => 'L' + w.tags), ...writes.map(w => 'M' + w.messages)].join('\n') + '\n';
   const run = spawnSync('lean', ['--run', 'Audit.lean'], { ...options, input });
   if (run.error) throw run.error;
   assert.equal(run.status, 0, run.stdout + run.stderr);
   const lines = run.stdout.trim().split('\n');
   audit(lines);
+  assert.ok(prefixes.some(p => p.applied === 0) && prefixes.some(p => p.applied > 0));
+  for (const [i, p] of prefixes.entries()) assert.equal(lines.shift(), String(p.applied), logs[i]);
   assert.ok(windows.some(w => /C.*C/.test(w.tags)) && windows.some(w => /C\.+$/.test(w.tags)));
   assert.ok(windows.some(w => /^\.+$/.test(w.tags)));
   assert.deepEqual(lines.splice(0, windows.length), windows.map(w => String(w.rows)), 'Lean suffix lengths vs ActorRunner reads');
   for (const pattern of [/W/, /R/, /T\.*W/]) assert.ok(writes.some(w => pattern.test(w.messages)), String(pattern));
   assert.equal(lines.length, writes.length);
   for (const [i, w] of writes.entries()) assert.equal(lines[i], w.counts, `success, unknown and late counts for ${w.messages}`);
-  console.log(`Lean: zero axioms. Checked ${windows.length} restores and ${writes.length} mailbox prefixes.`);
+  console.log(`Lean: zero axioms. Checked ${windows.length} restores, ${prefixes.length} damaged log reads and ${writes.length} mailbox prefixes.`);
 
   // Negative controls run only on temporary copies, after all real evidence is checked.
   // Bypass the source lint here so the imported dependency audit has to catch the hole.

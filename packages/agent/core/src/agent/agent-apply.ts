@@ -289,6 +289,7 @@ function addSpend(value: MicroUsd, delta: number): MicroUsd {
 export function applyEvent(parameters: AgentParameters, state: AgentState, event: AgentEvent): AgentState {
   if (event.kind === 'checkpoint') {
     // A checkpoint holds the folded state (K8), so folding may start from it.
+    if (event.state.seq !== event.seq) throw new Error(`checkpoint ${event.seq} holds state for event ${event.state.seq}`);
     return { ...event.state, seq: seqOf(event.seq + 1), counters: { ...event.state.counters, eventsSinceCheckpoint: 0 } };
   }
   if (event.seq !== state.seq) {

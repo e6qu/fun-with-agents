@@ -59,6 +59,7 @@ export interface RunnerHost<E> {
 }
 
 const MAX_SEQ = Number.MAX_SAFE_INTEGER;
+type RecoveryLog = { readonly from: number; readonly rows: readonly StoredEvent[] } | { readonly cause: unknown };
 /** Kept as the attempt count at the log position where K6 or K7 halted the actor. */
 const HALTED = 'halted';
 
@@ -98,6 +99,7 @@ export class ActorRunner<S, M, E> {
     const { store, timers } = this.host;
     const position = store.lastSeq(this.id);
     const at = position.kind === 'Some' ? position.value : -1;
+    const log = this.recoveryLog();
     const key = `recovery:${this.id}`;
     const previous = store.getValue(key);
     let attempts = 1;
@@ -107,9 +109,9 @@ export class ActorRunner<S, M, E> {
         if (seen === HALTED) {
           // It was halted here before (K6, K7) and said so; it stays halted. What reports its end and was not yet delivered is.
           this.halted = true;
-          this.current = this.restoreIfPossible().state;
+          this.current = this.restore(log, at, true).state;
           this.started = true;
-          for (const effect of this.redeliverable()) this.dispatch(effect);
+          for (const effect of this.outbox(true)) this.dispatch(effect);
           return;
         }
         attempts = Number(seen) + 1;
@@ -120,7 +122,7 @@ export class ActorRunner<S, M, E> {
     if (attempts > this.host.crashLoopLimit + 1) {
       // K7: recovery has failed here too often. Stop the actor and say so.
       this.halted = true;
-      const restored = this.restoreIfPossible();
+      const restored = this.restore(log, at, true);
       const { events, effects } = this.binding.halt(at + 1, timers.now(), { kind: 'RecoveryFailed', detail: `recovery failed ${attempts - 1} times at event ${at}` }, restored.state);
       // A state the log could not rebuild cannot have the halt folded onto it either; it stays as it is.
       const after = restored.rebuilt ? this.folded(restored.state, events) : restored.state;
@@ -134,11 +136,11 @@ export class ActorRunner<S, M, E> {
       this.started = true;
       this.host.committed(this.id, events);
       // Reports an earlier process committed and did not deliver go first, in the order they were recorded.
-      for (const effect of this.redeliverable()) this.dispatch(effect);
+      for (const effect of this.outbox(true)) this.dispatch(effect);
       return;
     }
 
-    this.current = this.restore();
+    this.current = this.restore(log, at, false).state;
 
     const unanswered: EffectId[] = [];
     const redeliver: Effect[] = [];
@@ -163,19 +165,21 @@ export class ActorRunner<S, M, E> {
   }
 
   /** The effects waiting in this actor's outbox, in the order they were recorded. */
-  private outbox(): readonly Effect[] {
-    return this.host.store.pendingEffects(this.id).map((stored) => {
-      // X16: an effect an earlier version left waiting is read as this version writes it. The outbox records
-      // no version, so the whole chain runs; each step adds only what is missing.
+  private outbox(detachedOnly = false): readonly Effect[] {
+    const effects: Effect[] = [];
+    for (const stored of this.host.store.pendingEffects(this.id, detachedOnly ? 'Detached' : undefined)) {
+      // X16: the outbox records no version. Each upgrade adds only what is missing.
       const parsed = parseJson(wire.effect, wire.upgradedEffectText(stored.body, wire.OLDEST_WIRE_VERSION));
-      if (!parsed.ok) throw new Error(`outbox of ${this.id}: effect ${stored.id} does not parse at ${parsed.error.path}`);
-      return parsed.value;
-    });
-  }
-
-  /** A halted actor's detached effects still waiting: the reports of its end. Nothing it awaited is answered any more. */
-  private redeliverable(): readonly Effect[] {
-    return this.outbox().filter((effect) => effect.mode === 'Detached');
+      if (!parsed.ok || parsed.value.id !== stored.id || parsed.value.mode !== stored.mode) {
+        // K7: leave a damaged entry untouched. It must not block an independent
+        // halt report, nor can its payload name another effect to settle.
+        if (detachedOnly) continue;
+        const why = parsed.ok ? 'disagrees with its stored id or mode' : `does not parse at ${parsed.error.path}`;
+        throw new Error(`outbox of ${this.id}: effect ${stored.id} ${why}`);
+      }
+      if (!detachedOnly || parsed.value.mode === 'Detached') effects.push(parsed.value);
+    }
+    return effects;
   }
 
   /** Records effects in the outbox, inside the caller's transaction (D17). */
@@ -269,6 +273,9 @@ export class ActorRunner<S, M, E> {
   }
 
   private decode(stored: StoredEvent): E {
+    if (!Number.isSafeInteger(stored.version) || stored.version < 1) {
+      throw new Error(`log of ${this.id}: event ${stored.seq} has invalid version ${stored.version}`);
+    }
     let text = stored.body;
     for (let version = stored.version; version < this.binding.eventVersion; version++) {
       const upgrade = this.binding.eventUpgrades[version - 1];
@@ -280,35 +287,56 @@ export class ActorRunner<S, M, E> {
       // A log that cannot be folded is a fatal error for the session (8.6).
       throw new Error(`log of ${this.id}: event ${stored.seq} does not parse at ${parsed.error.path}: expected ${parsed.error.expected}`);
     }
+    const event = this.binding.describe(parsed.value);
+    if (event.seq !== stored.seq || event.at !== stored.at || event.kind !== stored.kind) {
+      throw new Error(`log of ${this.id}: event ${stored.seq} disagrees with its stored sequence, timestamp or kind`);
+    }
     return parsed.value;
   }
 
-  private restore(): S {
-    const events = this.host.store.readEvents(this.id, this.foldFrom(), MAX_SEQ).map((stored) => this.decode(stored));
-    return fold(this.binding.actor.apply, this.binding.actor.initial, events);
-  }
-
-  /** Where a fold of the log starts: the latest checkpoint, if the actor keeps them (K8). */
-  private foldFrom(): number {
-    if (this.binding.checkpointKind.kind === 'None') return 0;
-    const checkpoint = this.host.store.latestOfKind(this.id, this.binding.checkpointKind.value);
-    return checkpoint.kind === 'Some' ? checkpoint.value : 0;
-  }
-
-  /**
-   * After K7: the state, when the log can still be folded. When it cannot, the
-   * state as of the last event that could be read and applied: what the shell
-   * reports for the halted actor rests on it, and it is all there is.
-   */
-  private restoreIfPossible(): { readonly state: S; readonly rebuilt: boolean } {
+  /** K8: read the recovery window once. A downgrade must never append a K7
+   * halt to newer data, even if an earlier row is unreadable. */
+  private recoveryLog(through = MAX_SEQ): RecoveryLog {
+    let from = 0;
+    let rows: readonly StoredEvent[];
     try {
-      return { state: this.restore(), rebuilt: true };
-    } catch {
-      let state = this.binding.actor.initial;
-      try {
-        for (const stored of this.host.store.readEvents(this.id, this.foldFrom(), MAX_SEQ)) state = this.binding.actor.apply(state, this.decode(stored));
-      } catch {
-        // The first event that cannot be read or applied ends what is known.
+      const kind = this.binding.checkpointKind;
+      if (through === MAX_SEQ && kind.kind === 'Some') {
+        const checkpoint = this.host.store.latestOfKind(this.id, kind.value);
+        if (checkpoint.kind === 'Some') from = checkpoint.value;
+      }
+      rows = this.host.store.readEvents(this.id, from, through);
+    } catch (cause) {
+      return { cause };
+    }
+    const newer = rows.find(row => row.version > this.binding.eventVersion);
+    if (newer) throw new Error(`log of ${this.id}: event ${newer.seq} at version ${newer.version} is newer than this build`);
+    return { from, rows };
+  }
+
+  /** Only a halted actor can report from a partial fold. Stop at the first
+   * unreadable row, even when the actor itself accepts out-of-order input. */
+  private restore(log: RecoveryLog, last: number, partial: boolean): { readonly state: S; readonly rebuilt: boolean } {
+    let state = this.binding.actor.initial;
+    if ('cause' in log) {
+      if (!partial) throw log.cause;
+      return { state, rebuilt: false };
+    }
+    let next = log.from;
+    try {
+      for (const row of log.rows) {
+        if (row.seq !== next) throw new Error(`log of ${this.id}: event ${row.seq} out of order, expected ${next}`);
+        state = this.binding.actor.apply(state, this.decode(row));
+        next++;
+      }
+      if (next !== last + 1) throw new Error(`log of ${this.id}: expected through event ${last}, read through ${next - 1}`);
+      return { state, rebuilt: true };
+    } catch (cause) {
+      if (!partial) throw cause;
+      if (next === log.from && next > 0) {
+        // The latest checkpoint itself is unreadable. For the halt report
+        // only, recover its predecessors instead of losing all prior usage.
+        state = this.restore(this.recoveryLog(next - 1), next - 1, true).state;
       }
       return { state, rebuilt: false };
     }
