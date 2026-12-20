@@ -208,6 +208,7 @@ are involved. Temporary databases and generated TLA+ files live under `scripts/w
 | How far can recovery trust a damaged log (K7)? | Lean characterizes the longest consecutive usable prefix. The runner must apply exactly that many rows | A row's readability is supplied independently by a fault fixture |
 | Does a repeatedly failing actor halt and report once (K7)? | A second TLC model checks the stop, marker, pending report and receipt against SQLite | One broken actor, one retry, one directory report, simulated directory receipt |
 | What survives a model retry, timeout or duplicate delivery (K2, K4, R1, E9)? | Lean checks the outstanding call and first final charge. TLC checks recovery, delivery and budget accounting | One call, scripted provider and deadline. TLC bounds the replies to two. Lean takes arbitrary finite lists |
+| When may a worker restore replace a saved workspace (S4)? | TLC checks publication and acknowledgement against rows recovered after killing the agent-side test process | One connection, two changed blocks and a previously saved root |
 | Do these abstractions describe the code we ship? | Observations from the production runner, agent, codecs and SQLite, compared on every run | Finite conformance tests. There is no machine-checked refinement proof of TypeScript, SQLite or the OS |
 
 [observe.ts](scripts/formal/observe.ts) uses the [same binding as Session](packages/agent/runtime/src/session/agent-binding.ts),
@@ -429,6 +430,47 @@ the provider honored an idempotency key, the remote invoice was correct, or a re
 lost before its receipt reached the mailbox was free. Current policy and live fact
 queries still apply when assembling a retry. The checked identity is the committed
 `CallModel` effect. The checks do not compare serialized HTTP bodies.
+
+### Remote workspace recovery (S4)
+
+[Recovery.tla](scripts/formal/replica/Recovery.tla) models startup with an existing
+image. Two blocks can arrive in order, followed by a matching or corrupt seal.
+The worker can disconnect or claim success even before sending all the data.
+[Safety.tla](scripts/formal/replica/Safety.tla) derives permission to replace the
+image from the **offered inputs** alone. Both blocks and the manifest must change
+together, only after a valid seal and an `Opened` reply with the saved root.
+It checks acceptance and rejection separately. A failure to notify the client
+can leave the right bytes on disk and still violate the protocol.
+
+[observe.ts](scripts/formal/replica/observe.ts) uses the real
+[remote starter](packages/hosts/host-node/src/sandbox/fleet/client.ts) and
+[replica](packages/hosts/host-node/src/sandbox/fleet/replica.ts) with a scripted
+transport. For each distinct input prefix it seeds a fresh SQLite file, sends the
+frames and kills the child process with `SIGKILL`. At a reply it kills the child
+inside the delivery or failure callback, so committing after delivery is visible.
+The parent reopens SQLite and reads both byte strings, the manifest and the root
+directly. The 13 traces reuse 17 independently measured prefixes. This assumes
+the same input prefix produces the same result on each run.
+
+Run `pnpm run formal --trace` to see the schedules. `L` and `R` replace blocks,
+`S` seals them and `X` supplies the old seal. Digits 1–6 offer a valid reopen,
+unexpected creation, a different root, a malformed reply, a startup fault or a
+disconnect. To add a failure, extend the input map, schedules and projection in
+`observe.ts`, add the action to `Steps` and check its required outcome separately
+in `Safety.tla`. Inspect the state count and controls in
+[checkReplicas](scripts/formal/check.ts). They force early publication, a torn
+image, acceptance of invalid replies and a lost rejection. The
+[configuration](scripts/formal/replica/Conformance.cfg) also checks every observed
+step and requires witnesses for every modeled transition.
+
+**Assumptions and limits.** No new axioms, fairness or state constraints. One
+writer starts from a valid replica. The harness shares the wire digest helper and
+checks the recovered bytes independently. It exercises SQLite process recovery
+on the test filesystem. It does not prove power-loss durability, authentication,
+worker honesty, digest correctness or the contents of the opaque workspace.
+[Integration tests](packages/hosts/host-node/test-node/fleet-recovery.test.ts)
+cover first creation, older replicas without a saved root, later replies and idle
+wakeups outside this model.
 
 ### Changing a contract or investigating a failure
 

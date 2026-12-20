@@ -1,6 +1,7 @@
 // Workspace data is opaque to the agent. Only the worker opens the workspace
 // as SQLite. The agent stores blocks and a manifest in its own SQLite schema.
 import { createHash } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
 export const BLOCK = 64 * 1024;
@@ -29,18 +30,24 @@ export function lengthOf(line: string): number {
 
 export class Replica {
   private readonly db: DatabaseSync;
+  private readonly existed: boolean;
   private hashes: string[] = [];
   private lengths: number[] = [];
   private last = -1;
   private bytes = 0;
+  private sealed = false;
+  private ready = false;
   private manifest = commit(0, []);
 
   constructor(file: string, required: boolean) {
+    const info = lstatSync(file, { throwIfNoEntry: false });
+    if ((info && !info.isFile()) || (required && !info?.size)) throw new Error('missing or corrupt remote workspace');
     this.db = new DatabaseSync(file);
     try {
       this.db.exec(`PRAGMA synchronous=FULL; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;
         CREATE TABLE IF NOT EXISTS blocks (i INTEGER PRIMARY KEY, data BLOB NOT NULL);
-        CREATE TABLE IF NOT EXISTS image (id INTEGER PRIMARY KEY CHECK(id=1), seal TEXT NOT NULL);`);
+        CREATE TABLE IF NOT EXISTS image (id INTEGER PRIMARY KEY CHECK(id=1), seal TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS identity (id INTEGER PRIMARY KEY CHECK(id=1), root TEXT NOT NULL);`);
       const row = this.db.prepare('SELECT seal FROM image WHERE id=1').get();
       for (const part of this.db.prepare('SELECT i, data FROM blocks ORDER BY i').iterate()) {
         const data = part['data'];
@@ -50,6 +57,7 @@ export class Replica {
         this.lengths.push(data.length);
         this.bytes += data.length;
       }
+      this.existed = this.bytes > 0;
       this.manifest = commit(this.bytes, this.hashes);
       if (row ? row['seal'] !== this.manifest || !this.bytes : required || this.bytes) throw new Error('missing or corrupt remote workspace');
     } catch (error) {
@@ -59,6 +67,7 @@ export class Replica {
   }
 
   *restore() {
+    if (this.last !== -1 || this.sealed) throw new Error('incomplete workspace transfer');
     for (const row of this.db.prepare('SELECT i, data FROM blocks ORDER BY i').iterate()) {
       yield block(Number(row['i']), row['data'] as Uint8Array);
     }
@@ -68,6 +77,7 @@ export class Replica {
   // A dropped link rolls back the entire unfinished delta. The caller must
   // end the link on any error, before passing another reply to RealmClient.
   receive(line: string) {
+    if (this.sealed) throw new Error('expected a reply after the seal');
     if (line.startsWith('B')) {
       const { index, data } = decodeBlock(line);
       if (index <= this.last || index > this.hashes.length) throw new Error('out of order workspace block');
@@ -88,12 +98,33 @@ export class Replica {
     if (this.last < 0) this.db.exec('BEGIN IMMEDIATE');
     this.db.prepare('DELETE FROM blocks WHERE i >= ?').run(count);
     this.db.prepare('INSERT OR REPLACE INTO image VALUES (1, ?)').run(line);
-    this.db.exec('COMMIT');
+    // A valid digest says nothing about whether this worker reopened the
+    // requested workspace. Leave the entire delta in the transaction.
+    this.sealed = true;
     this.bytes = size;
     this.manifest = line;
     this.last = -1;
   }
 
-  get complete() { return this.bytes > 0 && this.last === -1; }
+  // Older replicas have no root row. Pin it on their first successful reopen.
+  acceptReady(database: 'Created' | 'Opened', root: string): void {
+    if (this.ready || !this.sealed || database !== (this.existed ? 'Opened' : 'Created')) {
+      throw new Error('worker did not restore the expected workspace');
+    }
+    const saved = this.db.prepare('SELECT root FROM identity WHERE id=1').get();
+    if (saved && saved['root'] !== root) throw new Error('workspace root changed');
+    if (!saved) this.db.prepare('INSERT INTO identity VALUES (1, ?)').run(root);
+    this.ready = true;
+    this.acceptReply();
+  }
+
+  acceptReply(): void {
+    if (!this.ready || this.last !== -1) throw new Error('incomplete workspace transfer');
+    // Read-only operations can answer without sending another image.
+    if (!this.sealed) return;
+    this.db.exec('COMMIT');
+    this.sealed = false;
+  }
+
   close() { this.db.close(); }
 }

@@ -51,7 +51,9 @@ and cannot be combined with remote placement.
 
 The first open prepares the workspace. Idle compute drops to zero even with a
 browser tab connected. A pending request, including a program waiting for a host
-tool, keeps its realm alive. Concurrent requests after idle share one start.
+tool, keeps its realm alive. Concurrent requests after idle wait for the old
+link to release its slot and share one start. A local wake fails if its workspace
+file has disappeared, is empty or is no longer a regular file.
 At capacity the agent returns an error. A full worker refuses the upgrade with
 HTTP 503. The client retries a failed upgrade twice before sending credentials.
 Provision headroom for bursts. A slow cloud scaling policy can take longer than
@@ -211,9 +213,18 @@ server's tokens. Keep the model key, worker token and client server token distin
   permission-confined realm as a local session, with an empty child environment.
   The supervisor observes committed SQLite changes, serializes a consistent image
   and transmits changed 64 KiB blocks. The agent checks ordered indices, lengths
-  and a SHA-256 manifest and commits the delta atomically before handing a reply
-  to the workspace client. The digest detects corruption. The worker is trusted
-  to execute correctly. A partial delta rolls back on disconnect.
+  and a SHA-256 manifest. The delta stays uncommitted until the agent validates
+  the next reply. A disconnect even after the checksum rolls back that delta.
+- On startup the agent requires a sealed image and a `Ready` reply reporting
+  `Created` for a new workspace or `Opened` for an existing one. It saves the root
+  layer ID with the image and checks it on every reopen. Older replicas acquire
+  this ID on the first successful reopen. A root ID can repeat across databases.
+  The digest detects corruption and the ID checks consistency. Both rely on a
+  trusted worker to restore the requested workspace and execute correctly.
+- Later replies must match a dispatched request ID and its expected reply type.
+  Only a running program can send intermediate notices. The agent commits any
+  verified delta before delivering a matching reply, including a request fault
+  since the operation may already have changed the workspace.
 - A lost link fails outstanding requests. Check uncertain side effects before
   retrying. The next workspace request restores from the last local commit.
   A worker can lose unreplicated writes. There is no guarantee of exactly-once

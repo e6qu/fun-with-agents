@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { checkLean } from './check-lean.ts';
 import { observeHalts } from './halt/observe.ts';
 import { observeModels } from './model/observe.ts';
+import { observeReplicas } from './replica/observe.ts';
 import { observe } from './observe.ts';
 
 const source = import.meta.dirname;
@@ -16,6 +17,7 @@ const verbose = process.argv.includes('--trace');
 const { windows, traces, writes } = observe(work, verbose);
 const halts = observeHalts(work, verbose);
 const models = observeModels(work, verbose);
+const replicas = observeReplicas(work, verbose);
 
 function toolsJar() {
   const version = '1.8.0';
@@ -126,8 +128,17 @@ function checkModels(jar: string) {
   reject('!.rejected = @ + 1', '!.rejected = @ + 1, !.spend = @ + 1019', 'Accounting');
 }
 
+function checkReplicas(jar: string) {
+  const { reject } = tlc(jar, 'replica', replicas, 'AtomicImage Acknowledgement', 17);
+  reject('!.seal = 1', '!.seal = 1, !.left = 1, !.right = 1, !.manifest = 1', 'AtomicImage');
+  reject('!.right = 1', '!.right = 0', 'AtomicImage');
+  reject('kind = 1', 'kind > 0', 'Acknowledgement');
+  reject('!.rejected = @ + 1', '!.rejected = @', 'Acknowledgement');
+}
+
 checkLean(work, windows, writes, halts.prefixes, models.charges);
 const jar = toolsJar();
 checkWrites(jar);
 checkHalts(jar);
 checkModels(jar);
+checkReplicas(jar);

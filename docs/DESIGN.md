@@ -4306,11 +4306,14 @@ Confinement still applies to every program and all model calls stay on the agent
 host. A remote session cannot silently fall back to local placement.
 
 A worker connection carries one realm. Idle release waits for an empty request
-map. A new request reopens the same database. For remote placement the S4
-commit point is the agent-side SQLite transaction recording a complete,
-verified workspace delta. The worker's temporary file is disposable. Each
-reply follows replication of the corresponding committed changes. If a link
-fails the workspace client fails outstanding work, preserving the existing
+map. Requests arriving during shutdown wait for the link to close and share
+one reopen of the same database. For remote placement the S4 commit point
+is the agent-side SQLite transaction recording a verified workspace delta.
+The checksum seals a candidate inside that transaction. At startup a matching
+`Ready` must confirm creation or reopening and the expected root layer if known.
+Later replies must match a live request and its protocol. The agent commits
+before forwarding each such reply. The worker's temporary file is disposable.
+If a link fails the workspace client fails outstanding work, preserving the existing
 unknown-outcome rule for interrupted effects. There is no shared SQLite file
 across machines. See [deployment and bounds](SANDBOXES.md).
 
