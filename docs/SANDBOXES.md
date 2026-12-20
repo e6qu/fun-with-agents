@@ -158,14 +158,15 @@ provider policies for your workload.
 
 ### Local cloud tests
 
-`bash scripts/test-sandbox-aws.sh` starts a disposable
-[sockerless-cloud](https://github.com/e6qu/sockerless-cloud) AWS simulator with
-the process runtime on a random loopback port. It creates simulator resources,
-applies both AWS plans through the real CLI and verifies the bounds and policies.
-It uses fake credentials and no host Docker socket. The optional argument selects
-a compatible local image, such as a pinned [Floci](https://github.com/floci-io/floci)
-AWS emulator with the required ECS and Auto Scaling APIs. This checks control
-plane requests. It does not measure real scaling latency or start cloud VMs.
+`bash scripts/test-sandbox-aws.sh` runs both [sockerless-cloud](https://github.com/e6qu/sockerless-cloud)
+and [Floci](https://github.com/floci-io/floci) serially with pinned images. To
+reproduce a single failure pass `sockerless-cloud` or `floci`. CI runs both as
+independent jobs with the same script and no fail-fast. Each starts a fresh
+emulator on a random loopback port, provisions the same ECS service and EC2
+group, applies the same scaling plans and reads back the replica bounds and
+policy names. The AWS CLI uses fake credentials. No host files or Docker socket
+are mounted. These tests cover control plane requests. The separate image test
+runs the actual worker. Neither test measures live cloud scaling latency.
 
 ## Cloud inference on the agent
 

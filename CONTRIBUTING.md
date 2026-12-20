@@ -119,6 +119,8 @@ that imports `node:` anything needs an entry of its own, out of reach of the bun
 
 | Command | What it does | CI job (`.github/workflows/ci.yml`) |
 |---|---|---|
+| `bash scripts/test-sandbox-aws.sh` | Same ECS and EC2 scaling contract on sockerless-cloud and Floci, using Docker and AWS CLI v2 | `sandbox-aws` |
+| `bash scripts/test-sandbox-image.sh` | Run the worker container and restore a file across two connections | `check` |
 | `pnpm run formal` | [Lean proofs and TLA+ recovery checks against SQLite](#formal-checks-for-recovery) | `formal` |
 | `pnpm run typecheck` | `tsc` over the Node code, and over the DOM code of the web client, the browser host, the design system, the site and the accessibility tests | `check` |
 | `pnpm run lint` | `scripts/check-core.ts`: the rules for pure code above | `check` |

@@ -16,7 +16,7 @@ there.
 [The worker guide](SANDBOXES.md) covers Node placement, scaling and the cloud
 inference adapters. Tests use actual confined child processes, loopback WebSockets,
 the SSH worker over stdio, and scripted provider responses. The AWS CLI smoke test
-checks ECS and EC2 policies against a local simulator. These checks do not certify
+checks ECS and EC2 policies against sockerless-cloud and Floci. These checks do not certify
 a live cloud deployment, cloud identities, service availability or provider bills.
 
 ### The agent
