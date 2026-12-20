@@ -6,6 +6,7 @@
 // The requests, their answers and the hard time limit (7.1) are the realm
 // client's, which every host shares; this file is the process and its pipes.
 
+import { lstatSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { RealmClient } from '@fwa/runtime';
 import type { Observer, OpenedRealm, RealmLinkEvents, StartRealm } from '@fwa/runtime';
@@ -82,7 +83,13 @@ export function startRealmProcess(host: RuntimeHost, realm: RealmOptions, events
 export const NodeWorkspace = {
   /** Starts the realm and waits until it reports that it is contained and ready. */
   open(options: NodeWorkspaceOptions): Promise<Opened> {
+    let started = false;
     const start: StartRealm = events => {
+      if (started) {
+        const file = lstatSync(options.realm.database, { throwIfNoEntry: false });
+        if (!file?.isFile() || !file.size) throw new Error('the session workspace database is missing or empty');
+      }
+      started = true;
       const realm = startRealmProcess(options.host, options.realm, events, options.log);
       return { send: realm.send, kill: realm.kill, leave: realm.kill };
     };

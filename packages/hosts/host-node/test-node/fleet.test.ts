@@ -85,9 +85,10 @@ test('an interrupted or corrupt workspace delta cannot change the last committed
   const replica = new Replica(file, false);
   replica.receive(block(0, original));
   replica.receive(commit(original.length, [hash(original)]));
+  replica.acceptReady('Created', 'L1');
   const saved = [...replica.restore()];
   replica.receive(block(0, Buffer.from('changed!')));
-  assert.equal(replica.complete, false);
+  assert.throws(() => [...replica.restore()], /incomplete/);
   assert.throws(() => replica.receive(saved[1]!), /integrity/);
   replica.close();
   const recovered = new Replica(file, true);

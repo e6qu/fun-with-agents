@@ -4,6 +4,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { appendFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import process from 'node:process';
 import { DatabaseSync } from 'node:sqlite';
 import { parseJson } from '@fwa/codec';
 import { observer } from '@fwa/runtime';
@@ -41,10 +42,15 @@ export function worker(channel: Channel, token: string) {
     phase = 'closed';
     clearTimeout(timer);
     clearTimeout(watchdog);
-    realm?.kill();
-    source?.close();
-    if (directory) rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
-    channel.close();
+    // A failed cleanup on one connection must not stop other conversations.
+    for (const cleanup of [
+      () => realm?.kill(),
+      () => source?.close(),
+      () => { if (directory) rmSync(directory, { recursive: true, force: true, maxRetries: 3 }); },
+      () => channel.close(),
+    ]) {
+      try { cleanup(); } catch { process.emitWarning('sandbox worker cleanup failed'); }
+    }
   }
 
   // The reader sees committed WAL pages. Serialize inside a read transaction
@@ -72,9 +78,13 @@ export function worker(channel: Channel, token: string) {
         const index = next.length;
         const digest = hash(data);
         next.push(digest);
-        if (hashes[index] !== digest) await channel.send(block(index, data));
+        if (hashes[index] !== digest) {
+          await channel.send(block(index, data));
+          if (phase !== 'run') return;
+        }
       }
       await channel.send(commit(image.length, next));
+      if (phase !== 'run') return;
       hashes = next;
     }
     await channel.send('R' + line);

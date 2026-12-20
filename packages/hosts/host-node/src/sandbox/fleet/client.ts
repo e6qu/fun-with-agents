@@ -3,6 +3,7 @@ import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseJson } from '@fwa/codec';
 import { realmMessage } from '@fwa/ports';
+import type { RealmMessageBody, RealmRequest, RealmRequestBody } from '@fwa/ports';
 import type { StartRealm } from '@fwa/runtime';
 import { onLines } from '../../realm/lines.ts';
 import { sandboxSettings } from '../sandbox-protocol.ts';
@@ -94,6 +95,14 @@ export function transport(address: string, token?: string): Transport {
   };
 }
 
+// Validate correlation before publishing a candidate image. Only Exec can
+// send intermediate notices before the final answer.
+const expected: Record<RealmRequestBody['kind'], RealmMessageBody['kind']> = {
+  Fs: 'FsDone', SharedTree: 'SharedTreeDone', Exec: 'ProcessDone', HostReturn: 'Done', Kill: 'Done',
+  InstallWheel: 'WheelDone', Git: 'GitDone', Npm: 'NpmDone', StageMounts: 'Done', StageFiles: 'Done',
+  CommitMounts: 'Done', MountOverlays: 'Overlays',
+};
+
 export function remoteStarter(connection: Transport, file: string, settings: SandboxSettings, existing: boolean): StartRealm {
   let required = existing;
   return events => {
@@ -102,6 +111,8 @@ export function remoteStarter(connection: Transport, file: string, settings: San
     let closed = false;
     let authenticated = false;
     let ready = false;
+    let uploaded = false;
+    const outstanding = new Map<number, RealmRequestBody['kind']>();
     let pending = Promise.resolve();
     const startup = setTimeout(() => finish('timeout opening remote sandbox'), 120_000);
     const lost = setTimeout(() => finish('remote sandbox stopped responding'), 75_000);
@@ -115,17 +126,19 @@ export function remoteStarter(connection: Transport, file: string, settings: San
       clearTimeout(startup);
       clearTimeout(lost);
       clearInterval(ping);
-      channel?.close();
-      replica.close();
-      events.ended(reason);
+      // A broken transport must not strand the transaction or the capacity slot.
+      try { channel?.close(); } catch { reason = 'remote transport close failed'; }
+      try { replica.close(); } finally { events.ended(reason); }
     }
     function disconnected() {
       finish(ready ? 'remote sandbox disconnected' : 'remote sandbox unavailable, full or authentication refused');
     }
     async function upload() {
       await channel.send('S' + sandboxSettings.encode(settings));
+      if (closed) return;
       for (const part of replica.restore()) {
         if (closed) return;
+        if (part.startsWith('C')) uploaded = true;
         await channel.send(part);
       }
     }
@@ -141,18 +154,30 @@ export function remoteStarter(connection: Transport, file: string, settings: San
           return;
         }
         if (line === '!') return;
+        if (!uploaded) return finish('workspace reply before upload');
         if (line.startsWith('B') || line.startsWith('C')) {
+          if (ready && !outstanding.size) return finish('unsolicited workspace update');
           replica.receive(line);
           return;
         }
-        if (!line.startsWith('R') || !replica.complete) return finish('incomplete remote workspace');
+        if (!line.startsWith('R')) return finish('invalid worker frame');
         const reply = line.slice(1);
+        const message = parseJson(realmMessage, reply);
+        if (!message.ok) return finish('invalid worker reply');
+        const { id, body } = message.value;
         if (!ready) {
-          const message = parseJson(realmMessage, reply);
-          if (!message.ok || message.value.id !== 0 || message.value.body.kind !== 'Ready' ||
-              (required && message.value.body.database !== 'Opened')) return finish('remote sandbox failed to restore');
+          if (id !== 0 || body.kind !== 'Ready') return finish('remote sandbox failed to restore');
+          replica.acceptReady(body.database, body.root);
           clearTimeout(startup);
           ready = required = true;
+        } else {
+          const request = outstanding.get(id);
+          const interim = body.kind === 'Started' || body.kind === 'HostCall';
+          if (!request || (interim ? request !== 'Exec' : body.kind !== expected[request] && body.kind !== 'Fault')) {
+            return finish('unexpected worker reply');
+          }
+          if (!interim) outstanding.delete(id);
+          replica.acceptReply();
         }
         events.line(reply);
       } catch {
@@ -170,7 +195,14 @@ export function remoteStarter(connection: Transport, file: string, settings: San
       kill, leave: kill,
       send(line) {
         if (Buffer.byteLength(line) >= MAX_FRAME) return finish('oversized workspace request');
-        pending = pending.then(() => closed ? undefined : channel.send('R' + line)).catch(disconnected);
+        pending = pending.then(() => {
+          if (closed) return;
+          // The local client has already encoded this request. Register only
+          // when handing it to the transport, never while it waits in line.
+          const request: RealmRequest = JSON.parse(line);
+          outstanding.set(request.id, request.body.kind);
+          return channel.send('R' + line);
+        }).catch(disconnected);
       },
     };
   };

@@ -65,7 +65,7 @@ interface Waiting {
 interface Realm {
   readonly link: RealmLink;
   readonly waiting: Map<number, Waiting>;
-  readonly onEnd: (() => void)[];
+  readonly ended: Promise<void>;
   alive: boolean;
 }
 
@@ -109,7 +109,8 @@ export class RealmClient implements Workspace {
     return new Promise((resolve, reject) => {
       let ready = false;
       const waiting = new Map<number, Waiting>();
-      const onEnd: (() => void)[] = [];
+      let signalEnd: () => void;
+      const ended = new Promise<void>(resolve => { signalEnd = resolve; });
       const held: { realm: Realm | undefined } = { realm: undefined };
       let idle: ReturnType<typeof setTimeout> | undefined;
       const armIdle = (): void => {
@@ -163,10 +164,10 @@ export class RealmClient implements Workspace {
           if (!ready) reject(cause);
           for (const request of waiting.values()) request.fail(cause);
           waiting.clear();
-          for (const told of onEnd.splice(0)) told();
+          signalEnd();
         },
       });
-      held.realm = { link, waiting, onEnd, alive: true };
+      held.realm = { link, waiting, ended, alive: true };
     });
   }
 
@@ -187,6 +188,9 @@ export class RealmClient implements Workspace {
         throw cause;
       }
       if (realm.alive) return realm;
+      // Idle release and terminate stop routing immediately. The old process
+      // can still hold the database lock and the last worker slot until close.
+      await realm.ended;
       // Recovery of the realm is reopening its database (23.1). Several requests can find it dead at
       // once: only the first starts a new one, and the rest wait for that one.
       if (this.realm === pending) this.realm = RealmClient.spawn(this.options).then((ready) => ready.realm);
@@ -370,11 +374,11 @@ export class RealmClient implements Workspace {
    */
   async terminate(): Promise<void> {
     const realm = await this.realm.catch(() => undefined);
-    if (realm === undefined || !realm.alive) return;
-    // Resolves once the link has gone, so nothing sent afterwards can reach the realm that is ending.
-    await new Promise<void>((resolve) => {
-      realm.onEnd.push(resolve);
+    if (realm === undefined) return;
+    if (realm.alive) {
+      realm.alive = false;
       realm.link.leave();
-    });
+    }
+    await realm.ended;
   }
 }
