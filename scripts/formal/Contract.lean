@@ -50,3 +50,16 @@ def expected : List Notice → Resolution
 def consecutive (start : Nat) : Nat → List (Option Nat)
   | 0 => []
   | k + 1 => some start :: consecutive (start + 1) k
+
+-- R1. For one dispatched call, none is an unrelated message or a timeout.
+-- A final provider failure is some 0. No bound on duplicate deliveries.
+def firstReceipt : List (Option Nat) → Option Nat
+  | [] => none
+  | msg :: rest =>
+    match msg with
+    | none => firstReceipt rest
+    | some amount => some amount
+
+def balance : Option Nat → Bool × Nat
+  | none => (true, 0)
+  | some cost => (false, cost)

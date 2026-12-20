@@ -1325,7 +1325,9 @@ A judge's verdict has the same requirement.
 On start, the imperative shell folds the log and delivers a `Resumed` message listing
 the awaited effects committed but never answered. The core decides each:
 
-- a model call is re-issued with its original idempotency key;
+- a model call is reissued with its original idempotency key and the model recorded
+  by `model_call`, including its limits and prices, even when role defaults changed.
+  Current access rules and live fact queries still apply when building the request.
 - a `tool_call` without a result gets `tool_outcome_unknown`, and the model is told to
   verify state before continuing;
 - a program run is recorded as `process_killed` and started again; the calls it makes that
@@ -1376,8 +1378,13 @@ awaits.
 
 When an awaited effect's deadline passes, or its agent stops, the imperative shell
 abandons the work: an open model request is aborted and not retried. An answer that
-still arrives is recorded as late; a completed model answer's tokens and cost are
-counted, because they were spent.
+still arrives is recorded as late. The first final model result closes the outstanding
+call. A completion counts its tokens and cost even after expiry. A provider failure
+closes it without model spend. Duplicate and unknown model replies produce
+`LateAnswer` without another charge. Network receipts on that first result, and on
+tool and egress replies that outlive their slots, still count toward reopened budgets
+(E9). This accounts for delivered receipts locally. A retry can incur remote charges
+if a provider does not honor the key. See the [recovery checks](../CONTRIBUTING.md#model-recovery-and-budget-accounting).
 
 ## 9. Multi-agent, context and providers
 

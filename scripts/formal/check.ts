@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { checkLean } from './check-lean.ts';
 import { observeHalts } from './halt/observe.ts';
+import { observeModels } from './model/observe.ts';
 import { observe } from './observe.ts';
 
 const source = import.meta.dirname;
@@ -14,6 +15,7 @@ const read = (file: string) => readFileSync(join(source, file), 'utf8');
 const verbose = process.argv.includes('--trace');
 const { windows, traces, writes } = observe(work, verbose);
 const halts = observeHalts(work, verbose);
+const models = observeModels(work, verbose);
 
 function toolsJar() {
   const version = '1.8.0';
@@ -116,7 +118,16 @@ function checkHalts(jar: string) {
   reject('!.pending = @ - 1', '!.pending = @', 'ReportIntegrity');
 }
 
-checkLean(work, windows, writes, halts.prefixes);
+function checkModels(jar: string) {
+  const { reject } = tlc(jar, 'model', models.traces, 'Obligation Accounting', 28);
+  reject('!.ticket = @ + 1', '!.ticket = @', 'Obligation');
+  reject('!.outstanding = 0', '!.outstanding = 1', 'Obligation');
+  reject('!.requests = @ + 1', '!.requests = @ + x.waiting', 'Accounting');
+  reject('!.rejected = @ + 1', '!.rejected = @ + 1, !.spend = @ + 1019', 'Accounting');
+}
+
+checkLean(work, windows, writes, halts.prefixes, models.charges);
 const jar = toolsJar();
 checkWrites(jar);
 checkHalts(jar);
+checkModels(jar);

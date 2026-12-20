@@ -205,6 +205,7 @@ are involved. Temporary databases and generated TLA+ files live under `scripts/w
 | Can a crash or deadline lose a write obligation or dispatch it twice (K2, K3, K4, D17)? | TLC explores the reachable states of the write protocol and checks safety and deadlocks | One actor, one request, one workspace write, at most one successful reply and one timeout |
 | How far can recovery trust a damaged log (K7)? | Lean characterizes the longest consecutive usable prefix. The runner must apply exactly that many rows | A row's readability is supplied independently by a fault fixture |
 | Does a repeatedly failing actor halt and report once (K7)? | A second TLC model checks the stop, marker, pending report and receipt against SQLite | One broken actor, one retry, one directory report, simulated directory receipt |
+| What survives a model retry, timeout or duplicate delivery (K2, K4, R1, E9)? | Lean checks the outstanding call and first final charge. TLC checks recovery, delivery and budget accounting | One call, scripted provider and deadline. TLC bounds the replies to two. Lean takes arbitrary finite lists |
 | Do these abstractions describe the code we ship? | Observations from the production runner, agent, codecs and SQLite, compared on every run | Finite conformance tests. There is no machine-checked refinement proof of TypeScript, SQLite or the OS |
 
 [observe.ts](scripts/formal/observe.ts) uses the [same binding as Session](packages/agent/runtime/src/session/agent-binding.ts),
@@ -227,8 +228,8 @@ that never enables expiry cannot exhibit a late reply. These need independent ch
 
 [check-lean.ts](scripts/formal/check-lean.ts) builds the contract first in a fresh directory.
 It contains the event semantics and the expected outcome of a message sequence. It cannot
-call the candidate scan or message transition. The three proof modules import that contract.
-The audit imports the proofs and requires all five results at fixed types without additional
+call the candidate scan or message transition. The four proof modules import that contract.
+The audit imports the proofs and requires all six results at fixed types without additional
 hypotheses. Lean checks the proofs and reports the transitive dependencies of the required
 results with [`#print axioms`](https://lean-lang.org/doc/reference/latest/Axioms).
 
@@ -378,6 +379,54 @@ the claim. There are no added axioms, fairness assumptions or state constraints.
 The [halt configuration](scripts/formal/halt/Conformance.cfg) uses the same trace and
 coverage checks as the write model. Negative controls halt too early, omit the marker,
 lose the pending report or leave a delivered report pending.
+
+### Model recovery and budget accounting
+
+Start with [the input contract](scripts/formal/Contract.lean). Project the mailbox onto
+one issued call. A timeout ends the wait, while the provider can still return a bill.
+A final failure closes the call for zero spend. A completion closes it for the amount
+in its usage receipt. The first final result wins even if a later one disagrees.
+
+- `firstReceipt` searches the entire input for the first final result. `balance` turns
+  that result into an outstanding flag and spend. [Charge.lean](scripts/formal/Charge.lean)
+  independently folds one message at a time, adding cost to a running total.
+  `requiredCharge` equates the two for every finite list, including empty lists,
+  zero costs, timeouts and any number of duplicates. It has no premises or axioms.
+- [The observer](scripts/formal/model/observe.ts) reads the actual mailbox row before
+  deletion and adds its tag only after commit. A line beginning with `B` contains
+  comma-separated tags. A dot means no final result and a number means a final cost.
+  For example, `B.,0,1019` must yield `0 0` because the provider failed first.
+  The observer computes the tags from the raw replies at fixed rates of one and
+  two microdollars per input and output token. It compares Lean's output at each
+  prefix with the replayed agent's open calls and spend. It also checks
+  [modelSpend and recordedEgress](packages/agent/runtime/src/session/usage.ts)
+  against the agent, including session and role budgets.
+- [Recovery.tla](scripts/formal/model/Recovery.tla) starts after dispatch. Recovery
+  trades the pending outbox row for a queued `Resumed` instruction and then
+  reissues the call. A timeout and a later reply may both be queued. Another
+  completion can arrive before or after processing the first. [Safety.tla](scripts/formal/model/Safety.tla)
+  derives the expected charge from the offered replies, their first outcome and
+  the remaining mailbox depth. It checks the outstanding flag separately, so a bug
+  that leaves the call open cannot justify a second charge. Negative controls lose
+  the retry, leave a call open, omit a late network request or bill a duplicate.
+- The [TLC configuration](scripts/formal/model/Conformance.cfg) uses the same
+  bidirectional trace checks as the write model. The 24 scenarios combine checkpoint
+  intervals 1 and 1000, no timeout or a queued or consumed timeout, success or failure,
+  and two reply delivery orders relative to processing. The harness changes the default
+  price on restart and compares the entire reissued effect with the original. It
+  restarts with a retry queued, with answers queued and after consumption.
+  [Core tests](packages/agent/core/test/model-recovery.test.ts) also cover summary
+  retries, unknown IDs and late tool traffic.
+
+**Assumptions and limits.** One runner acts at a time. SQLite transactions are atomic
+and messages of equal priority are FIFO. The model uses a single 18-byte exchange
+per result, a first completion of 100 input and 10 output tokens or a failure,
+and a conflicting completion with 999 input tokens. It adds no axioms, fairness
+or state constraints. Lean takes the projected fees as inputs. Neither check proves
+the provider honored an idempotency key, the remote invoice was correct, or a request
+lost before its receipt reached the mailbox was free. Current policy and live fact
+queries still apply when assembling a retry. The checked identity is the committed
+`CallModel` effect. The checks do not compare serialized HTTP bodies.
 
 ### Changing a contract or investigating a failure
 
