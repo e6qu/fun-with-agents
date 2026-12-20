@@ -1594,7 +1594,6 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         return;
       }
       case 'ToolResult': {
-        for (const record of message.egress) emit(tx, { kind: 'egress_request', record });
         switch (message.outcome.kind) {
           case 'Succeeded':
             completeSlot(tx, slot, message.outcome.content, true, [], 0);
@@ -1614,7 +1613,6 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
         return;
       }
       case 'EgressResult': {
-        for (const record of message.outcome.records) emit(tx, { kind: 'egress_request', record });
         switch (message.outcome.kind) {
           case 'Responded':
             completeSlot(tx, slot, message.content, true, [], message.outcome.response.status);
@@ -1938,13 +1936,19 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
 
   function onModelResult(tx: Tx, message: Extract<AgentMessage, { kind: 'ModelResult' }>): void {
     const phase = tx.state.phase;
-    if ((phase.kind !== 'AwaitingModel' && phase.kind !== 'Compacting') || phase.effect !== message.effect) {
-      // K4: never a silent success. An answer that completed was paid for, so its usage is counted.
+    const current = (phase.kind === 'AwaitingModel' || phase.kind === 'Compacting') && phase.effect === message.effect;
+    // A timeout stops the turn but leaves a receipt outstanding. Duplicate
+    // and unknown answers must not create spend or orphan usage records.
+    if (!current && !tx.state.modelCalls.some(open => open.effect === message.effect)) {
+      fail(tx, { kind: 'LateAnswer', effect: message.effect, message: message.kind });
+      return;
+    }
+    for (const record of message.egress) emit(tx, { kind: 'egress_request', record });
+    if (!current) {
       if (message.result.kind === 'Completed') fail(tx, { kind: 'LateModelAnswer', effect: message.effect, usage: message.result.message.usage });
       else fail(tx, { kind: 'LateAnswer', effect: message.effect, message: message.kind });
       return;
     }
-    for (const record of message.egress) emit(tx, { kind: 'egress_request', record });
     if (message.result.kind === 'Failed') {
       // A8: a provider error is reported as it is. Nothing else is tried.
       fail(tx, { kind: 'ModelFailed', failure: message.result.failure });
@@ -2015,6 +2019,11 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
     if (message.kind === 'ModelResult') {
       onModelResult(tx, message);
       return;
+    }
+    // A tool that outlives its slot still spent the network budget.
+    if (message.kind === 'ToolResult' || message.kind === 'EgressResult') {
+      const records = message.kind === 'ToolResult' ? message.egress : message.outcome.records;
+      for (const record of records) emit(tx, { kind: 'egress_request', record });
     }
     // A decision that was asked for is recorded whatever becomes of the answer it came with: it was paid for (DM9).
     if (message.kind === 'HookVerdict' || message.kind === 'JudgeResult') recordDecision(tx, message);

@@ -1,6 +1,7 @@
 import Checkpoint
 import Write
 import Prefix
+import Charge
 
 -- These signatures belong to the contract. No caller-supplied premise is available.
 set_option warningAsError true
@@ -26,11 +27,16 @@ theorem requiredPrefix (start k : Nat) (rows : List (Option Nat)) :
     k ≤ usable start rows ↔ rows.take k = consecutive start k :=
   prefixExact start k rows
 
+theorem requiredCharge (messages : List (Option Nat)) :
+    messages.foldl book (true, 0) = balance (firstReceipt messages) :=
+  chargeOnce messages
+
 #print axioms requiredPrefix
 #print axioms requiredCheckpoint
 #print axioms requiredNoCheckpoint
 #print axioms requiredSuffix
 #print axioms requiredWrite
+#print axioms requiredCharge
 
 -- C and . are event tags. W, T, R and . are dequeued messages for a write.
 def checkWindow (line : String) : IO Unit := do
@@ -61,6 +67,16 @@ def checkPrefix (line : String) : IO Unit := do
     return some seq
   IO.println (usable start rows)
 
+-- B followed by comma-separated costs from dequeued provider results.
+def checkCharge (line : String) : IO Unit := do
+  let tags := if line.isEmpty then [] else line.splitOn ","
+  let messages ← tags.mapM fun tag => do
+    if tag == "." then return none
+    let some amount := tag.toNat? | throw (IO.userError "bad receipt")
+    return some amount
+  let (pending, spend) := messages.foldl book (true, 0)
+  IO.println s!"{if pending then 1 else 0} {spend}"
+
 def main : IO Unit := do
   let input ← IO.getStdin
   repeat
@@ -69,5 +85,6 @@ def main : IO Unit := do
     let tags := (line.drop 1).trimAscii.toString
     if line.startsWith "L" then checkWindow tags
     else if line.startsWith "M" then checkWrite tags
+    else if line.startsWith "B" then checkCharge tags
     else if line.startsWith "P" then checkPrefix tags
     else throw (IO.userError "bad trace")

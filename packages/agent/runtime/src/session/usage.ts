@@ -37,7 +37,7 @@ export interface RecordedEgress {
  */
 const READ = new Set(['egress_request', 'model_call', 'assistant_message', 'judge_message', 'error', 'decision', 'tool_call', 'tool_result']);
 
-export function recordedEgress(store: Store, config: Config): RecordedEgress {
+export function recordedEgress(store: Store, config: Pick<Config, 'roles' | 'rootRole' | 'acceptanceJudge' | 'decisions'>): RecordedEgress {
   const handedOut: HandedOutToken[] = [];
   const perRole = new Map<RoleName, EgressUsage>();
   let total: EgressUsage = ZERO_USAGE;

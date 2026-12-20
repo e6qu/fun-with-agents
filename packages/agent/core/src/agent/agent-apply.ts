@@ -402,16 +402,19 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
     }
 
     case 'model_call': {
+      // A replay without a checkpoint may start with different role defaults.
+      // The session keeps the recorded model until a model-change epoch.
       const modelCalls = [...state.modelCalls.filter((open) => open.effect !== event.effect), { effect: event.effect, model: event.model }];
       if (event.purpose === 'Summary') {
         // What the summary may fold away is still unseen: only a turn request shows input to the model as it was sent.
-        return { ...next, modelCalls, completion: 'Open', phase: { kind: 'Compacting', effect: event.effect, fromSeq: event.fromSeq, switchTo: event.switchTo } };
+        return { ...next, model: event.model, modelCalls, completion: 'Open', phase: { kind: 'Compacting', effect: event.effect, fromSeq: event.fromSeq, switchTo: event.switchTo } };
       }
       // A handoff keeps no rounds: the next epoch starts from the plan file alone.
       const keep = parameters.compaction.mode === 'Handoff' ? 0 : parameters.compaction.keepRecentRounds;
       const recentRounds = keep === 0 ? [] : [...state.recentRounds, event.seq].slice(-keep);
       return {
         ...next,
+        model: event.model,
         modelCalls,
         phase: { kind: 'AwaitingModel', effect: event.effect, fromSeq: event.fromSeq },
         steering: 'None',
@@ -703,7 +706,9 @@ export function applyEvent(parameters: AgentParameters, state: AgentState, event
       if (event.error.kind === 'ModelFailed' && (state.phase.kind === 'AwaitingModel' || state.phase.kind === 'Compacting')) {
         return { ...next, modelCalls: answered(state, state.phase.effect) };
       }
-      if (event.error.kind === 'LateAnswer') return { ...next, modelCalls: answered(state, event.error.effect) };
+      if (event.error.kind === 'LateAnswer' && (event.error.message === 'ModelResult' || event.error.message === 'Resumed')) {
+        return { ...next, modelCalls: answered(state, event.error.effect) };
+      }
       if (event.error.kind !== 'LateModelAnswer') return next;
       // The answer was discarded, but it was paid for (R1), at the rates of the model it was sent to.
       const usage = event.error.usage;
