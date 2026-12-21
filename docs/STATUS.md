@@ -193,8 +193,10 @@ Parts that cannot yet be used alone:
   space and a redirect under `local-key` fail saying why. `pnpm run test:browser`. The serving
   commands ([USAGE.md](USAGE.md#other-hosts)) answered as expected; no session against a real model
   was run.
-- **Firefox and WebKit** run the storage, Python, replay and WASI hard-kill tests in
-  `browser-engines`. WebKit skips the Playwright redirect fixture
+- **Firefox and WebKit** run the browser tests on Linux. Both run the WASI hard kills.
+  The Linux WebKit embedded origin runs out of space on the OPFS BlockStore suite,
+  SciPy, the shared library and replay fixtures. CI runs these on macOS WebKit along
+  with both hard kills. WebKit skips the Playwright redirect fixture
   ([engine differences](#browser-engines)).
 
 ### Examples and keys
@@ -1078,6 +1080,11 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
 | Workspace realm | a confined Node or Deno process | the realm's Worker behind the frame | not run |
 | Egress | `createEgressProxy`, the same in a named sandbox (`SandboxTokens.through`), `relayEgressProxy` | `createEgressProxy`, `relayEgressProxy` | `createEgressProxy`, made as the agent component makes it (`guestEgress`) |
 
+- SQLite workspace backends on Node, Deno, WebKit, Firefox, Chromium and wasmtime
+  share `sqliteBlockStore` in `workspace-host/src/fs/block-store.ts`. An operation that
+  fails rolls back to its savepoint. If SQLite already rolled back the entire batch,
+  the caller receives the original failure and must reopen the workspace. The stale
+  connection refuses further writes and commits, including through prepared statements.
 - **Where they run**: Node and Deno (`evals/test/conformance.test.ts`,
   `workspace-host/test/node.test.ts`); Chromium, Firefox and WebKit
   (`host-browser/test-browser/conformance.test.ts`);

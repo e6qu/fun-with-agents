@@ -12,7 +12,8 @@ import type { Option } from '@fwa/core';
 import type { SqlStore } from '@fwa/facts';
 import { sqliteTransactions } from '@fwa/runtime';
 import type { SqlConnection, SqlStoreValue } from '@fwa/runtime';
-import type { BlockStore, SqlRow, SqlValue, Statement, TransactionEnd } from '@fwa/workspace-host';
+import { sqliteBlockStore } from '@fwa/workspace-host';
+import type { BlockStore, SqlRow, SqlValue, Statement } from '@fwa/workspace-host';
 
 export interface HostDatabase {
   readonly name: string;
@@ -119,15 +120,6 @@ export function factStore(db: HostDatabase): SqlStore {
 
 /** The BlockStore the workspace filesystem runs on: one SQLite transaction holds everything since the last commit. */
 export function blockStore(db: HostDatabase): BlockStore {
-  let batchOpen = false;
-  let inTransaction = false;
-
-  const ensureBatch = (): void => {
-    if (batchOpen) return;
-    exec(db.handle, 'BEGIN');
-    batchOpen = true;
-  };
-
   const rows = (statement: string, params: readonly SqlValue[]): SqlRow[] => {
     const result = query(db.handle, statement, params.map(toValue));
     return result.values.map((values) => values.map((value) => fromValue(value, db.name)));
@@ -135,52 +127,16 @@ export function blockStore(db: HostDatabase): BlockStore {
 
   const prepare = (statement: string): Statement => ({
     run: (params) => {
-      ensureBatch();
       return toNumber(run(db.handle, statement, params.map(toValue)), db.name);
     },
     all: (params) => {
-      ensureBatch();
       return rows(statement, params);
     },
     get: (params): Option<SqlRow> => {
-      ensureBatch();
       const first = rows(statement, params)[0];
       return first === undefined ? none : some(first);
     },
   });
 
-  const transaction = <T>(fn: () => TransactionEnd<T>): T => {
-    if (inTransaction) throw new Error('transactions do not nest');
-    ensureBatch();
-    exec(db.handle, 'SAVEPOINT fwa_unit');
-    inTransaction = true;
-    let end: TransactionEnd<T>;
-    try {
-      end = fn();
-    } catch (cause) {
-      exec(db.handle, 'ROLLBACK TO fwa_unit');
-      exec(db.handle, 'RELEASE fwa_unit');
-      inTransaction = false;
-      throw cause;
-    }
-    if (end.kind === 'Rollback') exec(db.handle, 'ROLLBACK TO fwa_unit');
-    exec(db.handle, 'RELEASE fwa_unit');
-    inTransaction = false;
-    return end.value;
-  };
-
-  return {
-    exec: (statements) => {
-      ensureBatch();
-      exec(db.handle, statements);
-    },
-    prepare,
-    transaction,
-    commit: () => {
-      if (inTransaction) throw new Error('commit inside a transaction');
-      if (!batchOpen) return;
-      exec(db.handle, 'COMMIT');
-      batchOpen = false;
-    },
-  };
+  return sqliteBlockStore(sql => exec(db.handle, sql), prepare);
 }

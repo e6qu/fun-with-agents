@@ -117,6 +117,13 @@ jobs:
           export FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels"
           bash scripts/fetch-test-wheels.sh
           pnpm run test:portable
+      - name: Run WebKit storage, replay and recovery cases with the macOS storage quota
+        env:
+          FWA_BROWSER: webkit
+        run: |
+          pnpm --filter @fwa/host-browser exec playwright install webkit
+          export FWA_PYODIDE_WHEEL_CACHE="$RUNNER_TEMP/wheels"
+          node scripts/with-temp.ts node --test --test-concurrency=1 packages/hosts/host-browser/test-browser/{conformance,m2,wasi-kill}.test.ts
 
   # The same host package on the second runtime (P3): the realm under Deno's
   # permission model, the store, and the end-to-end sessions with the scripted model.

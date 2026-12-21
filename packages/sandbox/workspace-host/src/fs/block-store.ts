@@ -38,3 +38,83 @@ export interface BlockStore {
   /** Makes everything executed so far durable. */
   readonly commit: () => void;
 }
+
+/**
+ * A SQLite transaction holds everything since the last durable commit.
+ * Each workspace operation gets a savepoint in that transaction. SQLite
+ * can roll back the entire batch on a storage error. If cleanup then fails,
+ * preserve the initiating error and refuse further work on this connection.
+ * Otherwise the next write could silently run in autocommit mode.
+ */
+export function sqliteBlockStore(exec: (sql: string) => void, prepare: (sql: string) => Statement): BlockStore {
+  let batchOpen = false;
+  let inTransaction = false;
+  let failed: Error | undefined;
+
+  const check = () => {
+    if (failed) throw failed;
+  };
+  const invalidate = (cause: unknown) => {
+    failed = new Error('the workspace batch failed and must be reopened', { cause });
+  };
+  const execute = <T>(work: () => T): T => {
+    check();
+    try {
+      if (!batchOpen) {
+        exec('BEGIN');
+        batchOpen = true;
+      }
+      return work();
+    } catch (cause) {
+      // Block further writes even if the operation catches the error.
+      // Only a successful rollback to the savepoint can clear it.
+      invalidate(cause);
+      throw cause;
+    }
+  };
+
+  const transaction = <T>(fn: () => TransactionEnd<T>): T => {
+    if (inTransaction) throw new Error('transactions do not nest');
+    execute(() => exec('SAVEPOINT fwa_unit'));
+    inTransaction = true;
+    let end: TransactionEnd<T> | undefined;
+    try {
+      const result = fn();
+      check();
+      end = result;
+      return end.value;
+    } finally {
+      inTransaction = false;
+      try {
+        if (end?.kind !== 'Commit') exec('ROLLBACK TO fwa_unit');
+        exec('RELEASE fwa_unit');
+        failed = undefined;
+      } catch (cleanup) {
+        invalidate(cleanup);
+        // If fn threw, let its original error reach the caller.
+        if (end !== undefined) throw cleanup;
+      }
+    }
+  };
+
+  return {
+    exec: sql => execute(() => exec(sql)),
+    prepare: sql => {
+      check();
+      const statement = prepare(sql);
+      return {
+        run: params => execute(() => statement.run(params)),
+        get: params => execute(() => statement.get(params)),
+        all: params => execute(() => statement.all(params)),
+      };
+    },
+    transaction,
+    commit: () => {
+      check();
+      if (inTransaction) throw new Error('commit inside a transaction');
+      if (!batchOpen) return;
+      execute(() => exec('COMMIT'));
+      batchOpen = false;
+    },
+  };
+}

@@ -47,3 +47,9 @@ export async function openContext(): Promise<OpenedContext> {
   const context = await browser.newContext();
   return { context, close: () => browser.close() };
 }
+
+// The embedded origin in Playwright's Linux WebKit hits QuotaExceededError
+// during these fixtures. CI runs them in the macOS WebKit job as well.
+export const largeStorageSkip = engineName === 'webkit' && process.platform === 'linux'
+  ? 'the Linux WebKit embedded storage quota cannot hold this fixture (covered on macOS WebKit)'
+  : false;
