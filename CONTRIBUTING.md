@@ -435,11 +435,13 @@ queries still apply when assembling a retry. The checked identity is the committ
 ### Remote workspace recovery (S4)
 
 [Recovery.tla](scripts/formal/replica/Recovery.tla) models startup with an existing
-image. Two blocks can arrive in order, followed by a matching or corrupt seal.
+image and the first command after a successful restore. Two blocks can arrive in order, followed by a matching or corrupt seal.
 The worker can disconnect or claim success even before sending all the data.
 [Safety.tla](scripts/formal/replica/Safety.tla) derives permission to replace the
 image from the **offered inputs** alone. Both blocks and the manifest must change
-together, only after a valid seal and an `Opened` reply with the saved root.
+together, only after a valid seal and either an `Opened` reply with the saved root
+during restore or a matching `Done` during a command. An unchanged command may
+finish without any transfer. A matching `Fault` must leave the old image intact.
 It checks acceptance and rejection separately. A failure to notify the client
 can leave the right bytes on disk and still violate the protocol.
 
@@ -450,13 +452,20 @@ transport. For each distinct input prefix it seeds a fresh SQLite file, sends th
 frames and kills the child process with `SIGKILL`. At a reply it kills the child
 inside the delivery or failure callback, so committing after delivery is visible.
 The parent reopens SQLite and reads both byte strings, the manifest and the root
-directly. The 13 traces reuse 17 independently measured prefixes. This assumes
+directly. The 30 traces reuse 38 independently measured prefixes. This assumes
 the same input prefix produces the same result on each run.
 
 Run `pnpm run formal --trace` to see the schedules. `L` and `R` replace blocks,
 `S` seals them and `X` supplies the old seal. Digits 1–6 offer a valid reopen,
 unexpected creation, a different root, a malformed reply, a startup fault or a
-disconnect. To add a failure, extend the input map, schedules and projection in
+disconnect. `C` first reopens the original image, sends `CommitMounts` through
+the production transport and lets the send queue run. Inputs 7–9 offer a
+matching success, matching fault or success for another request. In `CLRS8`
+the client sees both changed blocks and a valid seal before the worker faults.
+The parent must recover both original blocks and the original manifest. A
+mutation that treats that fault as a successful reply must fail `AtomicImage`.
+
+To add a failure, extend the input map, schedules and projection in
 `observe.ts`, add the action to `Steps` and check its required outcome separately
 in `Safety.tla`. Inspect the state count and controls in
 [checkReplicas](scripts/formal/check.ts). They force early publication, a torn
@@ -470,8 +479,10 @@ checks the recovered bytes independently. It exercises SQLite process recovery
 on the test filesystem. It does not prove power-loss durability, authentication,
 worker honesty, digest correctness or the contents of the opaque workspace.
 [Integration tests](packages/hosts/host-node/test-node/fleet-recovery.test.ts)
-cover first creation, older replicas without a saved root, later replies and idle
-wakeups outside this model.
+cover first creation, older replicas without a saved root, concurrent wakeups,
+deadlines, stale callbacks and repeated failures outside this model. The
+command branch uses a single outstanding request with an ordered link. It
+does not establish general exactly-once execution across external systems.
 
 ### Cancellation while waking a worker (7.1, K4)
 
@@ -510,6 +521,29 @@ wall-clock deadlines, executor interruption or filesystem effects.
 [Real realm tests](packages/hosts/host-node/test/realm-kill.test.ts) exercise both
 stop modes and check for writes. [Socket tests](packages/hosts/host-node/test-node/sandbox-process.test.ts)
 cover another member with the same execution ID and a shared queue.
+
+### Adding a restartable component
+
+Follow the [crash-only architecture](docs/ARCHITECTURE.md#recovery-from-a-crash).
+Name the durable store, its writer, the supervisor and what is lost if the
+component disappears. Put the commit before the acknowledgement. Mark the old
+instance unavailable before closing it. Make repeated starts safe and bound
+restart attempts. Describe what happens when the store is absent or unreadable.
+Only retry operations whose replay is safe, with their original identities.
+
+Exercise a real crash before and after the commit and inside the delivery
+callback. Restart from the same store and check durable contents independently
+of what the component reported. Include a second crash during recovery, a late
+reply and a concurrent caller. Verify the failure case without running any
+shutdown hooks. For a workspace change run `pnpm run formal` plus the runner,
+workspace and fleet tests below.
+
+```sh
+node scripts/with-temp.ts node --test --test-concurrency=1 \
+  packages/hosts/host-node/test/runner.test.ts \
+  packages/sandbox/workspace-host/test/node.test.ts \
+  packages/hosts/host-node/test-node/fleet-recovery.test.ts
+```
 
 ### Changing a contract or investigating a failure
 

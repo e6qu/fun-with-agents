@@ -96,7 +96,7 @@ import { correlation } from '../observability/observer.ts';
 import { SessionSignals } from './session-signals.ts';
 import type { EffectSpan } from './session-signals.ts';
 import { agentBinding } from './agent-binding.ts';
-import { ActorRunner } from './runner.ts';
+import { ActorRunner, startOnce } from './runner.ts';
 import { egressHookGate, hasEgressHooks } from './egress-hooks.ts';
 import type { EvaluationPort } from '../improve/evaluation.ts';
 import { keepRecord, readRecords, recordReport } from '../improve/record-book.ts';
@@ -307,7 +307,7 @@ export class Session {
   }
 
   /** Starts every actor of the session. Starting is recovering (K2). */
-  start(): void {
+  readonly start = startOnce(() => {
     const { store } = this.deps;
     this.directory.start();
     if (store.getActor(MAIN_AGENT).kind === 'None') {
@@ -341,7 +341,7 @@ export class Session {
         this.deps.notify({ kind: 'Fault', actor: MAIN_AGENT, detail: `an import or rewind could not be finished: ${cause instanceof Error ? cause.message : String(cause)}` }),
       );
     }
-  }
+  });
 
   /** Settles once `start` has finished what it recovers; rejects, naming the cause, when it could not. */
   settled(): Promise<void> {

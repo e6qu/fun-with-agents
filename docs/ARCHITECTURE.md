@@ -173,8 +173,34 @@ sequenceDiagram
 
 ## Recovery from a crash
 
-There is no shutdown code (K1): stopping a session and killing its process are the same, and
-starting is recovering (K2). Everything that matters is in the store:
+A crash can happen during startup, after a commit, or before a reply reaches its caller.
+The test for this architecture is whether recovery still works if **every shutdown
+callback is skipped**. A user stop changes the conversation and is recorded as a command.
+A process death writes nothing. Both enter through the same recovery code on restart.
+
+[Candea and Fox](https://static.usenix.org/events/hotos03/tech/full_papers/candea/candea_html/)
+describe isolated components, external state stores, bounded resource ownership and
+requests whose retry semantics are explicit. [Microreboot](https://www.usenix.org/legacy/events/osdi04/tech/full_papers/candea/candea_html/index.html)
+applies this to restarting one component while others continue. [The LWN discussion](https://lwn.net/Articles/191059/)
+explains why testing only orderly shutdown misses crashes during work. Here those
+ideas determine which component must restart and what a new instance may trust.
+
+| Failure boundary | Durable authority | Volatile state discarded | Recovery owner |
+|---|---|---|---|
+| Actor | Events, mailbox, outbox, recovery marker | Folded state, timers, pending promises | Session recreates each runner and sends `Resumed` |
+| Private realm | Committed workspace and root layer | Executor, dirty pages, queued commands, link callbacks | `RealmClient` starts one replacement on demand |
+| SSH or cloud worker | Agent-side SQLite replica, manifest and saved root | Remote scratch database and unfinished transfer | `remoteStarter` restores the accepted image on an available worker |
+| Shared sandbox | Broker records and shared workspace | A departing client's link, or all links if the realm dies | Broker owns the process and reconnecting clients check the tree |
+| External effect | Committed intent and any recorded result | Open request and partial stream | The actor decides whether to reissue, replay a journal or report uncertainty |
+
+An orderly [worker drain](SANDBOXES.md#readiness-and-scale-in) only changes admission.
+An existing client may finish ordinary commits during the grace period. A hard kill
+at any instant exercises the same recovery contract. Browser pool closure speeds up
+lock release. Neither mechanism saves the last copy of application state on exit.
+
+### Durable actor state
+
+The actor store supplies the following records.
 
 | Table | Holds | Written |
 |---|---|---|
@@ -189,7 +215,10 @@ starting is recovering (K2). Everything that matters is in the store:
 `Session.start` starts the directory, records the main agent if it is new, then adopts every
 recorded agent and workflow, parents before children (a child's parameters are narrowed from its
 parent's), and starts each runner. A workspace move cut short is finished, with the main agent held
-until it is. Each runner's `start` (`runner.ts`):
+until it is. Both `Session` and `ActorRunner` use `startOnce`. A duplicate start
+on a live instance leaves its mailbox, effects and timers alone. A failed instance
+reports the same error on reuse. The supervisor creates a fresh instance to retry recovery.
+The diagram shows `ActorRunner.start` in `runtime/src/session/runner.ts`.
 
 ```mermaid
 flowchart TB
@@ -259,6 +288,59 @@ killed (`process_killed`), and the next request starts a new realm on the same d
 workspace commits at every tool return, at a program's exit and before any host call leaves the
 sandbox (6.2), so a kill loses only what a running program had not yet committed. If the agent
 restarted too, the run is replayed as above.
+
+### One workspace failure, end to end
+
+```mermaid
+sequenceDiagram
+  participant A as Agent
+  participant C as RealmClient
+  participant W as Worker
+  participant D as Agent replica
+  A->>C: Workspace operation
+  C->>W: Request with ID
+  W->>D: Changed blocks and seal
+  alt Matching successful reply
+    W->>C: Done with request ID
+    C->>D: Commit staged image
+    C->>A: Deliver reply
+  else Fault, bad reply or disconnect
+    C->>D: Abandon staged image
+    C->>A: Fail outstanding work
+    A->>C: Independent next request
+    C->>W: Restore last accepted image on replacement
+    W->>C: Opened with original root
+    C->>W: Send only the new request
+  end
+```
+
+1. `workspace-host/src/realm/realm-serve.ts` returns expected errors such as a
+   missing file as typed replies. An exception retires the runner before reporting
+   a fault. Queued turns cannot commit the failed operation's dirty state.
+2. `runtime/src/realm/realm-client.ts` marks a link dead before calling kill or
+   leave. Buffered replies and host calls from that link are ignored. New work
+   waits for transport closure, which releases the slot. A named broker can
+   refuse an individual request without discarding other members' work.
+3. Concurrent requests share a single wake. The default readiness deadline is
+   120 seconds (`RealmClientOptions.readyTimeoutMs`). Expiry requests closure.
+   Each transport must eventually report `ended`. The client cannot infer
+   ownership release from a timer alone. A replacement that dies at readiness
+   fails the waiting requests. Explicit termination cancels pending recovery,
+   including a startup that has yet to reply. A later request can try again.
+4. `host-node/src/sandbox/fleet/client.ts` validates the reply against outstanding
+   requests before publishing a sealed delta. A seal checks bytes. Only the
+   protocol can establish that a reply belongs to a request. A fault rolls back
+   the staged transfer even if the request ID matches.
+
+**Limits.** The diagram shows one remote operation and a final `Done` response.
+A running program can publish earlier committed progress at host calls. Local
+storage can commit before the agent sees a reply. Neither a disconnect nor a
+rolled-back transfer establishes that an external action never happened. Keep
+the original effect ID for a supported retry and report an unknown outcome
+where execution cannot safely be repeated. Recovery assumes the durable store
+survives, the supervisor can eventually start a healthy component and the worker
+honors the protocol. Memory-only browser workspaces cannot recover after loss
+of their only copy.
 
 ## Where it is tested
 

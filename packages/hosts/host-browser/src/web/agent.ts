@@ -280,9 +280,11 @@ function realmStarter(control: Port, config: Config, log: Observer, early: Early
     };
     // Taken before the first await, so that a second realm never gets the files handed to the first.
     const files = early.take();
+    let dispatched = false;
     const start = async (): Promise<void> => {
       step("reading the workspace realm's files");
       const { sqliteWasm, quickjsWasm, pyodideWasm, pyodideStdlib, pyodideLock, typescript, typescriptLibrary, wasiTools } = await files;
+      if (over) return;
       const init: RealmInit = {
         pageCacheBytes: config.filesystem.pageCacheBytes,
         maxFileBytes: config.filesystem.maxFileBytes,
@@ -303,6 +305,7 @@ function realmStarter(control: Port, config: Config, log: Observer, early: Early
         wasiTools,
       };
       step('waiting for the workspace realm to say it is ready');
+      dispatched = true;
       control.postMessage({ kind: 'Start', generation: mine, init }, [
         channel.port2,
         sqliteWasm,
@@ -317,7 +320,15 @@ function realmStarter(control: Port, config: Config, log: Observer, early: Early
     };
     start().catch((cause: unknown) => end(cause instanceof Error ? cause.message : 'the realm could not be started'));
     // The frame ends the Worker and says so; `ended` follows from its report.
-    const kill = (): void => control.postMessage({ kind: 'Kill', generation: mine });
+    const kill = (): void => {
+      if (over) return;
+      if (dispatched) control.postMessage({ kind: 'Kill', generation: mine });
+      else {
+        // The frame cannot acknowledge a generation it has never seen.
+        channel.port2.close();
+        end('stopped while loading workspace files');
+      }
+    };
     return {
       send: (line) => channel.port1.postMessage(line),
       kill,

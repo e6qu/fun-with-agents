@@ -28,6 +28,9 @@ export interface RealmLinkEvents {
 
 /** One started realm, as the client holds it. */
 export interface RealmLink {
+  /** A named sandbox can reattach to an already-running realm. Its broker
+   * can refuse one request without crashing the shared process. */
+  readonly shared?: true;
   /** Sends one encoded request. */
   readonly send: (line: string) => void;
   /** Ends the realm at once, whatever it is doing. `ended` follows. */
@@ -45,6 +48,8 @@ export type StartRealm = (events: RealmLinkEvents) => RealmLink;
 
 export interface RealmClientOptions {
   readonly start: StartRealm;
+  /** Time for a new link to report Ready. Defaults to two minutes, including workspace restore. */
+  readonly readyTimeoutMs?: number;
   /** Private realms can release compute between requests. Their database outlives the link. */
   readonly idleMs?: number;
   /** Returns the script that defines a program's `tools` object (section 10). */
@@ -70,6 +75,14 @@ interface Realm {
   alive: boolean;
 }
 
+// Fence the old link before calling the transport. A buffered success or
+// host call can arrive synchronously from kill(), or before the close event.
+function retire(realm: Realm, action: 'kill' | 'leave'): void {
+  if (!realm.alive) return;
+  realm.alive = false;
+  realm.link[action]();
+}
+
 /** Before dispatch a stop is local. Afterwards only the receiving realm owns this run. */
 interface Run {
   realm: Realm | undefined;
@@ -88,28 +101,36 @@ export interface OpenedRealm {
 
 export class RealmClient implements Workspace {
   private readonly options: RealmClientOptions;
-  private realm: Promise<Realm>;
-  /** The last start failed: the next request starts one again, rather than every later one failing as it did. */
-  private retry = false;
+  private realm: Realm;
+  private readonly root: LayerId;
+  private waking: Promise<Realm> | undefined;
+  private opening: Realm | undefined;
+  private stops = 0;
   private nextId = 1;
   /** The runs asked for and not yet ended, by execution. */
   private readonly runs = new Map<string, Run>();
 
-  private constructor(options: RealmClientOptions, realm: Promise<Realm>) {
+  private constructor(options: RealmClientOptions, realm: Realm, root: LayerId) {
     this.options = options;
     this.realm = realm;
+    this.root = root;
   }
 
   /** Starts the realm and waits until it reports that it is contained and ready. */
   static async open(options: RealmClientOptions): Promise<OpenedRealm> {
     // Awaited before anything is built on it: a realm that refuses to start is this call's one
     // failure, not also a second promise that nobody holds.
+    if (options.readyTimeoutMs !== undefined &&
+        (!Number.isSafeInteger(options.readyTimeoutMs) || options.readyTimeoutMs < 1 || options.readyTimeoutMs > 2_147_483_647)) {
+      throw new Error('invalid realm readiness timeout');
+    }
     const ready = await RealmClient.spawn(options);
-    const workspace = new RealmClient(options, Promise.resolve(ready.realm));
+    if (!ready.realm.alive) throw new Error('the workspace realm ended at startup');
+    const workspace = new RealmClient(options, ready.realm, ready.root);
     return { workspace, root: ready.root, database: ready.database };
   }
 
-  private static spawn(options: RealmClientOptions): Promise<{ readonly realm: Realm; readonly root: LayerId; readonly database: 'Created' | 'Opened' }> {
+  private static spawn(options: RealmClientOptions, expected?: LayerId, opening?: (realm: Realm) => void): Promise<{ readonly realm: Realm; readonly root: LayerId; readonly database: 'Created' | 'Opened' }> {
     return new Promise((resolve, reject) => {
       let ready = false;
       const waiting = new Map<number, Waiting>();
@@ -123,9 +144,7 @@ export class RealmClient implements Workspace {
         idle = setTimeout(() => {
           const realm = held.realm;
           if (!realm?.alive || waiting.size) return;
-          // Stop routing requests before asking the transport to disconnect.
-          realm.alive = false;
-          realm.link.leave();
+          retire(realm, 'leave');
         }, options.idleMs);
       };
       let failure: Error | undefined;
@@ -133,10 +152,7 @@ export class RealmClient implements Workspace {
         if (failure) return;
         failure = new Error(detail);
         const realm = held.realm;
-        if (realm?.alive) {
-          realm.alive = false;
-          realm.link.leave();
-        }
+        if (realm) retire(realm, 'leave');
       };
       const events: RealmLinkEvents = {
         line: (line) => {
@@ -149,7 +165,12 @@ export class RealmClient implements Workspace {
           if (!ready) {
             if (id === 0 && body.kind === 'Fault') return refuse(`the workspace realm refused to start: ${body.detail}`);
             if (id !== 0 || body.kind !== 'Ready') return refuse('unexpected realm startup reply');
+            if (expected !== undefined) {
+              if (body.root !== expected) return refuse('workspace root changed during recovery');
+              if (!held.realm.link.shared && body.database !== 'Opened') return refuse('the replacement realm created a new workspace');
+            }
             ready = true;
+            clearTimeout(startup);
             armIdle();
             resolve({ realm: held.realm, root: body.root, database: body.database });
             return;
@@ -167,9 +188,13 @@ export class RealmClient implements Workspace {
           }
           waiting.delete(id);
           request.settle(body);
+          // Ordinary command errors are typed replies. A Fault from a
+          // private realm makes all remaining volatile state suspect.
+          if (body.kind === 'Fault' && !held.realm.link.shared) return refuse(body.detail);
           armIdle();
         },
         ended: (detail) => {
+          clearTimeout(startup);
           clearTimeout(idle);
           if (held.realm !== undefined) held.realm.alive = false;
           const cause = failure ?? new Error(`the workspace realm ended (${detail})`);
@@ -186,36 +211,32 @@ export class RealmClient implements Workspace {
         line: line => held.realm ? events.line(line) : early.push(() => events.line(line)),
         ended: detail => held.realm ? events.ended(detail) : early.push(() => events.ended(detail)),
       });
+      const startup = setTimeout(() => refuse('timeout waiting for workspace realm readiness'), options.readyTimeoutMs ?? 120_000);
       held.realm = { link, waiting, ended, alive: true };
+      opening?.(held.realm);
       for (const deliver of early) deliver();
     });
   }
 
   private async current(run?: Run): Promise<Realm> {
-    for (;;) {
-      if (run?.cancelled) throw new Error('the run was stopped');
-      if (this.retry) {
-        this.retry = false;
-        this.realm = RealmClient.spawn(this.options).then((ready) => ready.realm);
-      }
-      const pending = this.realm;
-      let realm: Realm;
-      try {
-        realm = await pending;
-      } catch (cause) {
-        // A realm that could not be started fails this request. A named sandbox's process can be started
-        // again by its user (section 28), so the next request tries again instead of failing as this one did.
-        if (this.realm === pending) this.retry = true;
-        throw cause;
-      }
-      if (realm.alive) return realm;
-      // Idle release and terminate stop routing immediately. The old process
-      // can still hold the database lock and the last worker slot until close.
-      await realm.ended;
-      // Recovery of the realm is reopening its database (23.1). Several requests can find it dead at
-      // once: only the first starts a new one, and the rest wait for that one.
-      if (!run?.cancelled && this.realm === pending) this.realm = RealmClient.spawn(this.options).then((ready) => ready.realm);
-    }
+    const previous = this.realm;
+    if (previous.alive) return previous;
+    // The old process can still own the database and the last worker slot.
+    const stops = this.stops;
+    await previous.ended;
+    if (stops !== this.stops) throw new Error('the workspace realm was stopped before restart');
+    if (run?.cancelled) throw new Error('the run was stopped');
+    if (this.realm !== previous) return this.realm;
+    // Concurrent callers share one attempt. A replacement that dies at
+    // Ready fails this request. Only a later request may try again.
+    this.waking ??= RealmClient.spawn(this.options, this.root, realm => { this.opening = realm; }).then(({ realm }) => {
+      this.realm = realm;
+      return realm;
+    }).finally(() => {
+      this.opening = undefined;
+      this.waking = undefined;
+    });
+    return this.waking;
   }
 
   private async request(body: RealmRequestBody): Promise<RealmMessageBody> {
@@ -240,10 +261,7 @@ export class RealmClient implements Workspace {
         // leave its waiter holding a capacity slot indefinitely.
         realm.waiting.delete(id);
         reject(cause);
-        if (realm.alive) {
-          realm.alive = false;
-          realm.link.leave();
-        }
+        retire(realm, 'leave');
       }
     });
   }
@@ -267,7 +285,7 @@ export class RealmClient implements Workspace {
     this.runs.set(request.execution, run);
     const arm = (realm: Realm): void => {
       if (timer !== undefined) return;
-      timer = setTimeout(() => realm.link.kill(), request.limits.wallMs + this.options.hardKillGraceMs);
+      timer = setTimeout(() => retire(realm, 'kill'), request.limits.wallMs + this.options.hardKillGraceMs);
       run.started = true;
       if (run.hardStop) this.escalate(run);
       watch?.started();
@@ -309,18 +327,12 @@ export class RealmClient implements Workspace {
   async git(request: GitRequest): Promise<GitReply> {
     const reply = await this.request({ kind: 'Git', request });
     if (reply.kind === 'GitDone') return reply.reply;
-    // A git request that faulted may have written part of a directory without committing it. The realm ends
-    // itself where it can; it is killed from here as well, so that on every host the next request finds a
-    // fresh realm on what was committed (K1).
-    await this.terminate();
     throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
   }
 
   async npm(request: NpmRequest): Promise<NpmReply> {
     const reply = await this.request({ kind: 'Npm', request });
     if (reply.kind === 'NpmDone') return reply.reply;
-    // As for git: a request that faulted may have written part of a package without committing it (K1).
-    await this.terminate();
     throw new Error(reply.kind === 'Fault' ? `workspace: ${reply.detail}` : `workspace: unexpected reply ${reply.kind}`);
   }
 
@@ -388,7 +400,7 @@ export class RealmClient implements Workspace {
     const realm = run.realm;
     if (realm === undefined || run.timer !== undefined) return;
     run.timer = setTimeout(() => {
-      if (realm.alive) realm.link.kill();
+      retire(realm, 'kill');
     }, this.options.hardKillGraceMs);
   }
 
@@ -413,12 +425,13 @@ export class RealmClient implements Workspace {
    * sessions in it, and only this session's link to it ends (section 28).
    */
   async terminate(): Promise<void> {
-    const realm = await this.realm.catch(() => undefined);
-    if (realm === undefined) return;
-    if (realm.alive) {
-      realm.alive = false;
-      realm.link.leave();
-    }
+    // Cancel work waiting for the old slot as well as a replacement still
+    // loading its files. A later request can explicitly wake the client.
+    this.stops++;
+    const waking = this.waking;
+    const realm = this.opening ?? this.realm;
+    retire(realm, 'leave');
     await realm.ended;
+    if (waking) await waking.catch(() => undefined);
   }
 }

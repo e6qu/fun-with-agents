@@ -244,6 +244,36 @@ test('an awaited effect with a mismatched payload cannot settle a different entr
   assert.equal(store.mailboxDepth(main), 0);
 });
 
+test('starting a live actor again preserves its awaited work and does not redeliver mail', () => {
+  const store = fresh('runner-repeat');
+  const r = rig();
+  const runner = new ActorRunner(binding(main), r.host(never, store));
+  runner.start();
+  runner.deliver({ kind: 'Ask' });
+  runner.deliver({ kind: 'Add', n: 1, tell: 'main.1' });
+  const pending = store.pendingEffects(main);
+  assert.equal(pending.length, 2);
+  runner.start();
+  assert.deepEqual(store.pendingEffects(main), pending);
+  assert.deepEqual(r.performed, pending.map(effect => effect.id));
+  assert.equal(r.timers.length, 1);
+});
+
+test('retrying a failed start requires a fresh runner and cannot spend the recovery budget twice', () => {
+  const store = fresh('runner-failed-start');
+  const broken = new ActorRunner(binding(main), rig().host(never, {
+    ...store,
+    enqueue: () => { throw new Error('injected start failure'); },
+  }));
+  assert.throws(() => broken.start(), /injected start failure/);
+  const marker = store.getValue('recovery:main');
+  assert.throws(() => broken.start(), /injected start failure/);
+  assert.deepEqual(store.getValue('recovery:main'), marker);
+  const freshRunner = new ActorRunner(binding(main), rig().host(never, store));
+  freshRunner.start();
+  assert.equal(freshRunner.isHalted, false);
+});
+
 test('a failed commit leaves the runner where its log is', () => {
   const real = fresh('runner-commit');
   let failNext = false;

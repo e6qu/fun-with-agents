@@ -9,7 +9,8 @@
 // A browser's quota is its own, and reaching it for real would fill the disk
 // of the machine the test runs on. The test makes the browser's refusal
 // instead: the realm Worker's synchronous file handles throw the
-// QuotaExceededError a full origin throws, for as long as the test says.
+// QuotaExceededError a full origin throws for the rest of that Worker's
+// life. The new realm gets normal file handles without any repair step.
 //
 // Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. The model is scripted.
 
@@ -26,27 +27,17 @@ const page = await host.open();
 
 const requestCount = (from: Page = page): Promise<number> => agentWorker(from).evaluate(() => (globalThis as unknown as { fwaTest: TestHooks }).fwaTest.requestCount());
 
-/** Makes every write of the realm Worker's file handles fail as a full origin's do, or write again. */
-async function full(refuse: boolean): Promise<void> {
-  await realmWorker(page).evaluate((refusing) => {
-    // A Worker's own type, which this file's library does not declare.
-    type Handles = { write: unknown; fwaWrite?: unknown };
-    const handles = (globalThis as unknown as { FileSystemSyncAccessHandle: { prototype: Handles } }).FileSystemSyncAccessHandle.prototype;
-    handles.fwaWrite ??= handles.write;
-    const write = handles.fwaWrite;
-    handles.write = refusing
-      ? () => {
-          throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
-        }
-      : write;
-  }, refuse);
-}
-
 test('7.3 on the browser: a write the browser refuses for want of space fails saying so, and the workspace writes again once there is room', { timeout: 180_000 }, async () => {
   const first = await requestCount();
   await send(page, JSON.stringify([reply(call('w1', 'write_file', { path: 'before.txt', content: 'kept' })), reply(say('Written.'))]));
   await settled(page, 1);
-  await full(true);
+  const failedWorker = realmWorker(page);
+  await failedWorker.evaluate(() => {
+    const handles = (globalThis as unknown as { FileSystemSyncAccessHandle: { prototype: { write: unknown } } }).FileSystemSyncAccessHandle.prototype;
+    handles.write = () => {
+      throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+    };
+  });
   await send(page, JSON.stringify([reply(call('w2', 'write_file', { path: 'big.txt', content: 'x'.repeat(200_000) })), reply(say('Tried.'))]));
   const tried = await settled(page, 2);
   const refused = await toolResults(page, first + 3);
@@ -56,12 +47,12 @@ test('7.3 on the browser: a write the browser refuses for want of space fails sa
     reasons.some((reason) => reason.includes('the browser will store no more for this site: its storage quota is used up (QuotaExceededError)')),
     `the log says why, plainly: ${reasons.join('; ')}`,
   );
-  await full(false);
   await send(
     page,
     JSON.stringify([reply(call('w3', 'write_file', { path: 'after.txt', content: 'room again' }), call('w4', 'read_file', { path: 'before.txt' })), reply(say('Done.'))]),
   );
   const log = await settled(page, 3);
+  assert.notEqual(realmWorker(page), failedWorker, 'a new worker opened the committed workspace');
   assert.deepEqual(stops(log), ['Completed', 'Completed', 'Completed']);
   assert.deepEqual(await toolResults(page, first + 5), ['Ok: added /workspace/after.txt', 'Ok: kept']);
 });

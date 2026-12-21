@@ -59,6 +59,10 @@ At capacity the agent returns an error. A full worker refuses the upgrade with
 HTTP 503. The client retries a failed upgrade twice before sending credentials.
 Provision headroom for bursts. A slow cloud scaling policy can take longer than
 these retries. No request in flight is automatically replayed by the transport.
+The [recovery path](ARCHITECTURE.md#one-workspace-failure-end-to-end) bounds
+each wake to one shared start attempt. A link has two minutes by default to
+announce readiness. A new private realm must reopen the previous root. A
+fault invalidates the connection and discards any unacknowledged transfer.
 
 Stopping a program before dispatch cancels just that program. A second request
 waiting for the same worker can continue. In a named sandbox a queued stop removes

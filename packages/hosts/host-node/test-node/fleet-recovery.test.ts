@@ -3,10 +3,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, statSync, truncateSync, unlinkSync } from 'node:fs';
 import { test } from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
-import { jsonPayload } from '@fwa/core';
+import { jsonPayload, octetPayload } from '@fwa/core';
 import { realmMessage } from '@fwa/ports';
 import { RealmClient } from '@fwa/runtime';
-import { layer, path } from '../../../agent/core/test/support.ts';
+import type { StartRealm } from '@fwa/runtime';
+import { count, effect, layer, millis, path } from '../../../agent/core/test/support.ts';
 import { NodeWorkspace } from '../src/realm/node-workspace.ts';
 import { sandboxSettings } from '../src/sandbox/sandbox-protocol.ts';
 import { worker } from '../src/sandbox/fleet/worker.ts';
@@ -146,6 +147,7 @@ const request = JSON.stringify({ id: 9, body: { kind: 'CommitMounts' }, trace: {
 
 for (const [failure, reply] of [
   ['lost link', ''],
+  ['matching fault', 'R' + realmMessage.encode({ id: 9, body: { kind: 'Fault', detail: 'write failed' } })],
   ['wrong answer type', 'R' + realmMessage.encode({ id: 9, body: { kind: 'Started' } })],
   ['wrong request id', 'R' + realmMessage.encode({ id: 10, body: { kind: 'Done' } })],
   ['malformed answer', 'R{}'],
@@ -307,3 +309,161 @@ for (const failure of ['bad reply', 'send throws']) {
     }
   });
 }
+
+for (const replacement of ['wrong root', 'created', 'died at readiness']) {
+  test(`recovery bounds each wake to one attempt on replacement failure (${replacement})`, async () => {
+    const options = workspaceOptions(tempDirectory('realm-wake'), '');
+    let launches = 0;
+    let sends = 0;
+    const start = new SandboxCapacity(1).wrap(events => {
+      const n = ++launches;
+      const close = () => events.ended('closed');
+      if (n === 2) {
+        events.line(ready(replacement === 'created' ? 'Created' : 'Opened', replacement === 'wrong root' ? layer('L2') : root));
+        if (replacement === 'died at readiness') close();
+      } else events.line(ready(n === 1 ? 'Created' : 'Opened'));
+      return {
+        send(line) {
+          sends++;
+          events.line(realmMessage.encode({ id: JSON.parse(line).id, body: { kind: 'Done' } }));
+        },
+        leave: close, kill: close,
+      };
+    });
+    const { workspace } = await RealmClient.open({ ...options, start });
+    await workspace.terminate();
+    const callers = await Promise.allSettled([workspace.commitMounts(), workspace.commitMounts()]);
+    assert.deepEqual(callers.map(c => c.status), ['rejected', 'rejected']);
+    assert.equal(launches, 2);
+    assert.equal(sends, 0);
+    await workspace.commitMounts();
+    assert.equal(launches, 3);
+    assert.equal(sends, 1);
+    await workspace.terminate();
+  });
+}
+
+test('a private realm fault retires its whole generation before another reply can escape', async () => {
+  const options = workspaceOptions(tempDirectory('realm-fault'), '');
+  let launches = 0;
+  let left = 0;
+  const sent: number[] = [];
+  const start: StartRealm = events => {
+    const n = ++launches;
+    events.line(ready('Opened'));
+    const close = () => {
+      left++;
+      // A late buffered success cannot acknowledge a sibling after retirement.
+      events.line(realmMessage.encode({ id: sent[0]!, body: { kind: 'Done' } }));
+      events.ended('closed');
+    };
+    return {
+      send(line) {
+        const id: number = JSON.parse(line).id;
+        sent.push(id);
+        if (n === 1 && sent.length === 2) events.line(realmMessage.encode({ id, body: { kind: 'Fault', detail: 'write failed' } }));
+        if (n > 1) events.line(realmMessage.encode({ id, body: { kind: 'Done' } }));
+      },
+      leave: close, kill: close,
+    };
+  };
+  const { workspace } = await RealmClient.open({ ...options, start });
+  const a = workspace.commitMounts();
+  const b = workspace.commitMounts();
+  await Promise.all([assert.rejects(a, /write failed/), assert.rejects(b, /write failed/)]);
+  assert.equal(left, 1);
+  assert.equal(sent.length, 2);
+  await workspace.commitMounts();
+  assert.equal(launches, 2);
+  assert.equal(sent.length, 3);
+  await Promise.all([workspace.terminate(), workspace.terminate()]);
+  assert.equal(left, 2);
+});
+
+test('silent startup expires and releases the only slot before a new attempt', { timeout: 5000 }, async () => {
+  const options = workspaceOptions(tempDirectory('realm-ready'), '');
+  let launches = 0;
+  let leaves = 0;
+  const start = new SandboxCapacity(1).wrap(events => {
+    if (++launches !== 2) events.line(ready('Opened'));
+    const close = () => { leaves++; events.ended('closed'); };
+    return {
+      send: line => events.line(realmMessage.encode({ id: JSON.parse(line).id, body: { kind: 'Done' } })),
+      leave: close, kill: close,
+    };
+  });
+  const { workspace } = await RealmClient.open({ ...options, start, readyTimeoutMs: 25 });
+  await workspace.terminate();
+  await assert.rejects(workspace.commitMounts(), /timeout waiting/);
+  assert.equal(launches, 2);
+  assert.equal(leaves, 2);
+  await workspace.commitMounts();
+  assert.equal(launches, 3);
+  await workspace.terminate();
+});
+
+test('termination cancels pending recovery before and during startup', { timeout: 5000 }, async () => {
+  const options = workspaceOptions(tempDirectory('realm-stop'), '');
+  let launches = 0;
+  let leaves = 0;
+  const start = new SandboxCapacity(1).wrap(events => {
+    if (++launches !== 2) events.line(ready('Opened'));
+    const close = () => { leaves++; events.ended('closed'); };
+    return {
+      send: line => events.line(realmMessage.encode({ id: JSON.parse(line).id, body: { kind: 'Done' } })),
+      leave: close, kill: close,
+    };
+  });
+  const { workspace } = await RealmClient.open({ ...options, start });
+  await workspace.terminate();
+  const waiting = assert.rejects(workspace.commitMounts(), /stopped before restart/);
+  await workspace.terminate();
+  await waiting;
+  assert.equal(launches, 1);
+  const opening = assert.rejects(workspace.commitMounts(), /realm ended/);
+  await tick();
+  assert.equal(launches, 2);
+  await workspace.terminate();
+  await opening;
+  assert.equal(leaves, 2);
+  await workspace.commitMounts();
+  assert.equal(launches, 3);
+  await workspace.terminate();
+});
+
+test('hard kill ignores buffered success and host calls from the retired process', { timeout: 5000 }, async () => {
+  const options = workspaceOptions(tempDirectory('realm-retired'), '');
+  let calls = 0;
+  let kills = 0;
+  const start: StartRealm = events => {
+    events.line(ready('Opened'));
+    let id = 0;
+    return {
+      send(line) {
+        id = JSON.parse(line).id;
+        events.line(realmMessage.encode({ id, body: { kind: 'Started' } }));
+      },
+      kill() {
+        kills++;
+        events.line(realmMessage.encode({ id, body: { kind: 'HostCall', tool: 'read', index: 0, args: jsonPayload('{}') } }));
+        const empty = octetPayload(new Uint8Array());
+        events.line(realmMessage.encode({ id, body: {
+          kind: 'ProcessDone', end: { kind: 'Exited', code: 0 }, stdout: empty, stderr: empty,
+          value: { kind: 'NoValue' }, changes: [],
+        } }));
+        events.ended('killed');
+      },
+      leave: () => events.ended('closed'),
+    };
+  };
+  const { workspace } = await RealmClient.open({ ...options, start, hardKillGraceMs: 1 });
+  const result = await workspace.exec({
+    execution: effect('main#1:exec'), layer: root, cwd: path('/'), program: { kind: 'Shell', command: 'echo test' },
+    access: { readable: [], writable: [], protected: [] }, seed: { time: millis(1), random: 1 },
+    limits: { wallMs: count(10), memoryBytes: count(65536), outputBytes: count(100), hostCalls: count(1) },
+  }, () => { calls++; });
+  assert.equal(result.end.kind, 'Killed');
+  assert.equal(calls, 0);
+  assert.equal(kills, 1);
+  await workspace.terminate();
+});

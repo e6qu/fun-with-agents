@@ -246,6 +246,7 @@ export function sandboxRealmStarter(options: SandboxLinkOptions): StartRealm {
       send: (line) => {
         if (!over && !socket.destroyed) socket.write(`${REALM_LINE}${line}\n`);
       },
+      shared: true,
       // The realm is the sandbox's, so it is the sandbox's process that kills it; this link ends when it has.
       kill: () => {
         if (!over && !socket.destroyed) socket.write(frame({ kind: 'KillRealm' }));
