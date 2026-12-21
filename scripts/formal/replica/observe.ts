@@ -43,17 +43,34 @@ async function crash(file: string, schedule: string) {
     writeSync(1, consumed + ':' + outcome);
     process.kill(process.pid, 'SIGKILL');
   }
-  start({ line: () => cut('accepted'), ended: () => cut('rejected') });
+  let opened: string | undefined;
+  const link = start({
+    line: line => {
+      if (consumed === 'C' && !opened) {
+        opened = line;
+      } else cut('accepted');
+    },
+    ended: () => cut('rejected'),
+  });
   deliver('A');
   await tick();
+  const answer = (id: number, body: object) => 'R' + JSON.stringify({ id, body });
   const inputs: Record<string, string> = {
     L: block(0, next[0]!), R: block(1, next[1]!), S: seal(next), X: seal(old),
     '1': ready('Opened', 'L1'), '2': ready('Created', 'L1'), '3': ready('Opened', 'L2'),
     '4': 'R{}', '5': 'R{"id":0,"body":{"kind":"Fault","detail":"refused"}}',
+    '7': answer(9, { kind: 'Done' }), '8': answer(9, { kind: 'Fault', detail: 'write failed' }),
+    '9': answer(10, { kind: 'Done' }),
   };
   for (const tag of schedule) {
     consumed += tag;
-    if (tag === '6') drop();
+    if (tag === 'C') {
+      deliver(seal(old));
+      deliver(ready('Opened', 'L1'));
+      assert.equal(opened, ready('Opened', 'L1').slice(1));
+      link.send(JSON.stringify({ id: 9, body: { kind: 'CommitMounts' }, trace: { kind: 'None' } }));
+      await tick();
+    } else if (tag === '6') drop();
     else deliver(inputs[tag]!);
   }
   cut('pending');
@@ -82,9 +99,10 @@ function snapshot(work: string, schedule: string) {
     assert.ok(manifest === seal(old) || manifest === seal(next));
     assert.equal(db.prepare('SELECT root FROM identity WHERE id=1').get()?.['root'], 'L1');
     return {
+      command: Number(schedule.startsWith('C')),
       blocks: schedule.match(/[LR]/g)?.length ?? 0,
       seal: schedule.includes('X') ? 2 : Number(schedule.includes('S')),
-      reply: Number(schedule.match(/[1-6]/)?.[0] ?? 0),
+      reply: Number(schedule.match(/[1-9]/)?.[0] ?? 0),
       accepted: Number(result === 'accepted'), rejected: Number(result === 'rejected'),
       left: versions[0]!, right: versions[1]!, manifest: Number(manifest === seal(next)),
     };
@@ -97,6 +115,10 @@ export function observeReplicas(work: string, verbose: boolean) {
   const cuts = new Map<string, ReturnType<typeof snapshot>>();
   const schedules = ['LRX', 'LRS2', 'LRS3', 'LRS4', 'LRS5'];
   for (const prefix of ['', 'L', 'LR', 'LRS']) schedules.push(prefix + '1', prefix + '6');
+  schedules.push('CLRX');
+  for (const prefix of ['C', 'CL', 'CLR', 'CLRS']) {
+    for (const reply of ['6', '7', '8', '9']) schedules.push(prefix + reply);
+  }
   return schedules.map(schedule => {
     const trace = [];
     for (let i = 0; i <= schedule.length; i++) {

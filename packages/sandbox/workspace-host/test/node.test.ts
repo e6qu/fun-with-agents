@@ -1,6 +1,7 @@
 // Runs the conformance suite against the Node backend, and checks S4 against
 // a real process kill.
 
+import { DatabaseSync } from 'node:sqlite';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -8,7 +9,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 
-import { Count, hashBytes, LayerId, Millis, textPayload, utf8Decode, WorkspacePath } from '@fwa/core';
+import { Count, none, hashBytes, LayerId, Millis, textPayload, utf8Decode, WorkspacePath } from '@fwa/core';
+import { realmRequest } from '@fwa/ports';
+import { ProcessRunner } from '../src/realm/process-runner.ts';
+import { serveRealm } from '../src/realm/realm-serve.ts';
 import type { BlockStore } from '../src/index.ts';
 import { conformanceCases, WorkspaceFs } from '../src/index.ts';
 import { openNodeBlockStore } from '../src/fs/node-store.ts';
@@ -135,6 +139,68 @@ function path(text: string): WorkspacePath {
   if (WorkspacePath.is(text)) return text;
   throw new Error(`not a path: ${text}`);
 }
+
+test('a rejected asynchronous turn fences the program already queued behind it', async () => {
+  const { fs } = WorkspaceFs.create(options(openNodeBlockStore(freshDatabase())));
+  const runner = new ProcessRunner({
+    fs, quickjs: none, python: none, wasiTools: new Map(), sitePackages: path('/site'), workspaceMount: path('/'),
+    typescriptCompiler: none, typescriptLibrary: none, stackBytes: 65536,
+    stripTypes: code => ({ ok: true, code }), now: Date.now, after: () => () => {},
+    started: () => {}, hostCall: () => {}, hearKills: () => {},
+  });
+  const executed: string[] = [];
+  const first = runner.inTurn(async () => {
+    executed.push('first');
+    await Promise.resolve();
+    throw new Error('injected asynchronous failure');
+  });
+  const next = runner.inTurn(async () => { executed.push('next'); });
+  await Promise.all([
+    assert.rejects(first, /injected asynchronous failure/),
+    assert.rejects(next, /workspace realm has ended/),
+  ]);
+  assert.deepEqual(executed, ['first']);
+});
+
+test('a realm retires on a failed commit before another request can publish the failed write', () => {
+  const file = freshDatabase();
+  const actual = openNodeBlockStore(file);
+  let broken = false;
+  const { fs, root } = WorkspaceFs.create(options({
+    ...actual,
+    commit() {
+      if (broken) throw new Error('injected commit failure');
+      actual.commit();
+    },
+  }));
+  let ends = 0;
+  const replies: string[] = [];
+  const receive = serveRealm({
+    fs, quickjs: none, python: none, wasiTools: new Map(), sitePackages: path('/site'), workspaceMount: path('/'),
+    typescriptCompiler: none, typescriptLibrary: none, stackBytes: 65536, readWaiting: none,
+    stripTypes: code => ({ ok: true, code }),
+    send: (id, body) => replies.push(`${id}:${body.kind === 'Fault' ? body.detail : body.kind}`),
+    end: () => { ends++; },
+  });
+  const stat = { kind: 'Stat', layer: root, path: path('/file') } as const;
+  const probe = (id: number) => receive(realmRequest.encode({ id, trace: none, body: { kind: 'Fs', request: stat } }));
+  probe(1); // NotFound is an ordinary result.
+  assert.equal(ends, 0);
+  broken = true;
+  receive(realmRequest.encode({ id: 2, trace: none, body: { kind: 'Fs', request: {
+    kind: 'Write', layer: root, path: stat.path, content: textPayload('never committed'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' },
+  } } }));
+  broken = false;
+  probe(3);
+  assert.deepEqual(replies, ['1:FsDone', '2:injected commit failure']);
+  assert.equal(ends, 1);
+  // A fresh reader sees only the committed snapshot while the old connection
+  // is still alive, even on a host where ending the worker is asynchronous.
+  const reader = new DatabaseSync(file, { readOnly: true });
+  try {
+    assert.equal(reader.prepare("SELECT COUNT(*) AS n FROM entries WHERE path='/file'").get()?.['n'], 0);
+  } finally { reader.close(); }
+});
 
 test('S4: a process killed with SIGKILL loses nothing it committed', () => {
   const file = freshDatabase();

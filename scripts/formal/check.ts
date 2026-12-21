@@ -131,9 +131,10 @@ function checkModels(jar: string) {
 }
 
 function checkReplicas(jar: string) {
-  const { reject } = tlc(jar, 'replica', replicas, 'AtomicImage Acknowledgement', 17);
+  const { reject } = tlc(jar, 'replica', replicas, 'AtomicImage Acknowledgement', 38);
   reject('!.seal = 1', '!.seal = 1, !.left = 1, !.right = 1, !.manifest = 1', 'AtomicImage');
   reject('!.right = 1', '!.right = 0', 'AtomicImage');
+  reject('kind # 7', 'kind # 7 /\\ kind # 8', 'AtomicImage');
   reject('kind = 1', 'kind > 0', 'Acknowledgement');
   reject('!.rejected = @ + 1', '!.rejected = @', 'Acknowledgement');
 }

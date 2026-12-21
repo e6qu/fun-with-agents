@@ -53,11 +53,11 @@ These bind every requirement and every line of code.
    fails with a typed error. Nothing downstream accepts unparsed data or re-checks.
 7. **JSON stays at the edge.** JSON is a wire format, not a type. No generic JSON type
    exists anywhere in the program, and no domain type is derived from a wire schema.
-8. **Crash-only.** Stopping is crashing and starting is recovering. There is no
-   shutdown code and no separate startup path: the recovery path is the only way in,
-   so it runs constantly. All state that matters is in a durable store. An unexpected
-   fault is handled by killing the smallest unit that contains it and recovering, not
-   by repair code.
+8. **Crash-only.** A process can disappear between any two instructions.
+   Commit durable decisions before acknowledging them. Startup always runs
+   recovery. Retire the smallest unit that contains an unexpected fault.
+   Draining connections and releasing resources can reduce disruption, but
+   correctness must survive skipping both.
 9. **Unattended.** No operation waits for a human and nothing asks for approval. What
    the agent may do is fixed before it starts, by containment (the sandbox) and by
    declared policy (tools, paths, egress). Anything outside them is denied, never
@@ -239,11 +239,11 @@ once the component it measures exists; the measurements are in
 
 | ID | Requirement |
 |---|---|
-| K1 | There is no shutdown code: no shutdown hooks, no flush on exit, no cleanup path. Stopping an agent records a `Stopped` state and kills it. |
+| K1 | Durability never depends on shutdown hooks, exit-time flushes or cleanup. An explicit stop is a durable domain command. Process loss needs no final event. |
 | K2 | Startup and recovery are the same code path. |
 | K3 | A message is committed to the recipient's mailbox before it is acknowledged to the sender. |
 | K4 | Every effect carries a deadline. An effect not answered by its deadline produces a failure message. Work that waits its turn before it starts (a program queued behind others in the realm) has its whole deadline counted again from when it starts. |
-| K5 | Restart units are named: executor process, workspace realm, actor. Killing any of them loses no committed data. |
+| K5 | Restart units include executors, workspace realms, worker links and actors. Killing any of them preserves acknowledged state. |
 | K6 | A fault in the pure core is not retried. The actor halts with an error and a bug record carrying the reproducing sequence; the rest of the session runs on. The imperative shell reports for the halted actor: its spawner is told it failed, what it started is cancelled, and the directory records how it ended. |
 | K7 | If recovery fails at the same log position more than the configured number of times, the actor halts and is reported for, as under K6. |
 | K8 | Recovery meets a time budget. The core emits checkpoint events at a configured interval so folding starts from the latest one. |
@@ -3015,12 +3015,20 @@ suite (17.1), the configuration as it is and the fact tools removed from every r
 
 ## 23. Crash-only
 
+The design follows Candea and Fox's [Crash-Only Software](https://static.usenix.org/events/hotos03/tech/full_papers/candea/candea_html/)
+and the follow-up [Microreboot](https://www.usenix.org/legacy/events/osdi04/tech/full_papers/candea/candea_html/index.html).
+We separate durable state from replaceable computation and bound the work of
+each recovery attempt. [The implementation guide](ARCHITECTURE.md#recovery-from-a-crash)
+maps the rules to the code, including when a retry would be unsafe.
+
 ### 23.1 Restart units (K5)
 
 | Unit | Killed when | Recovers by |
 |---|---|---|
 | Executor process | A limit is exceeded, or it faults | Nothing to recover; the next run is fresh |
 | Workspace realm | A hard limit, a fault, or the end of its agent | Reopening its database; code-mode runs replay |
+| Private remote worker link | Disconnect, idle release, failed restore, fault or deadline | Obtain a slot and restore the last accepted agent-side replica. Discard incomplete transfers |
+| Named sandbox connection | Session departure or broker disconnect | Rejoin the recorded shared tree. The broker owns the shared process |
 | Actor (agent, workflow, directory, project memory) | Host restart, deploy, fault in its imperative shell | Folding its log from the latest checkpoint and handling `Resumed` |
 
 ### 23.2 What is a crash and what is not
@@ -3038,6 +3046,12 @@ suite (17.1), the configuration as it is and the fact tools removed from every r
 Beyond K1 to K9:
 
 - A stopped session is started the same way a crashed one is (K1, K2).
+  Calling start twice on a live instance leaves its current work alone.
+  After a failed start the supervisor constructs a fresh instance.
+- A failed workspace request never causes the transport to resend it. A new
+  request can trigger one shared attempt to recover. The replacement must
+  report the previous root and a private realm must reopen its database.
+  A matching request ID on a fault cannot authorize replica publication.
 - A realm holds a lock beside its database while it runs and names its process there.
   Only one starter can have a realm on a database (a session holds its session's lock,
   a named sandbox's process its sandbox's), so a realm still holding the lock when a

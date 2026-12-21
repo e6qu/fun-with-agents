@@ -168,6 +168,9 @@ export function remoteStarter(connection: Transport, file: string, settings: San
           const request = outstanding.get(id);
           const step = request && realmReply(request, body);
           if (!step || step === 'Invalid') return finish('unexpected worker reply');
+          // A fault can follow a partially applied operation. Never publish
+          // a staged image for it, even with a matching request id.
+          if (body.kind === 'Fault') return finish(`workspace fault: ${body.detail}`);
           if (step === 'Final') outstanding.delete(id);
           else outstanding.set(id, 'Running');
           replica.acceptReply();

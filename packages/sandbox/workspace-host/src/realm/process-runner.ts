@@ -436,13 +436,6 @@ interface Hearing {
 
 const NO_OUTPUT = new Uint8Array(0);
 
-function settled(run: Promise<unknown>): Promise<void> {
-  return run.then(
-    () => undefined,
-    () => undefined,
-  );
-}
-
 /**
  * A tree with nothing in it that cannot be written to. An indexer's
  * interpreter is given this in place of the workspace: the program is handed
@@ -522,6 +515,21 @@ export class ProcessRunner {
   /** WASI tools compiled so far, by memory ceiling and name: the ceiling is part of the compiled module. */
   private readonly preparedTools = new Map<string, WasiProgram>();
 
+  private retired = false;
+
+  /** A rejected turn must never release the next program onto a dirty layer. */
+  retire(): void {
+    this.retired = true;
+  }
+
+  private afterTurn(run: Promise<unknown>): Promise<void> {
+    return run.then(() => undefined, () => this.retire());
+  }
+
+  private checkLive(): void {
+    if (this.retired) throw new Error('the workspace realm has ended');
+  }
+
   constructor(options: ProcessRunnerOptions) {
     this.options = options;
   }
@@ -538,7 +546,7 @@ export class ProcessRunner {
     if (program.kind === 'Index' && program.within.kind === 'Some' && this.running?.execution === program.within.value) {
       // The running program waits for this answer, so a place behind it in the queue would never come (22.7).
       const inside = this.nested.then(() => this.start(request, prelude)).finally(forget);
-      this.nested = settled(inside);
+      this.nested = this.afterTurn(inside);
       return inside;
     }
     return this.inTurn(() => this.start(request, prelude)).finally(forget);
@@ -550,8 +558,11 @@ export class ProcessRunner {
    * otherwise see half written (S10).
    */
   inTurn<T>(work: () => Promise<T>): Promise<T> {
-    const result = this.queue.then(() => this.nested).then(work);
-    this.queue = settled(result);
+    const result = this.queue.then(() => this.nested).then(() => {
+      this.checkLive();
+      return work();
+    });
+    this.queue = this.afterTurn(result);
     return result;
   }
 
@@ -611,6 +622,7 @@ export class ProcessRunner {
   }
 
   private async start(request: ExecRequest, prelude: string): Promise<ProcessDone> {
+    this.checkLive();
     this.waiting.delete(request.execution);
     if (this.killedBeforeStart.delete(request.execution)) {
       return { end: KILLED, stdout: new Uint8Array(0), stderr: new Uint8Array(0), value: none, changes: [] };

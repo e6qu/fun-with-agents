@@ -69,7 +69,24 @@ export function programStripper(strip: (source: string) => string): ProcessRunne
 
 /** Returns the handler for each request the agent sends, as its encoded text. */
 export function serveRealm(options: RealmServeOptions): (line: string) => void {
-  const { fs, send } = options;
+  const { fs } = options;
+  // A typed refusal leaves the realm usable. An exception can leave
+  // uncommitted writes behind, so retire the whole generation before
+  // reporting it. Some hosts only finish closing after this turn.
+  let ended = false;
+  const send = (id: number, body: RealmMessageBody): void => {
+    if (!ended) options.send(id, body);
+  };
+  const crash = (id: number, cause: unknown): void => {
+    if (ended) return;
+    ended = true;
+    runner.retire();
+    try {
+      options.send(id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the realm failed' });
+    } finally {
+      options.end();
+    }
+  };
   const sitePackages = options.sitePackages;
   /** The request each running program belongs to, so its host calls carry that request's id. */
   const requestOf = new Map<string, number>();
@@ -141,10 +158,7 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
               changes: done.changes,
             });
           },
-          (cause: unknown) => {
-            requestOf.delete(execution);
-            send(request.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the process runner failed' });
-          },
+          (cause: unknown) => crash(request.id, cause),
         );
         return;
       }
@@ -160,19 +174,11 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
         // In a turn of its own: unpacking waits on the inflater between files, and no program may run on the half-written layer then.
         runner.inTurn(() => unpackWheel(fs, sitePackages, { layer: body.layer, fileName: body.fileName, sha256: body.sha256, target: body.target, wheel: body.wheel.bytes, record: body.record })).then(
           (reply) => send(request.id, { kind: 'WheelDone', reply }),
-          (cause: unknown) => send(request.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the wheel could not be unpacked' }),
+          (cause: unknown) => crash(request.id, cause),
         );
         return;
       case 'Git':
-        // Synchronous: no other request is handled until this one has committed or changed nothing.
-        try {
-          send(request.id, { kind: 'GitDone', reply: handleGit(fs, body.request) });
-        } catch (cause) {
-          // A refusal is a reply; an exception is a bug, and may have left part of a directory written and not
-          // committed. Crash-only (K1): the realm ends, and with it everything that was not committed.
-          send(request.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the git request failed' });
-          options.end();
-        }
+        send(request.id, { kind: 'GitDone', reply: handleGit(fs, body.request) });
         return;
       case 'Npm':
         // In a turn of its own: placing a package waits on the decompressor before its files are written, and
@@ -180,10 +186,7 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
         // may have left part of a package written and not committed. Crash-only (K1), as for git.
         runner.inTurn(() => handleNpm(fs, body.request)).then(
           (reply) => send(request.id, { kind: 'NpmDone', reply }),
-          (cause: unknown) => {
-            send(request.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the npm request failed' });
-            options.end();
-          },
+          (cause: unknown) => crash(request.id, cause),
         );
         return;
       // The host's own requests (design 16, X2). One that cannot be done throws, which is answered as a fault.
@@ -206,6 +209,7 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
   };
 
   const receive = (line: string): void => {
+    if (ended) return;
     if (reading) {
       // A program is running: nothing it could see changes under it. A kill is acted on now; it is also
       // handled again in its place, so that it still reaches a program asked for before it and not yet started.
@@ -219,13 +223,13 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
     }
     const request = parseJson(realmRequest, line);
     if (!request.ok) {
-      send(0, { kind: 'Fault', detail: `request: ${request.error.path}: expected ${request.error.expected}` });
+      crash(0, new Error(`request: ${request.error.path}: expected ${request.error.expected}`));
       return;
     }
     try {
       handle(request.value);
     } catch (cause) {
-      send(request.value.id, { kind: 'Fault', detail: cause instanceof Error ? cause.message : 'the realm failed' });
+      crash(request.value.id, cause);
     }
   };
   return receive;

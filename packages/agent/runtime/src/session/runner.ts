@@ -63,6 +63,25 @@ type RecoveryLog = { readonly from: number; readonly rows: readonly StoredEvent[
 /** Kept as the attempt count at the log position where K6 or K7 halted the actor. */
 const HALTED = 'halted';
 
+// Each instance owns one recovery attempt. Re-entering start from a
+// notification must not settle live effects or redeliver the outbox.
+// A failed start must be retried on a fresh instance with the same store.
+export function startOnce(recover: () => void): () => void {
+  let attempted = false;
+  let failure: { cause: unknown } | undefined;
+  return () => {
+    if (failure) throw failure.cause;
+    if (attempted) return;
+    attempted = true;
+    try {
+      recover();
+    } catch (cause) {
+      failure = { cause };
+      throw cause;
+    }
+  };
+}
+
 export class ActorRunner<S, M, E> {
   readonly id: ActorId;
   private readonly binding: ActorBinding<S, M, E>;
@@ -95,7 +114,7 @@ export class ActorRunner<S, M, E> {
   }
 
   /** Recovery, which is also startup (K2). */
-  start(): void {
+  readonly start = startOnce(() => {
     const { store, timers } = this.host;
     const position = store.lastSeq(this.id);
     const at = position.kind === 'Some' ? position.value : -1;
@@ -162,7 +181,7 @@ export class ActorRunner<S, M, E> {
     // The log moved or nothing was waiting: this position recovered. Unless the pump halted the actor,
     // which recorded where (K6).
     if (!this.halted) store.setValue(key, `${at}:0`);
-  }
+  });
 
   /** The effects waiting in this actor's outbox, in the order they were recorded. */
   private outbox(detachedOnly = false): readonly Effect[] {
