@@ -81,7 +81,7 @@ download() {
   local url="$1" target="$2"
   echo "build.sh: downloading $url" >&2
   mkdir -p "$(dirname "$target")"
-  curl --fail --silent --show-error --location --output "$target.partial" "$url"
+  curl --retry 3 --fail --silent --show-error --location --output "$target.partial" "$url"
   mv "$target.partial" "$target"
 }
 

@@ -25,7 +25,7 @@
     },
     "shim": {
       "file": "build/quickjs/shim.c",
-      "sha256": "40d70626e6ee9efc4cda4c74213924961d8dff65951c1f22bc6477034fc89f67"
+      "sha256": "c9cffdffa80c6f346f6b5a68a2aec673176af565d5ac64914b0ac99bae874d30"
     },
     "build": {
       "target": "wasm32-wasip1",
@@ -91,7 +91,7 @@
           "name": "diff of this repository, written for the WASI tools",
           "version": "1",
           "file": "build/wasi/diff.c",
-          "sha256": "d8dba1bd1f585b49226cd825b34c161cfbc19e102b965718f9d99879c8a91ef1",
+          "sha256": "7a9e0040996996b89f5b0a6e29d2e103af26e3f326fe923f31b2b18e4b89fcf8",
           "license": "MIT, as the rest of the repository (LICENSE at its root)"
         },
         "build": {

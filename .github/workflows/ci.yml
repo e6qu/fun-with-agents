@@ -22,7 +22,7 @@ jobs:
           node-version: 26.15.0
       - run: bash scripts/test-sandbox-aws.sh ${{ matrix.emulator }}
 
-  wasi-rebuild:
+  wasm-rebuild:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -30,14 +30,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
-      - name: Reproduce changed WASI commands from pinned sources
+      - name: Reproduce QuickJS and WASI commands from pinned sources
         working-directory: packages/sandbox/wasm-tools
         run: |
           # The first parent of the PR merge commit is the base branch.
-          if git diff --quiet HEAD^1 HEAD -- build/wasi dist pins.json src/wasi/wasi-tools-pin.ts; then
+          if git diff --quiet HEAD^1 HEAD -- build dist pins.json src/wasi/wasi-tools-pin.ts; then
             exit 0
           fi
           bash build/wasi/build.sh
+          bash build/quickjs/build.sh
 
   formal:
     runs-on: ubuntu-latest

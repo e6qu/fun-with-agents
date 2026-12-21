@@ -718,7 +718,7 @@ How installs resolve, from the Pyodide lock and a package index, and editable in
   between two files its script can be slightly longer than GNU's.
 - **`awk` is pinned from Debian's snapshot archive**, since upstream's host was unreachable.
   Rebuilding it needs `bison` 3.8.2 exactly and a host C compiler. CI checks the pinned hashes and rebuilds
-  the commands on Linux for PRs that change WASI builds, pins or binaries. The pinned WABT
+  QuickJS and the commands on Linux for PRs that change builds, pins or binaries. The pinned WABT
   release gives functions symbolic names before `build/wasi/yield.mjs` adds a `sched_yield`
   import. A per-instance counter calls it every 4,096 loop entries without reading the guest
   clock or modifying guest memory. The checked-in binaries work on macOS and Linux.
