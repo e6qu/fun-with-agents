@@ -16,7 +16,7 @@ address=$(docker port "$id" 8080/tcp)
 # Docker can accept the TCP connection before Node starts listening and
 # reset it immediately. Wait for a successful worker response.
 for attempt in {1..30}; do
-  if curl --noproxy '*' -fs --max-time 2 "http://$address/health"; then break; fi
+  if curl --noproxy '*' -fs --max-time 2 "http://$address/ready"; then break; fi
   if [[ "$attempt" == 30 ]]; then echo 'worker failed its readiness check' >&2; exit 1; fi
   sleep 1
 done

@@ -31,7 +31,7 @@ import { WorkspaceFs } from '@fwa/workspace-host';
 import { programStripper, serveRealm } from '@fwa/workspace-host/realm';
 import { PATHS, REALM_LISTENING, readRealmInit, readWorkspaceSaved, typescriptLibrary } from '../messages/messages.ts';
 import type { RealmInit, WorkspaceSave } from '../messages/messages.ts';
-import { blockStore, openSqliteInMemory, openSqlitePool } from './sqlite.ts';
+import { blockStore, closeSqlitePools, openSqliteInMemory, openSqlitePool } from './sqlite.ts';
 import type { MemoryDatabase } from './sqlite.ts';
 import { workerScope } from './worker-api.ts';
 import type { Port, PortMessage } from './worker-api.ts';
@@ -167,7 +167,7 @@ function keptSend(memory: MemoryDatabase, kept: Kept, send: Send): Send {
   };
 }
 
-async function main(init: RealmInit, appOrigin: string, kept: Option<Kept>, direct: Send): Promise<(line: string) => void> {
+async function main(init: RealmInit, appOrigin: string, kept: Option<Kept>, direct: Send, port: Port): Promise<(line: string) => void> {
   const fault = await uncontained(appOrigin);
   if (fault.kind === 'Some') throw new Error(`containment: ${fault.value}`);
 
@@ -262,6 +262,15 @@ async function main(init: RealmInit, appOrigin: string, kept: Option<Kept>, dire
     quickjs: some(quickjs),
     python: some(assets.value),
     wasiTools,
+    onWasiTimeout: () => {
+      // WebKit can keep a terminated Worker in Wasm with its OPFS locks.
+      // Unwind before committing, close the channel so no fault or late
+      // reply races the agent's hard kill, and release the pool explicitly.
+      port.close();
+      self.close();
+      void closeSqlitePools().catch((error: unknown) => console.warn('workspace close failed', error));
+      throw new Error('WASI wall limit reached');
+    },
     sitePackages: sitePackages.value,
     workspaceMount: workspaceMount.value,
     typescriptCompiler: some(typescriptCompiler),
@@ -301,7 +310,7 @@ self.addEventListener('message', (event) => {
     const stored: unknown = typeof data === 'object' && data !== null ? Reflect.get(data, 'stored') : undefined;
     const kept: Option<Kept> = saves === undefined ? none : some({ saves, stored: stored instanceof ArrayBuffer ? some(stored) : none });
     // Requests wait in the port until the realm is open: the agent sends none before it is told `Ready`.
-    main(init, appOrigin, kept, send).then(
+    main(init, appOrigin, kept, send, port).then(
       (receive) => {
         port.onmessage = (message: PortMessage) => {
           if (typeof message.data === 'string') receive(message.data);

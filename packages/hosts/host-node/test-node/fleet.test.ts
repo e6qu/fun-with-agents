@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { renameSync, truncateSync } from 'node:fs';
+import { connect } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -27,7 +28,7 @@ async function serve(capacity = 1) {
   const bound = instance.server.address();
   assert.ok(bound && typeof bound !== 'string');
   const url = `ws://127.0.0.1:${bound.port}/realm`;
-  return { ...instance, environment: { FWA_SANDBOX_URL: url, FWA_SANDBOX_TOKEN: token } };
+  return { ...instance, port: bound.port, environment: { FWA_SANDBOX_URL: url, FWA_SANDBOX_TOKEN: token } };
 }
 
 test('remote session releases idle compute and resumes on another worker with committed files', async t => {
@@ -77,6 +78,76 @@ test('workers refuse invalid credentials and excess connections, then admit an i
   const reply = await second.workspace.fs({ kind: 'Stat', layer: mainState(second).layer, path: target });
   assert.equal(reply.kind, 'FsFailed');
   assert.equal(reply.error.kind, 'NotFound');
+});
+
+async function probe(port: number, endpoint: string, expected: number) {
+  const response = await fetch(`http://127.0.0.1:${port}/${endpoint}`);
+  assert.equal(response.status, expected);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  await response.text();
+}
+
+test('readiness follows accepted sessions and a rejected upgrade leaves the slot free', { timeout: 30_000 }, async t => {
+  const service = await serve();
+  t.after(service.shutdown);
+  const socket = connect(service.port, '127.0.0.1');
+  t.after(() => { socket.destroy(); });
+  socket.write('GET /realm HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+  const [refusal] = await once(socket, 'data');
+  assert.match(String(refusal), /^HTTP\/1.1 426/);
+  await probe(service.port, 'ready', 200);
+  // terminate() finishes locally before the peer observes the WebSocket close.
+  const disconnected = new Promise<void>(resolve => {
+    service.server.once('upgrade', (_request, link) => link.once('close', resolve));
+  });
+  const opened = await open(tempDirectory('full'), config, provider, undefined, service.environment);
+  t.after(() => opened.workspace.terminate());
+  await probe(service.port, 'ready', 503);
+  await probe(service.port, 'health', 200);
+  await opened.workspace.terminate();
+  await disconnected;
+  await probe(service.port, 'ready', 200);
+});
+
+test('a draining worker refuses new sessions and finishes a committed write before exiting', { timeout: 30_000 }, async t => {
+  const service = await serve(2);
+  t.after(service.shutdown);
+  const sessions = tempDirectory('drain');
+  const opened = await open(sessions, config, provider, undefined, service.environment);
+  t.after(() => opened.workspace.terminate());
+  const layer = mainState(opened).layer;
+  const content = textPayload('during drain'.repeat(30_000));
+  const writing = opened.workspace.fs({ kind: 'Write', layer, path: target, content, mode: 'Create', protected: [], guard: { kind: 'Unguarded' } });
+  const closed = once(service.server, 'close');
+  service.drain(60_000);
+  await probe(service.port, 'ready', 503);
+  await probe(service.port, 'health', 200);
+  await assert.rejects(open(tempDirectory('refused'), config, provider, undefined, service.environment), /unavailable/);
+  assert.equal((await writing).kind, 'Written');
+  await opened.workspace.terminate();
+  await closed;
+  const replacement = await serve();
+  t.after(replacement.shutdown);
+  const resumed = await open(sessions, config, provider, undefined, replacement.environment);
+  t.after(() => resumed.workspace.terminate());
+  const reply = await resumed.workspace.fs({ kind: 'Read', layer, path: target, range: { kind: 'Whole' } });
+  assert.equal(reply.kind, 'ReadDone');
+  assert.deepEqual(reply.content.bytes, content.bytes);
+});
+
+test('the drain deadline closes a stalled session and a partial HTTP request', { timeout: 5000 }, async t => {
+  const service = await serve();
+  t.after(service.shutdown);
+  const socket = new WebSocket(service.environment.FWA_SANDBOX_URL);
+  await once(socket, 'open');
+  const slow = connect(service.port, '127.0.0.1');
+  t.after(() => { slow.destroy(); });
+  await once(slow, 'connect');
+  slow.write('GET /health HTTP/1.1\r\n');
+  const finished = Promise.all([once(service.server, 'close'), once(socket, 'close'), once(slow, 'close')]);
+  service.drain(100);
+  service.drain(60_000);
+  await finished;
 });
 
 test('an interrupted or corrupt workspace delta cannot change the last committed version', () => {

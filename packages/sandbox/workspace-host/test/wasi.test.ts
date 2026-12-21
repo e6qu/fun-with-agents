@@ -85,6 +85,7 @@ interface Ran {
 }
 
 interface RunOptions {
+  readonly onYield?: () => void;
   readonly program?: WasiProgram;
   readonly stdin?: string;
   readonly cwd?: string;
@@ -112,6 +113,7 @@ function run(view: SyncFs, args: readonly string[], options: RunOptions = {}): R
     stdout: into(out),
     stderr: into(err),
     fs: view,
+    onYield: () => options.onYield?.(),
     writable: options.writable ?? (() => true),
     now: () => 1_700_000_000_000 + 5 * ticks++,
     random: () => {
@@ -124,6 +126,18 @@ function run(view: SyncFs, args: readonly string[], options: RunOptions = {}): R
 }
 
 const EXITED = { kind: 'Exited', code: 0 } as const;
+
+test('the pinned awk calls the host during computation and propagates an interruption', () => {
+  const { view } = tree();
+  const program = must(prepareWasi(readFileSync(new URL('../../wasm-tools/dist/awk.wasm', import.meta.url)), MEMORY));
+  // Finite so a build missing its yield checks fails without hanging the suite.
+  const args = ['BEGIN { for (i = 0; i < 100000; ++i) n++; print n }'];
+  const timeout = new Error('deadline');
+  let polls = 0;
+  assert.throws(() => run(view, args, { program, onYield() { if (++polls === 3) throw timeout; } }), error => error === timeout);
+  assert.equal(polls, 3);
+  assert.equal(run(view, args, { program }).out, '100000\n');
+});
 
 test('D5: a command gets its arguments, its environment and its directory, and streams that are not terminals', () => {
   const { view, fs } = tree();

@@ -8,7 +8,7 @@
 
 import { after, test } from 'node:test';
 import type { Page, Worker } from 'playwright';
-import { largeStorageSkip, loopKillSkip } from './engine.ts';
+import { largeStorageSkip } from './engine.ts';
 import { agentWorker, offline, realmWorker, startHost } from './support.ts';
 import type { ConformanceHooks } from './web/conformance-hooks.ts';
 
@@ -32,7 +32,7 @@ async function names(worker: () => Worker): Promise<string[]> {
 
 /** Runs one case in the Worker as it is when the case starts: a hard kill of the realm replaces its Worker. */
 function define(where: string, worker: () => Worker, name: string): void {
-  test(`${name} [browser, ${where}]`, { timeout: 180_000, skip: (name.startsWith('BlockStore on OPFS') && largeStorageSkip) || (name.includes('ended by the hard kill') && loopKillSkip) }, async () => {
+  test(`${name} [browser, ${where}]`, { timeout: 180_000, skip: name.startsWith('BlockStore on OPFS') && largeStorageSkip }, async () => {
     const failure = await worker().evaluate((one) => (globalThis as unknown as { fwaConformance: ConformanceHooks }).fwaConformance.run(one), name);
     if (failure !== '') {
       // What SQLite's file system said on the page's consoles, which its error code alone does not say.
@@ -44,7 +44,7 @@ function define(where: string, worker: () => Worker, name: string): void {
 
 // The realm's cases first: the workspace's own kill case ends the realm's Worker, and the next one starts afresh.
 // Both are asked before a case is defined: a test starts once it is defined, and were every one defined so far to end
-// (as when WebKit skips the realm's), the file would end, and close the browser, before the agent's were asked for.
+// the file could close the browser before the agent's cases were asked for.
 const realmCases = await names(() => realmWorker(page));
 const agentCases = await names(() => agentWorker(page));
 for (const name of realmCases) define('realm Worker, sandbox origin', () => realmWorker(page), name);

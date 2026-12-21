@@ -193,10 +193,11 @@ Parts that cannot yet be used alone:
   space and a redirect under `local-key` fail saying why. `pnpm run test:browser`. The serving
   commands ([USAGE.md](USAGE.md#other-hosts)) answered as expected; no session against a real model
   was run.
-- **Firefox and WebKit**: the same tests, CI job `browser-engines`. Firefox runs every test. WebKit
-  skips, saying why, those needing more of the sandbox origin's storage than its quota allows (the
-  BlockStore suite on OPFS, scipy, the shared-library wheel and T6's replay) and two more
-  ([engine differences](#browser-engines), [open items](#the-browser-host)).
+- **Firefox and WebKit** run the browser tests on Linux. Both run the WASI hard kills.
+  The Linux WebKit embedded origin runs out of space on the OPFS BlockStore suite,
+  SciPy, the shared library and replay fixtures. CI runs these on macOS WebKit along
+  with both hard kills. WebKit skips the Playwright redirect fixture
+  ([engine differences](#browser-engines)).
 
 ### Examples and keys
 
@@ -311,7 +312,7 @@ wheel's `.pth`) is by design, as pip does it. What each did not try is listed in
 |---|---|---|
 | V1 | Decided; tested in local workerd | The store on Durable Object SQLite keeps a journal, so a restart undoes what was not committed. An object aborted at each of 40 steps keeps its last commit; the runtime killed under four programs at three moments leaves each at a commit (`host-cloudflare/test-workerd/journal.test.ts`). Replication, latency and size limits cannot be seen locally |
 | V2 | Size measured; CPU and memory not | QuickJS runs in the built host's workspace facet on its SQLite; within 10 MB with numpy ([budgets](#budgets)). Local workerd enforces no limit, and the facet shares its object's thread ([details](#cloudflare-host)) |
-| V3 | Chromium and Firefox (Playwright's builds); not WebKit; Safari not run | SQLite 3.54 on OPFS (pool of access handles) in a Worker on a second origin, no cross-origin isolation, persists across loads. The host keeps the pool's files and retries an open for a bounded time; one tab per session. First open 10 to 12 s (mostly Pyodide), reload recovery about 1.5 s. `host-browser/spike/v3-opfs.ts`. WebKit refuses the sandbox origin's writes beyond a small quota |
+| V3 | Chromium, Firefox and WebKit (Playwright builds), Safari untested | SQLite 3.54 on OPFS (pool of access handles) in a Worker on a second origin, no cross-origin isolation, persists across loads. The host keeps the pool's files and retries an open for a bounded time; one tab per session. First open 10 to 12 s (mostly Pyodide), reload recovery about 1.5 s. `host-browser/spike/v3-opfs.ts`. Storage quotas vary by browser and device. |
 | V4 | Confirmed | Deno 2.9.6's SQLite passes the workspace tests in the `deno` CI job |
 | V5 | Node and Deno; the realm's memory levels off, well above the cache budget | 10,000 files (50 MiB) and 50,000 files (443 MiB), cache at 8 MiB: grep over all of it in about 0.5 s and 4 s cold. Over 16 session-like turns the realm's RSS levels off (409 and 491 MiB at most on Node); above the cache it is garbage not yet collected and memory the C allocator keeps, not data the realm holds ([details](#the-realms-memory-on-a-large-workspace-v5)). Not measured on Cloudflare or in the browser |
 | V6 | Size confirmed; Cloudflare heap not measured | The core bundle and the agent Worker's script, with both SDKs, on the browser and Cloudflare hosts are within their budgets, as is the startup heap on Node, Deno and Chromium ([budgets](#budgets)). Local workerd reports no isolate heap |
@@ -333,7 +334,7 @@ being met is, almost always, a run against a real service that needs a key or an
 
 | # | Done, and how it was checked | Left for the exit criterion |
 |---|---|---|
-| M0 | Repository, CI, a spike per assumption ([assumptions](#assumptions-design-section-15)) | V1, V2 and V10 on the platform (local workerd only); V3 in WebKit (its quota refuses the workspace) and Safari; V5 in the browser and on Cloudflare; V6's Cloudflare heap; V11 on Cloudflare; V12 on Deno and in the browser |
+| M0 | Repository, CI, a spike per assumption ([assumptions](#assumptions-design-section-15)) | V1, V2 and V10 on the platform (local workerd only); V3 in Safari; V5 in the browser and on Cloudflare; V6's Cloudflare heap; V11 on Cloudflare; V12 on Deno and in the browser |
 | M1 | Met with a scripted model on Node and in Chromium, Firefox and WebKit | Live models on both providers; Safari |
 | M2 | Met on Node and Chromium; WASI tools and shared-library wheels also on Deno. On Cloudflare (local workerd) numpy runs from packages compiled into the build | Cloudflare's platform limits |
 | M3 | Built on Node; the with/without-facts comparison runs with scripted replies and ran once per task on Claude Haiku 5.5 ([spot check](#live-spot-check-2026-12-01-claude-haiku-55)) | The comparison at the configured run count on a real model; prompt-cache measurements |
@@ -718,14 +719,19 @@ How installs resolve, from the Pyodide lock and a package index, and editable in
   534 changed files of this repository's history and 8,000 random edits by hand). Past 4096 edits
   between two files its script can be slightly longer than GNU's.
 - **`awk` is pinned from Debian's snapshot archive**, since upstream's host was unreachable.
-  Rebuilding it needs `bison` 3.8.2 exactly and a host C compiler; CI checks hashes only.
+  Rebuilding it needs `bison` 3.8.2 exactly and a host C compiler. CI checks the pinned hashes and rebuilds
+  QuickJS and the commands on Linux for PRs that change builds, pins or binaries. The pinned WABT
+  release gives functions symbolic names before `build/wasi/yield.mjs` adds a `sched_yield`
+  import. A per-instance counter calls it every 4,096 loop entries without reading the guest
+  clock or modifying guest memory. The checked-in binaries work on macOS and Linux.
 - **What WASI 0.1 cannot do fails with the reason**: `awk`'s `system()` and pipes; `sqlite3`'s
   `.shell`, `.system`, extensions and interrupt. `sqlite3` has no file locks and no WAL.
 - **Names resolve to built-ins, then the host's tool table, and nothing else** (7.4); a binary with
   the wrong hash stops the realm.
 - **Out of memory is the tool's own error** (`awk: out of memory`, exit 2); the run is a memory limit
   only when the module cannot start under the ceiling (7.1).
-- **No cooperative time limit** (7.1): a tool that never ends holds the realm until the hard kill.
+- **Time limits** (7.1). Browser workers check the wall limit at yields. Every host retains
+  the external hard kill for commands that never call the host.
 - **Not on Cloudflare** (7.1, 7.3).
 
 ### Budgets
@@ -1037,10 +1043,11 @@ What Firefox and WebKit do differently, and what the host or the tests do about 
 - **WebKit keeps an embedded origin's storage apart per embedding site**, gives a Worker
   `navigator.serviceWorker` (the test checks registering fails), and fails a page's open requests
   on reload, so an interrupted call is a failure on record rather than an outcome unknown (K2).
-- **WebKit's quota** for the sandbox origin's private files is a few megabytes; tests needing more
-  are skipped there ([open item](#the-browser-host)).
-- **In WebKit, the hard kill of a WASI tool's loop leaves the workspace's files held**, so the next
-  realm could not open them within 6 seconds; `wasi-kill.test.ts` is skipped there.
+- **WebKit can retain workspace locks when a Worker is terminated in a WebAssembly loop**.
+  The pinned commands call `sched_yield` periodically. At the wall limit the browser realm
+  closes its port, unwinds the command before commit and releases its SQLite pools. The
+  agent's external hard kill remains in place. Both direct and shell invocations exercise
+  recovery from the last commit.
 - **Playwright's WebKit cannot answer a routed request with a redirect**, so the `local-key`
   redirect test is skipped there.
 - **WebKit ends a persistent context when its last page closes**, so each WebKit test context keeps
@@ -1073,9 +1080,14 @@ In `@fwa/runtime/conformance` (shipped by no host), except the BlockStore suite 
 | Workspace realm | a confined Node or Deno process | the realm's Worker behind the frame | not run |
 | Egress | `createEgressProxy`, the same in a named sandbox (`SandboxTokens.through`), `relayEgressProxy` | `createEgressProxy`, `relayEgressProxy` | `createEgressProxy`, made as the agent component makes it (`guestEgress`) |
 
+- SQLite workspace backends on Node, Deno, WebKit, Firefox, Chromium and wasmtime
+  share `sqliteBlockStore` in `workspace-host/src/fs/block-store.ts`. An operation that
+  fails rolls back to its savepoint. If SQLite already rolled back the entire batch,
+  the caller receives the original failure and must reopen the workspace. The stale
+  connection refuses further writes and commits, including through prepared statements.
 - **Where they run**: Node and Deno (`evals/test/conformance.test.ts`,
   `workspace-host/test/node.test.ts`); Chromium, Firefox and WebKit
-  (`host-browser/test-browser/conformance.test.ts`; WebKit without the BlockStore suite on OPFS);
+  (`host-browser/test-browser/conformance.test.ts`);
   local workerd, the Store and actor-runner suites on a Durable Object's SQL storage, the Egress
   suite in a Durable Object and the workspace suite on its journaled store
   (`host-cloudflare/test-workerd/runner.test.ts`, `journal.test.ts`); wasmtime, as the table says
@@ -1288,8 +1300,7 @@ its upload within the platform's size. Only the platform can show:
 ### The browser host
 
 - Safari itself: only WebKit and Firefox as Playwright builds them were run.
-- WebKit refuses the sandbox origin's OPFS writes beyond a small quota (QuotaExceededError), so a
-  workspace of more than a few megabytes cannot be kept there. A refused write fails saying the
+- Browser storage quotas can limit workspace size. A refused write fails saying the
   browser's quota is used up; the model is told the outcome is unknown. The app origin asks once
   for persistent storage; the embedded sandbox origin cannot ask, and no origin can ask for a
   larger quota.

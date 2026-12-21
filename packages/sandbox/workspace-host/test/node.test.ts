@@ -79,6 +79,35 @@ test('a transaction that rolls back or throws leaves nothing behind', () => {
   assert.equal(count(), 2);
 });
 
+test('an automatic SQLite rollback keeps the first error and cannot leak a later write', () => {
+  const file = freshDatabase();
+  const store = openNodeBlockStore(file);
+  store.exec('CREATE TABLE t (v INTEGER UNIQUE)');
+  store.exec('INSERT INTO t VALUES (1)');
+  store.commit();
+  const write = store.prepare('INSERT INTO t VALUES (?)');
+  // A normal constraint failure leaves the savepoint intact and is recoverable.
+  assert.throws(() => store.transaction(() => {
+    write.run([1]);
+    return { kind: 'Commit', value: true };
+  }), /UNIQUE constraint failed/);
+  write.run([2]);
+  assert.throws(() => store.transaction(() => {
+    try {
+      store.exec('INSERT OR ROLLBACK INTO t VALUES (1)');
+    } catch (cause) {
+      assert.throws(() => write.run([3]), /must be reopened/);
+      throw cause;
+    }
+    return { kind: 'Commit', value: true };
+  }), /UNIQUE constraint failed/);
+  assert.throws(() => write.run([3]), /must be reopened/);
+  assert.throws(() => store.commit(), /must be reopened/);
+  const reopened = openNodeBlockStore(file);
+  assert.deepEqual(reopened.prepare('SELECT v FROM t').all([]), [[1]]);
+  reopened.commit();
+});
+
 function options(store: BlockStore) {
   let layers = 100;
   let clock = 1_800_000_000_000;
