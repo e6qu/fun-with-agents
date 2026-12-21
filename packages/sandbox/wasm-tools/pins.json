@@ -83,7 +83,7 @@
           "file": "dist/awk.wasm",
           "sha256": "1e119162333a0c9512d04dc66541848b6d883810047404dd2cd990c9e298b590",
           "bytes": 207678,
-          "gzipBytes": 79976
+          "gzipBytes": 79438
         }
       },
       "diff": {
@@ -133,7 +133,7 @@
           "file": "dist/sqlite3.wasm",
           "sha256": "9498ee2d88ce7b319ac0616e58d93ce89b25feda1b9d5fed784ffbb6a8570a7e",
           "bytes": 1194538,
-          "gzipBytes": 520903
+          "gzipBytes": 521273
         }
       }
     }

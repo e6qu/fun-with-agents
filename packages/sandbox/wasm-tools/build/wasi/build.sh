@@ -338,6 +338,8 @@ for tool in "${tools[@]}"; do
   imports="$(surface_of "$built")" || fail "$tool.wasm does not have the surface of a WASI 0.1 command"
   output_sha256="$(sha256_of "$built")"
   output_bytes="$(wc -c < "$built" | tr -d ' ')"
+  # Record the Linux build host's gzip size as a measurement. Other gzip
+  # implementations may compress the same pinned bytes differently.
   output_gzip_bytes="$(gzip -9 -n -c "$built" | wc -c | tr -d ' ')"
   echo "build.sh: $tool.wasm sha256 $output_sha256, $output_bytes bytes, $output_gzip_bytes bytes gzip -9" >&2
 
