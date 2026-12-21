@@ -39,7 +39,7 @@ export class Replica {
   private ready = false;
   private manifest = commit(0, []);
 
-  constructor(file: string, required: boolean) {
+  constructor(file: string, required: boolean, sessionRoot?: string) {
     const info = lstatSync(file, { throwIfNoEntry: false });
     if ((info && !info.isFile()) || (required && !info?.size)) throw new Error('missing or corrupt remote workspace');
     this.db = new DatabaseSync(file);
@@ -48,6 +48,9 @@ export class Replica {
         CREATE TABLE IF NOT EXISTS blocks (i INTEGER PRIMARY KEY, data BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS image (id INTEGER PRIMARY KEY CHECK(id=1), seal TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS identity (id INTEGER PRIMARY KEY CHECK(id=1), root TEXT NOT NULL);`);
+      if (sessionRoot !== undefined && this.db.prepare('SELECT root FROM identity WHERE id=1').get()?.['root'] !== sessionRoot) {
+        throw new Error('workspace root changed');
+      }
       const row = this.db.prepare('SELECT seal FROM image WHERE id=1').get();
       for (const part of this.db.prepare('SELECT i, data FROM blocks ORDER BY i').iterate()) {
         const data = part['data'];

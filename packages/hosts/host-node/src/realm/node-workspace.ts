@@ -6,14 +6,13 @@
 // The requests, their answers and the hard time limit (7.1) are the realm
 // client's, which every host shares; this file is the process and its pipes.
 
-import { lstatSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { RealmClient } from '@fwa/runtime';
 import type { Observer, OpenedRealm, RealmLinkEvents, StartRealm } from '@fwa/runtime';
 import { onLines } from './lines.ts';
 import { endOrphanedRealm } from './realm-lock.ts';
-import { realmOptions } from './realm-options.ts';
-import type { RealmOptions } from './realm-options.ts';
+import { realmOptions, realmRecovery } from './realm-options.ts';
+import type { RealmOptions, RealmRecovery } from './realm-options.ts';
 import type { SandboxCapacity } from '../sandbox/fleet/capacity.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 
@@ -23,6 +22,7 @@ export interface NodeWorkspaceOptions {
   readonly idleMs?: number;
   readonly capacity?: SandboxCapacity;
   readonly realm: RealmOptions;
+  readonly recovery?: RealmRecovery;
   /** Returns the script that defines a program's `tools` object (section 10). */
   readonly prelude: () => string;
   /** How long past its time limit a program may run before the realm is killed. */
@@ -46,11 +46,12 @@ export interface RealmProcess {
  * session starts its own this way, and so does a named sandbox's process
  * (section 28): the realm and its confinement are the same in both.
  */
-export function startRealmProcess(host: RuntimeHost, realm: RealmOptions, events: RealmLinkEvents, log: Observer): RealmProcess {
+export function startRealmProcess(host: RuntimeHost, realm: RealmOptions, events: RealmLinkEvents, log: Observer, recovery?: RealmRecovery): RealmProcess {
   // This starter is the only one that may have a realm on this database: one there now is a killed agent's (K1).
   const orphan = endOrphanedRealm(realm.database);
   if (orphan.kind === 'Some') log.warn(`a realm whose agent had gone (process ${orphan.value}) still held the workspace database: it was ended`);
   const args = [...host.confinement(realm), host.realmModule, realmOptions.encode(realm)];
+  if (recovery) args.push(realmRecovery.encode(recovery));
   // The realm inherits nothing from its starter's environment: no secret can reach it that way (section 11).
   const child = spawn(host.binary, args, { env: host.environment(realm), stdio: ['pipe', 'pipe', 'pipe'] });
   // The realm writes nothing there of its own accord: what comes is a runtime's complaint, worth a warning.
@@ -82,23 +83,20 @@ export function startRealmProcess(host: RuntimeHost, realm: RealmOptions, events
 
 export const NodeWorkspace = {
   /** Starts the realm and waits until it reports that it is contained and ready. */
-  open(options: NodeWorkspaceOptions): Promise<Opened> {
-    let started = false;
+  async open(options: NodeWorkspaceOptions): Promise<Opened> {
+    let recovery = options.recovery;
     const start: StartRealm = events => {
-      if (started) {
-        const file = lstatSync(options.realm.database, { throwIfNoEntry: false });
-        if (!file?.isFile() || !file.size) throw new Error('the session workspace database is missing or empty');
-      }
-      started = true;
-      const realm = startRealmProcess(options.host, options.realm, events, options.log);
+      const realm = startRealmProcess(options.host, options.realm, events, options.log, recovery);
       return { send: realm.send, kill: realm.kill, leave: realm.kill };
     };
-    return RealmClient.open({
+    const opened = await RealmClient.open({
       prelude: options.prelude,
       ...(options.idleMs === undefined ? {} : { idleMs: options.idleMs }),
       hardKillGraceMs: options.hardKillGraceMs,
       log: options.log,
       start: options.capacity?.wrap(start) ?? start,
     });
+    recovery = { kind: 'Match', root: opened.root };
+    return opened;
   },
 };

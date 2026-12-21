@@ -459,9 +459,12 @@ export function startAgent(options: AgentOptions): void {
       post({ kind: 'Diagnostic', text: 'the page sent a message that does not parse' });
       return;
     }
-    // The page ends this Worker once it has answered, which is when no database file is being opened.
+    // The next agent can take the storage handles once this one answers.
     if (parsed.value.kind === 'Close') {
-      void closeSqlitePools().then(() => post({ kind: 'Closed' }));
+      void closeSqlitePools().then(
+        () => post({ kind: 'Closed' }),
+        () => post({ kind: 'Diagnostic', text: 'could not release the session databases before shutdown' }),
+      );
       return;
     }
     if (inbox.deliver(parsed.value, event.ports)) return;

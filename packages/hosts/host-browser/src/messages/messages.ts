@@ -180,7 +180,8 @@ export type ToAgent =
   | { readonly kind: 'SandboxFailed'; readonly detail: string }
   /**
    * The page is about to end this Worker. It opens no database file from
-   * now on, and answers `Closed` once an opening under way has ended.
+   * now on. It answers `Closed` once any opening has settled and SQLite
+   * has relinquished the exclusive handles on this origin.
    */
   | { readonly kind: 'Close' };
 

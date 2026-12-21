@@ -102,7 +102,7 @@ const CORRUPT = 11;
  * STATUS); SQLite's own integrity check of each database is logged once, the
  * first time, so the next time says more than the error does.
  */
-let examination: { readonly databases: Map<string, Database>; readonly files: () => readonly string[]; readonly log: SqlitePoolOptions['log'] } | undefined;
+let examination: { readonly databases: Map<Database, string>; readonly files: () => readonly string[]; readonly log: SqlitePoolOptions['log'] } | undefined;
 let examined = false;
 
 function examine(cause: unknown): void {
@@ -111,7 +111,7 @@ function examine(cause: unknown): void {
   examined = true;
   const { databases, files, log } = examination;
   log.warn(`a database reports itself malformed (${cause instanceof Error ? cause.message : String(cause)}); the pool holds ${files().join(', ')}`);
-  for (const [name, db] of databases) {
+  for (const [db, name] of databases) {
     try {
       log.warn(`integrity check of ${name}: ${db.selectValues('PRAGMA integrity_check(20)').map(String).join('; ')}`);
     } catch (failed) {
@@ -177,11 +177,18 @@ function databasePath(name: string): string {
  */
 let closing = false;
 let attempt: Promise<unknown> = Promise.resolve();
+const releases = new Set<() => void>();
 
-/** Opens no pool from now on, and settles once the attempt under way, if any, has ended. It does not fail. */
+// Release the origin's exclusive file handles before acknowledging Close.
+// Worker termination alone can leave a replacement waiting on the old pool.
 export async function closeSqlitePools(): Promise<void> {
   closing = true;
   await attempt.catch(() => undefined);
+  for (const release of releases) {
+    release();
+    releases.delete(release);
+  }
+  examination = undefined;
 }
 
 /**
@@ -206,23 +213,39 @@ export async function openSqlitePool(options: SqlitePoolOptions): Promise<Sqlite
     if (closing) throw new Error(`the database files of "${options.name}" are not opened: this Worker is being ended`);
     try {
       const opening = sqlite3.installOpfsSAHPoolVfs(install).then(async (pool) => {
-        await pool.reserveMinimumCapacity(options.files);
-        return pool;
+        try {
+          await pool.reserveMinimumCapacity(options.files);
+          return pool;
+        } catch (error) {
+          pool.pauseVfs();
+          throw error;
+        }
       });
       attempt = opening;
       const pool = await opening;
-      const databases = new Map<string, Database>();
+      // More than one connection may have opened the same file.
+      const databases = new Map<Database, string>();
+      releases.add(() => {
+        // Closing the DB finalizes cached statements. Only then can SQLite
+        // relinquish the pool without deleting its files.
+        for (const db of databases.keys()) db.close();
+        databases.clear();
+        pool.pauseVfs();
+      });
+      if (closing) throw new Error('the database pool is closing');
       examination = { databases, files: () => pool.getFileNames(), log: options.log };
       return {
         open: (name) => {
+          if (closing) throw new Error('the database pool is closing');
           const db = new pool.OpfsSAHPoolDb(databasePath(name));
+          databases.set(db, name);
           // The pool has no shared memory for a write-ahead log; the rollback journal is synchronised at each commit.
           exec(db, 'PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL;');
-          databases.set(name, db);
           return db;
         },
       };
     } catch (cause) {
+      if (closing) throw cause;
       // Space does not come back by waiting: the pool's files could not be made at their size.
       if (quotaRefusal(cause)) throw new Error(`the database files of "${options.name}" could not be made: ${STORAGE_FULL}`, { cause });
       if (Date.now() - started > HANDLE_WAIT_MS) {

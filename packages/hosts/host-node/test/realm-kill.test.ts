@@ -250,3 +250,31 @@ test('7.1: an agent\'s kill stops a running JavaScript busy loop promptly, repor
   assert.deepEqual(result.end, { kind: 'Killed', detail: 'the run was stopped' }, text(result.stderr));
   assert.ok(Date.now() - killedAt < 5_000, `the kill took ${Date.now() - killedAt} ms`);
 });
+
+for (const mode of ['Ask', 'EndRealm'] as const) {
+  test(`7.1: ${mode} before dispatch prevents writes even when a realm has to wake`, async () => {
+    const local = await NodeWorkspace.open(workspaceOptions(tempDirectory('cancel-wake'), ''));
+    const ws = local.workspace;
+    try {
+      await ws.fs({ kind: 'MakeDirectory', layer: local.root, path: path('/workspace') });
+      for (const wake of [false, true]) {
+        if (wake) await ws.terminate();
+        const file = path('/workspace/' + (wake ? 'cold' : 'warm'));
+        const request = exec(local.root, 'echo late > ' + file, 10_000);
+        let starts = 0;
+        const running = ws.exec(request, () => assert.fail(), { trace: { kind: 'None' }, started: () => { starts++; } });
+        ws.kill(request.execution, mode);
+        const result = await running;
+        assert.equal(result.end.kind, 'Killed');
+        assert.equal(starts, 0);
+        const check = () => ws.fs({ kind: 'Stat', layer: local.root, path: file });
+        assert.notEqual((await check()).kind, 'Statted');
+        // Replay with the same execution ID must still work.
+        assert.deepEqual((await ws.exec(request, () => assert.fail())).end, { kind: 'Exited', code: 0 });
+        assert.equal((await check()).kind, 'Statted');
+      }
+    } finally {
+      await ws.terminate();
+    }
+  });
+}

@@ -2,8 +2,8 @@ import { spawn } from 'node:child_process';
 import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseJson } from '@fwa/codec';
-import { realmMessage } from '@fwa/ports';
-import type { RealmMessageBody, RealmRequest, RealmRequestBody } from '@fwa/ports';
+import { realmMessage, realmReply } from '@fwa/ports';
+import type { RealmRequest, ReplyPhase } from '@fwa/ports';
 import type { StartRealm } from '@fwa/runtime';
 import { onLines } from '../../realm/lines.ts';
 import { sandboxSettings } from '../sandbox-protocol.ts';
@@ -95,24 +95,17 @@ export function transport(address: string, token?: string): Transport {
   };
 }
 
-// Validate correlation before publishing a candidate image. Only Exec can
-// send intermediate notices before the final answer.
-const expected: Record<RealmRequestBody['kind'], RealmMessageBody['kind']> = {
-  Fs: 'FsDone', SharedTree: 'SharedTreeDone', Exec: 'ProcessDone', HostReturn: 'Done', Kill: 'Done',
-  InstallWheel: 'WheelDone', Git: 'GitDone', Npm: 'NpmDone', StageMounts: 'Done', StageFiles: 'Done',
-  CommitMounts: 'Done', MountOverlays: 'Overlays',
-};
-
-export function remoteStarter(connection: Transport, file: string, settings: SandboxSettings, existing: boolean): StartRealm {
-  let required = existing;
+export function remoteStarter(connection: Transport, file: string, settings: SandboxSettings, existing: boolean, sessionRoot?: string): StartRealm {
+  let required = existing || sessionRoot !== undefined;
+  let root = sessionRoot;
   return events => {
-    const replica = new Replica(file, required);
+    const replica = new Replica(file, required, root);
     let channel: Channel;
     let closed = false;
     let authenticated = false;
     let ready = false;
     let uploaded = false;
-    const outstanding = new Map<number, RealmRequestBody['kind']>();
+    const outstanding = new Map<number, ReplyPhase>();
     let pending = Promise.resolve();
     const startup = setTimeout(() => finish('timeout opening remote sandbox'), 120_000);
     const lost = setTimeout(() => finish('remote sandbox stopped responding'), 75_000);
@@ -168,15 +161,15 @@ export function remoteStarter(connection: Transport, file: string, settings: San
         if (!ready) {
           if (id !== 0 || body.kind !== 'Ready') return finish('remote sandbox failed to restore');
           replica.acceptReady(body.database, body.root);
+          root = body.root;
           clearTimeout(startup);
           ready = required = true;
         } else {
           const request = outstanding.get(id);
-          const interim = body.kind === 'Started' || body.kind === 'HostCall';
-          if (!request || (interim ? request !== 'Exec' : body.kind !== expected[request] && body.kind !== 'Fault')) {
-            return finish('unexpected worker reply');
-          }
-          if (!interim) outstanding.delete(id);
+          const step = request && realmReply(request, body);
+          if (!step || step === 'Invalid') return finish('unexpected worker reply');
+          if (step === 'Final') outstanding.delete(id);
+          else outstanding.set(id, 'Running');
           replica.acceptReply();
         }
         events.line(reply);

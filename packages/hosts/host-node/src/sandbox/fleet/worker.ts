@@ -138,7 +138,7 @@ export function worker(channel: Channel, token: string) {
             }).catch(stop);
           },
           ended: stop,
-        }, observer(silentTelemetry, 'realm', Date.now));
+        }, observer(silentTelemetry, 'realm', Date.now), bytes ? { kind: 'Reopen' } : undefined);
         return;
       }
       if (phase === 'run' && line.startsWith('R') && !line.includes('\n')) {

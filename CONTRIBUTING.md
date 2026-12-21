@@ -209,6 +209,7 @@ are involved. Temporary databases and generated TLA+ files live under `scripts/w
 | Does a repeatedly failing actor halt and report once (K7)? | A second TLC model checks the stop, marker, pending report and receipt against SQLite | One broken actor, one retry, one directory report, simulated directory receipt |
 | What survives a model retry, timeout or duplicate delivery (K2, K4, R1, E9)? | Lean checks the outstanding call and first final charge. TLC checks recovery, delivery and budget accounting | One call, scripted provider and deadline. TLC bounds the replies to two. Lean takes arbitrary finite lists |
 | When may a worker restore replace a saved workspace (S4)? | TLC checks publication and acknowledgement against rows recovered after killing the agent-side test process | One connection, two changed blocks and a previously saved root |
+| Can a stopped program run after a worker wakes (7.1, K4)? | TLC compares stop timing with actual dispatch, notices, completion and a second caller sharing the wake | One program, one mount request, at most one stop and one interruption |
 | Do these abstractions describe the code we ship? | Observations from the production runner, agent, codecs and SQLite, compared on every run | Finite conformance tests. There is no machine-checked refinement proof of TypeScript, SQLite or the OS |
 
 [observe.ts](scripts/formal/observe.ts) uses the [same binding as Session](packages/agent/runtime/src/session/agent-binding.ts),
@@ -471,6 +472,44 @@ worker honesty, digest correctness or the contents of the opaque workspace.
 [Integration tests](packages/hosts/host-node/test-node/fleet-recovery.test.ts)
 cover first creation, older replicas without a saved root, later replies and idle
 wakeups outside this model.
+
+### Cancellation while waking a worker (7.1, K4)
+
+[observe.ts](scripts/formal/cancel/observe.ts) creates a workspace with the
+[remote starter](packages/hosts/host-node/src/sandbox/fleet/client.ts), closes
+its link, then calls `exec` and `commitMounts` on the same
+[RealmClient](packages/agent/runtime/src/realm/realm-client.ts). Each schedule
+uses a fresh SQLite replica. A scripted transport records actual outbound
+programs and stops, answers mount and stop requests, and lets the test choose
+when to report readiness, start, completion or disconnection. The harness counts
+start callbacks and reads both promise outcomes. It requires exactly one new
+connection. Each trace starts with both callers waiting for that connection.
+
+Run `pnpm run formal --trace`. The 12 schedules use `K` for an agent stop,
+`R` for readiness, `S` for starting, `E` for normal exit, `F` for a queued
+cancellation and `D` for disconnect. For example, `KR` must complete the stopped
+program before the worker is ready, send no program or kill and still complete
+the other request. In `RKSE` the worker can already have started the dispatched
+program and finish before it processes the stop.
+
+[Recovery.tla](scripts/formal/cancel/Recovery.tla) permits each of these races.
+[Safety.tla](scripts/formal/cancel/Safety.tla) computes the required traffic and
+outcomes from the offered events, independently of observed sends or completions.
+The [configuration](scripts/formal/cancel/Conformance.cfg) checks both directions
+of trace conformance across 19 reachable states. To change the protocol, update
+the event switch, schedules and observations together with the actions and
+independent safety conditions. [checkCancellation](scripts/formal/check.ts)
+must detect dispatch after a stop, a missing kill, a failed peer request and a
+missing cancellation result.
+
+**Assumptions and limits.** No new axioms, fairness or state constraints. Each
+input is followed by a turn of the event loop. The worker immediately acknowledges
+control requests on an open connection. The check covers one cooperative stop,
+a single wake and ordered delivery. It does not prove process scheduling,
+wall-clock deadlines, executor interruption or filesystem effects.
+[Real realm tests](packages/hosts/host-node/test/realm-kill.test.ts) exercise both
+stop modes and check for writes. [Socket tests](packages/hosts/host-node/test-node/sandbox-process.test.ts)
+cover another member with the same execution ID and a shared queue.
 
 ### Changing a contract or investigating a failure
 

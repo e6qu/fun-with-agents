@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { truncateSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import type { Socket } from 'node:net';
@@ -16,7 +16,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { parseJson } from '@fwa/codec';
 import { realmMessage, realmRequest } from '@fwa/ports';
 import type { RealmRequestBody } from '@fwa/ports';
-import { none, SecretId } from '@fwa/core';
+import { generatePrelude } from '@fwa/codemode';
+import { count, descriptor, effect, millis, path } from '../../../agent/core/test/support.ts';
+import { jsonPayload, none, SecretId } from '@fwa/core';
 import { nodeHost } from '../src/index.ts';
 import { TEST_OBSERVABILITY } from '../src/testing/testing.ts';
 import { REALM_LINE, SANDBOX_LINE, SANDBOX_PROTOCOL, fromSandbox, makeSandbox, sandboxPaths, sandboxStatus, startSandbox, toSandbox } from '../src/sandbox/sandbox.ts';
@@ -299,4 +301,103 @@ test('28, 6.2: a sandbox made before chunks were cut by content is refused by na
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('28: cancelling a queued program removes it before dispatch and leaves its neighbour running', async () => {
+  await withSandbox('queue', IDLE_STOP_MS, async (_root, sandbox) => {
+    const child = await startSandbox(nodeHost(), sandbox, 'Attached');
+    const clients: RawClient[] = [];
+    try {
+      const paths = sandboxPaths(sandbox.sandboxes, sandbox.name);
+      const joinClient = async (name: string) => {
+        const c = await RawClient.open(paths.socket);
+        clients.push(c);
+        c.join(name);
+        assert.equal(await until('join', 30_000, () => joinedOrRefused(c)), 'Joined');
+        return c;
+      };
+      const a = await joinClient('a');
+      const b = await joinClient('b');
+      const joined = a.frames().find(f => f.kind === 'Joined');
+      assert.ok(joined?.kind === 'Joined');
+      const execution = effect('main#4:exec');
+      const run = (code: string): RealmRequestBody => ({
+        kind: 'Exec', prelude: generatePrelude([descriptor('lookup')]),
+        request: {
+          layer: joined.tree, execution, program: { kind: 'JavaScript', code }, cwd: path('/'),
+          access: { readable: [path('/')], writable: [], protected: [] },
+          limits: { wallMs: count(30_000), memoryBytes: count(128 * 1024 * 1024), outputBytes: count(4096), hostCalls: count(2) },
+          seed: { time: millis(1_700_000_000_000), random: 1 },
+        },
+      });
+      const wait = (c: RawClient, id: number, kind: string) =>
+        until(kind, 10_000, () => c.answers(id).includes(kind) ? true : undefined);
+      a.request(1, run('return await tools.lookup({});'));
+      await wait(a, 1, 'HostCall');
+      b.request(1, run('return 42;'));
+      await until('queue', 10_000, async () => (await sandboxStatus(paths, 1000))?.waiting === 1 ? true : undefined);
+      b.request(2, { kind: 'Kill', execution });
+      await wait(b, 2, 'Done');
+      assert.equal((await sandboxStatus(paths, 2000))?.waiting, 0);
+      assert.deepEqual(b.answers(1), ['ProcessDone']);
+      const result = b.lines.find(line => line.startsWith(REALM_LINE) && line.includes('ProcessDone'));
+      assert.ok(result && JSON.parse(result.slice(REALM_LINE.length)).body.end.kind === 'Killed');
+      assert.deepEqual(a.answers(1), ['Started', 'HostCall']);
+      a.request(2, { kind: 'HostReturn', execution, index: 0, order: 0, result: { kind: 'Returned', content: jsonPayload('42') } });
+      await wait(a, 1, 'ProcessDone');
+      b.request(3, run('return 42;'));
+      await wait(b, 3, 'ProcessDone');
+      assert.deepEqual(b.answers(3), ['Started', 'ProcessDone']);
+    } finally {
+      for (const c of clients) c.socket.destroy();
+      child.kill('SIGKILL');
+    }
+  });
+});
+
+test('28: a second Join in the same socket write cannot replace the first membership', async () => {
+  await withSandbox('join', IDLE_STOP_MS, async (_root, sandbox) => {
+    const child = await startSandbox(nodeHost(), sandbox, 'Attached');
+    const paths = sandboxPaths(sandbox.sandboxes, sandbox.name);
+    const client = await RawClient.open(paths.socket);
+    try {
+      client.socket.cork();
+      client.join('a');
+      client.join('b');
+      client.socket.uncork();
+      await until('duplicate join response', 10_000, () =>
+        client.closed || client.frames().filter(f => f.kind === 'Joined').length > 1 ? true : undefined);
+      assert.ok(client.closed);
+      assert.ok(client.frames().filter(f => f.kind === 'Joined').length <= 1);
+    } finally {
+      client.socket.destroy();
+      child.kill('SIGKILL');
+    }
+  });
+});
+
+test('28: a named sandbox cannot silently replace an empty workspace after a crash', async () => {
+  await withSandbox('empty', IDLE_STOP_MS, async (_root, sandbox) => {
+    const child = await startSandbox(nodeHost(), sandbox, 'Attached');
+    const paths = sandboxPaths(sandbox.sandboxes, sandbox.name);
+    const client = await RawClient.open(paths.socket);
+    try {
+      client.join('first');
+      assert.equal(await until('join', 30_000, () => joinedOrRefused(client)), 'Joined');
+      client.frame({ kind: 'KillRealm' });
+      await until('exit', 30_000, () => client.closed ? true : undefined);
+      truncateSync(paths.database);
+      const retry = await RawClient.open(paths.socket);
+      try {
+        retry.join('first');
+        assert.equal(await until('refused', 30_000, () => joinedOrRefused(retry)), 'Refused');
+        assert.equal(readFileSync(paths.database).length, 0);
+      } finally {
+        retry.socket.destroy();
+      }
+    } finally {
+      client.socket.destroy();
+      child.kill('SIGKILL');
+    }
+  });
 });

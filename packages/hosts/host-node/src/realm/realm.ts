@@ -8,7 +8,7 @@
 // containment check above all, comes in as a `RealmRuntime` from the entry
 // module the realm was started with: `realm-node.ts` or `realm-deno.ts`.
 
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { basename } from 'node:path';
 import process from 'node:process';
@@ -17,7 +17,7 @@ import type { Option } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
 import { onLines } from './lines.ts';
 import { holdRealmLock } from './realm-lock.ts';
-import { realmOptions } from './realm-options.ts';
+import { realmOptions, realmRecovery } from './realm-options.ts';
 import { loadPythonAssets } from '@fwa/python';
 import type { PythonAssets } from '@fwa/python';
 import { realmMessage } from '@fwa/ports';
@@ -68,6 +68,8 @@ async function main(runtime: RealmRuntime): Promise<void> {
   const parsed = parseJson(realmOptions, process.argv[2] ?? '');
   if (!parsed.ok) refuse(`options: ${parsed.error.path}: expected ${parsed.error.expected}`);
   const options = parsed.value;
+  const recovery = process.argv[3] === undefined ? undefined : parseJson(realmRecovery, process.argv[3]);
+  if (recovery && !recovery.ok) refuse('invalid workspace recovery options');
   const fault = await runtime.uncontained(options.database);
   if (fault.kind === 'Some') refuse(`containment: ${fault.value}`);
 
@@ -82,7 +84,10 @@ async function main(runtime: RealmRuntime): Promise<void> {
   process.once('exit', () => lock.lock.close());
 
   // Its size, not its bytes: the database may be larger than memory, or than one read can hold.
-  const existed = existsSync(options.database) && statSync(options.database).size > 0;
+  const file = lstatSync(options.database, { throwIfNoEntry: false });
+  if (file && !file.isFile()) refuse('invalid workspace database');
+  const existed = Boolean(file?.size);
+  if (!existed && recovery) refuse('the session workspace database is missing or empty');
   let counter = 0;
   const fsOptions = {
     store: openNodeBlockStore(options.database),
@@ -105,6 +110,7 @@ async function main(runtime: RealmRuntime): Promise<void> {
     const first = fs.layers()[0];
     if (first === undefined) refuse('the workspace database has no layers');
     root = first.id;
+    if (recovery?.value.kind === 'Match' && recovery.value.root !== root) refuse('workspace root changed');
     database = 'Opened';
   } else {
     const created = WorkspaceFs.create(fsOptions);

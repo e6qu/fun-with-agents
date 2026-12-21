@@ -96,6 +96,21 @@ test('24.4, section 11 on the browser: the key is readable on the app origin and
 });
 
 test('24.4 on the browser: the stored key can be forgotten from the page, which asks for it again and goes on with the one given (third review, G1)', { timeout: 240_000 }, async () => {
+  // Count actual OPFS handles relinquished by the outgoing agent before
+  // Closed. Terminating it can otherwise hide an incomplete handoff.
+  await agentWorker(page).evaluate(`(() => {
+    const handles = FileSystemSyncAccessHandle.prototype;
+    const close = handles.close;
+    const post = self.postMessage;
+    let released = 0;
+    handles.close = function () { close.call(this); released++; };
+    self.postMessage = function (data, ...rest) {
+      if (typeof data === 'string' && JSON.parse(data).kind === 'Closed') {
+        post.call(self, JSON.stringify({ kind: 'Diagnostic', text: 'released handles ' + released }));
+      }
+      return post.call(self, data, ...rest);
+    };
+  })()`);
   await page.click('#host-menu');
   await page.click('#host-menu ~ [role="menu"] [data-id="forget"]');
   const input = page.locator('#gate input[name="ANTHROPIC_API_KEY"]');
@@ -110,6 +125,8 @@ test('24.4 on the browser: the stored key can be forgotten from the page, which 
   await page.click('#gate button[type="submit"]');
   await shown(page, host.console);
   assert.equal(await agentWorker(page).evaluate<string>(READ_KEY), `read: ${KEY}`, 'the key given again is kept');
+  const handoff = (await page.evaluate<string[]>('globalThis.fwaMessages')).find(line => line.includes('released handles '));
+  assert.ok(Number(handoff?.match(/released handles (\d+)/)?.[1]) >= 6, handoff ?? 'missing storage handoff');
 });
 
 test('24.4 on the browser: the key is asked for once; after a reload the session goes on with the key the app origin kept', { timeout: 240_000 }, async () => {
