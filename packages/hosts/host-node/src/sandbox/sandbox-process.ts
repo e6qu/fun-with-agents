@@ -32,7 +32,7 @@ import type { RealmProcess } from '../realm/node-workspace.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 import { nextTurn } from './pure/turns.ts';
 import type { Waiting } from './pure/turns.ts';
-import { joinedNotice, rewoundByOther, rewoundBySelf, settingsDifferences } from './pure/sandbox-rules.ts';
+import { settingsDifferences } from './pure/sandbox-rules.ts';
 import { REALM_LINE, SANDBOX_LINE, SANDBOX_PROTOCOL, fromSandbox, toSandbox } from './sandbox-protocol.ts';
 import type { FromSandbox, SandboxPaths, SandboxStatus, ToSandbox } from './sandbox-protocol.ts';
 import { takeProcessLock } from './process-lock.ts';
@@ -57,12 +57,12 @@ interface Pending {
   readonly member: Member;
   /** The id the session gave the request. */
   readonly id: number;
-  readonly kind: 'Program' | 'Nested' | 'SharedSnapshot' | 'SharedRewind' | 'CommitMounts' | 'Other';
+  readonly kind: 'Program' | 'Nested' | 'CommitMounts' | 'Other';
   /** A program's time limit, for the hard kill (7.1). */
   readonly wallMs: number;
   readonly execution: Option<string>;
-  /** For a rewind of the shared tree: the snapshot it went back to. */
-  readonly to: Option<LayerId>;
+  /** The member-scoped journal key of a shared rewind. */
+  readonly rewind: Option<EffectId>;
   /** A program's span in this process (OB2), ended when the realm has answered it. */
   readonly span: Option<OpenSpan>;
   timer: ReturnType<typeof setTimeout> | undefined;
@@ -79,6 +79,7 @@ interface Held {
 }
 
 interface Realm {
+  retired: boolean;
   readonly process: RealmProcess;
   readonly pending: Map<number, Pending>;
   readonly database: 'Created' | 'Opened';
@@ -143,7 +144,8 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
   let programs: Waiting<Held>[] = [];
   let running: Option<number> = none;
   let lastServed: Option<string> = none;
-  let mountHolder: Option<string> = none;
+  let mountHolder: Connection | undefined;
+  let committing = false;
   let mountWaiting: Held[] = [];
 
   const send = (connection: Connection, frame: FromSandbox): void => {
@@ -185,7 +187,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
     return value.value;
   };
 
-  const forward = (realm: Realm, held: Held, kind: Pending['kind'], extra: { readonly wallMs: number; readonly execution: Option<string>; readonly to: Option<LayerId> }): number => {
+  const forward = (realm: Realm, held: Held, kind: Pending['kind'], extra: { readonly wallMs: number; readonly execution: Option<string>; readonly rewind: Option<EffectId> }): number => {
     const realmId = nextRealmId++;
     // A program is a span here, in the trace of the session's span that ran it (OB2): the time it waited for its turn
     // and ran, in the realm the sessions share.
@@ -206,7 +208,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
   };
 
   const dispatch = (): void => {
-    if (state.kind !== 'Running' || running.kind === 'Some') return;
+    if (state.kind !== 'Running' || state.realm.retired || running.kind === 'Some') return;
     const realm = state.realm;
     const ring = records.members().map((member) => member.id);
     for (;;) {
@@ -217,54 +219,60 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
       // A session that has left takes its waiting programs with it.
       if (!held.connection.open || held.body.kind !== 'Exec') continue;
       lastServed = some(held.member.id);
-      running = some(forward(realm, held, 'Program', { wallMs: held.body.request.limits.wallMs, execution: some(held.body.request.execution), to: none }));
+      running = some(forward(realm, held, 'Program', { wallMs: held.body.request.limits.wallMs, execution: some(held.body.request.execution), rewind: none }));
       return;
     }
   };
 
   const takeMounts = (): void => {
-    if (state.kind !== 'Running') return;
+    if (state.kind !== 'Running' || state.realm.retired || committing) return;
     const realm = state.realm;
     for (;;) {
       mountWaiting = mountWaiting.filter((held) => held.connection.open);
-      // The holder's next step goes first, wherever it is in the queue; with no holder, whoever asked first.
-      const holder = mountHolder;
-      const index = holder.kind === 'Some' ? mountWaiting.findIndex((held) => held.member.id === holder.value) : 0;
+      const index = mountHolder ? mountWaiting.findIndex((held) => held.connection === mountHolder) : 0;
       const next = mountWaiting[index];
-      if (next === undefined) return;
-      mountWaiting = [...mountWaiting.slice(0, index), ...mountWaiting.slice(index + 1)];
-      if (next.body.kind === 'StageMounts') mountHolder = some(next.member.id);
-      forward(realm, next, next.body.kind === 'CommitMounts' ? 'CommitMounts' : 'Other', { wallMs: 0, execution: none, to: none });
+      if (!next) return;
+      mountWaiting.splice(index, 1);
+      if (next.body.kind === 'StageMounts') mountHolder = next.connection;
+      else if (mountHolder !== next.connection) {
+        // A reconnect has the same member id, but owns no staged data.
+        reply(next.connection, next.id, { kind: 'Fault', detail: 'start a new mount replacement on this connection' });
+        continue;
+      }
+      committing = next.body.kind === 'CommitMounts';
+      forward(realm, next, committing ? 'CommitMounts' : 'Other', { wallMs: 0, execution: none, rewind: none });
+      if (committing) return;
     }
   };
 
-  const releaseMounts = (member: string): void => {
-    if (mountHolder.kind === 'Some' && mountHolder.value === member) mountHolder = none;
+  const releaseMounts = (connection: Connection): void => {
+    if (mountHolder !== connection) return;
+    mountHolder = undefined;
+    committing = false;
     takeMounts();
   };
 
   const killRealm = (why: string): void => {
-    if (state.kind !== 'Running') return;
+    if (state.kind !== 'Running' || state.realm.retired) return;
+    state.realm.retired = true;
     log(`killing the realm: ${why}`);
     state.realm.process.kill();
   };
 
-  const tellOfRewind = (pending: Pending, undone: { readonly paths: readonly string[]; readonly total: number }): void => {
-    const to = pending.to.kind === 'Some' ? pending.to.value : 'an earlier snapshot';
-    const rewind = { sandbox: records.name, to, paths: undone.paths, total: undone.total };
-    const others = records.members().filter((member) => member.id !== pending.member.id);
-    const deliver = (member: Member, text: string): void => {
-      const seq = records.addNotice(member.id, text);
-      for (const connection of joined()) {
-        if (connection.member.kind === 'Some' && connection.member.value.id === member.id) send(connection, { kind: 'Notice', seq, text });
-      }
-    };
-    for (const member of others) deliver(member, rewoundByOther(rewind, pending.member));
-    deliver(pending.member, rewoundBySelf(rewind, others));
-    log(`${pending.member.id} rewound the working tree to ${to}; ${undone.total} paths changed back; ${others.length} other sessions told`);
+  const settleRewind = (key: EffectId, undone: Option<{ readonly paths: readonly string[]; readonly total: number }>): void => {
+    const notices = records.finishRewind(key, undone);
+    if (!notices.length) return;
+    const recipients = new Map(notices.map(notice => [notice.member, notice]));
+    for (const connection of joined()) {
+      if (connection.member.kind === 'None') continue;
+      const notice = recipients.get(connection.member.value.id);
+      if (notice) send(connection, { kind: 'Notice', seq: notice.seq, text: notice.text });
+    }
+    log(`shared rewind ${key} committed with ${notices.length} notices`);
   };
 
   const onRealmMessage = (realm: Realm, line: string): void => {
+    if (realm.retired) return;
     const message = parseJson(realmMessage, line);
     if (!message.ok) {
       killRealm(`the realm sent something that does not parse at ${message.error.path}`);
@@ -278,6 +286,11 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
     const pending = realm.pending.get(id);
     if (pending === undefined) return;
     if (realmReply(pending.phase, body) === 'Invalid') return killRealm('unexpected realm reply');
+    if (body.kind === 'Fault') {
+      killRealm(body.detail);
+      reply(pending.connection, pending.id, body);
+      return;
+    }
     if (body.kind === 'Started') {
       pending.phase = 'Running';
       // The hard limit (7.1), kept here as well as in the session: a program whose session has gone still ends.
@@ -298,12 +311,15 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
       );
     }
     if (body.kind === 'SharedTreeDone') {
-      if (pending.kind === 'SharedRewind' && body.reply.kind === 'Rewound') tellOfRewind(pending, body.undone);
+      if (pending.rewind.kind === 'Some') {
+        if (body.reply.kind !== 'Rewound' && body.reply.kind !== 'FsFailed') return killRealm('unexpected shared rewind result');
+        settleRewind(pending.rewind.value, body.reply.kind === 'Rewound' ? some(body.undone) : none);
+      }
       reply(pending.connection, pending.id, { kind: 'FsDone', reply: body.reply });
     } else {
       reply(pending.connection, pending.id, body);
     }
-    if (pending.kind === 'CommitMounts') releaseMounts(pending.member.id);
+    if (pending.kind === 'CommitMounts') releaseMounts(pending.connection);
     if (running.kind === 'Some' && running.value === id) {
       running = none;
       dispatch();
@@ -321,7 +337,8 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
     state = { kind: 'Stopped' };
     programs = [];
     running = none;
-    mountHolder = none;
+    mountHolder = undefined;
+    committing = false;
     mountWaiting = [];
     // Every session's link to that realm ends with it: each sees its program killed, and joins again at its
     // next request, which starts a new realm on the same database (S4).
@@ -335,50 +352,77 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
       let failure: Error | undefined;
       const tree = records.tree();
       if (tree.kind === 'None' && records.members().length) throw new Error('the shared workspace has lost its root record');
+      // A killed broker may have sent a rewind without observing the result.
+      // Resolve each intent from the workspace before accepting any member.
+      const unresolved = records.unfinishedRewinds();
+      let index = 0;
+      let lookup = 0;
       const child = startRealmProcess(
         host,
         realmOptions,
         {
           line: (line) => {
-            if (ready && realm !== undefined) {
-              onRealmMessage(realm, line);
-              return;
-            }
             if (failure) return;
-            const message = parseJson(realmMessage, line);
-            const body = message.ok && message.value.id === 0 ? message.value.body : undefined;
             try {
-              if (body?.kind === 'Fault') throw new Error(`the realm refused to start: ${body.detail}`);
-              if (body?.kind !== 'Ready') throw new Error('unexpected realm startup reply');
-              if (tree.kind === 'None') records.setTree(body.root);
-              else if (body.database !== 'Opened' || tree.value !== body.root) throw new Error('workspace root changed');
+              if (ready && realm) return onRealmMessage(realm, line);
+              const message = parseJson(realmMessage, line);
+              if (!message.ok) throw new Error('invalid realm startup reply');
+              const { id, body } = message.value;
+              if (body.kind === 'Fault') throw new Error(`the realm refused to start: ${body.detail}`);
+              if (!realm) {
+                if (id !== 0 || body.kind !== 'Ready') throw new Error('unexpected realm startup reply');
+                if (tree.kind === 'None') records.setTree(body.root);
+                else if (body.database !== 'Opened' || tree.value !== body.root) throw new Error('workspace root changed');
+                realm = { process: child, pending: new Map(), database: body.database, retired: false };
+              } else {
+                const key = unresolved[index];
+                if (!key || id !== lookup || body.kind !== 'SharedRewindStatus') throw new Error('unexpected rewind recovery reply');
+                settleRewind(key, body.undone);
+                index++;
+              }
+              const key = unresolved[index];
+              if (key) {
+                lookup = nextRealmId++;
+                child.send(realmRequest.encode({ id: lookup, body: { kind: 'LookupSharedRewind', key }, trace: none }));
+                return;
+              }
+              clearTimeout(deadline);
+              ready = true;
+              resolve(realm);
             } catch (cause) {
               failure = cause instanceof Error ? cause : new Error('the workspace could not be opened');
-              child.kill();
-              return;
+              if (ready) killRealm(failure.message);
+              else child.kill();
             }
-            realm = { process: child, pending: new Map(), database: body.database };
-            ready = true;
-            resolve(realm);
           },
           ended: (detail) => {
+            clearTimeout(deadline);
+            if (realm) realm.retired = true;
             if (!ready) reject(failure ?? new Error(`the realm ended before it was ready (${detail})`));
             else onRealmEnded(detail);
           },
         },
         observe.as('realm'),
-        tree.kind === 'Some' ? { kind: 'Match', root: tree.value } : undefined,
+        tree.kind === 'Some' ? { kind: 'Shared', root: tree.value } : undefined,
       );
+      const deadline = setTimeout(() => {
+        failure = new Error('timeout recovering the shared workspace');
+        child.kill();
+      }, 120_000);
     });
 
   const realmNow = async (): Promise<Realm> => {
-    if (state.kind === 'Running') return state.realm;
+    if (state.kind === 'Running') {
+      if (state.realm.retired) throw new Error('the workspace realm is stopping');
+      return state.realm;
+    }
     if (state.kind === 'Starting') return state.ready;
     log('starting the realm');
     const ready = startRealm();
     state = { kind: 'Starting', ready };
     try {
       const realm = await ready;
+      if (realm.retired) throw new Error('the shared workspace ended during startup');
       state = { kind: 'Running', realm };
       log(`the realm is ready; the working tree is ${tree()}`);
       return realm;
@@ -428,8 +472,8 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
       refuse(cause instanceof Error ? cause.message : 'the realm could not be started');
       return;
     }
-    if (!connection.open || state.kind !== 'Running' || state.realm !== realm) return;
-    const plain = { wallMs: 0, execution: none, to: none };
+    if (!connection.open || realm.retired || state.kind !== 'Running' || state.realm !== realm) return;
+    const plain = { wallMs: 0, execution: none, rewind: none };
     switch (body.kind) {
       case 'Fs': {
         const request = ownedFs(member, body.request);
@@ -438,9 +482,18 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
         const shared = tree();
         if (value.kind === 'Seal' && value.layer === shared) return refuse('the working tree a sandbox\'s sessions share is never sealed');
         if ((value.kind === 'Snapshot' || value.kind === 'SnapshotRetained' || value.kind === 'Rewind') && value.layer === shared) {
-          forward(realm, { connection, member, id, body: { kind: 'SharedTree', request: value }, trace }, value.kind === 'Rewind' ? 'SharedRewind' : 'SharedSnapshot', {
+          let rewind: Option<EffectId> = none;
+          if (value.kind === 'Rewind') {
+            if (!EffectId.is(value.key)) return refuse('invalid rewind key');
+            rewind = some(value.key);
+            if ([...realm.pending.values()].some(p => p.rewind.kind === 'Some' && p.rewind.value === value.key)) {
+              return refuse('this shared rewind is already running');
+            }
+            if (!records.beginRewind(value.key, member.id, value.to)) return refuse('this rewind key names another snapshot');
+          }
+          forward(realm, { connection, member, id, body: { kind: 'SharedTree', request: value }, trace }, 'Other', {
             ...plain,
-            to: value.kind === 'Rewind' ? some(value.to) : none,
+            rewind,
           });
           return;
         }
@@ -453,7 +506,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
         const held: Held = { connection, member, id, body: { ...body, request: request.value }, trace };
         // An indexer asked for by a running program goes straight in: that program waits for it (22.7).
         if (request.value.program.kind === 'Index' && request.value.program.within.kind === 'Some') {
-          forward(realm, held, 'Nested', { wallMs: request.value.limits.wallMs, execution: some(request.value.execution), to: none });
+          forward(realm, held, 'Nested', { wallMs: request.value.limits.wallMs, execution: some(request.value.execution), rewind: none });
           return;
         }
         programs = [...programs, { member: member.id, item: held }];
@@ -487,6 +540,10 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
       case 'StageFiles':
       case 'CommitMounts':
         // One session at a time replaces the build's mounts (16): from its first step to its commit, the others wait.
+        if (body.kind !== 'StageMounts' && mountHolder !== connection &&
+            !mountWaiting.some(held => held.connection === connection && held.body.kind === 'StageMounts')) {
+          return refuse('start a new mount replacement on this connection');
+        }
         mountWaiting = [...mountWaiting, { connection, member, id, body, trace }];
         takeMounts();
         return;
@@ -496,6 +553,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
       case 'MountOverlays':
         forward(realm, { connection, member, id, body, trace }, 'Other', plain);
         return;
+      case 'LookupSharedRewind':
       case 'SharedTree':
         return refuse('a session does not send that request; the sandbox process does');
     }
@@ -526,7 +584,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
     log(`${member.id} left`);
     // A program of a session that has gone is stopped; what it was waiting to run is dropped.
     programs = programs.filter((entry) => entry.item.connection !== connection);
-    if (state.kind === 'Running') {
+    if (state.kind === 'Running' && !state.realm.retired) {
       const realm = state.realm;
       for (const pending of realm.pending.values()) {
         if (pending.connection === connection && (pending.kind === 'Program' || pending.kind === 'Nested') && pending.execution.kind === 'Some' && EffectId.is(pending.execution.value)) {
@@ -535,7 +593,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
       }
     }
     mountWaiting = mountWaiting.filter((held) => held.connection !== connection);
-    releaseMounts(member.id);
+    releaseMounts(connection);
     if (joined().length === 0) startIdle();
   };
 
@@ -554,9 +612,10 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
       return refuse(cause instanceof Error ? cause.message : 'the realm could not be started');
     }
     if (!connection.open) return;
+    if (realm.retired || state.kind !== 'Running' || state.realm !== realm) return refuse('the shared workspace ended during startup');
     // Only now, with nothing awaited from here to the Joined frame: another connection of the same session may have
-    // joined while the realm started, and a member made before a realm that failed would never get its join notice.
-    const { member, fresh } = records.member(frame.directory, frame.session);
+    // joined while the realm started. A new member and its notice commit together.
+    const { member } = records.member(frame.directory, frame.session);
     if (joined().some((other) => other.member.kind === 'Some' && other.member.value.id === member.id)) {
       return refuse(`session "${frame.session}" in ${frame.directory} is already connected to sandbox "${records.name}"`);
     }
@@ -564,7 +623,6 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
     stopIdle();
     log(`${member.id} joined: session "${member.session}" in ${member.directory}`);
     send(connection, { kind: 'Joined', sandbox: records.id, name: records.name, member: member.id, tree: tree(), database: realm.database });
-    if (fresh) records.addNotice(member.id, joinedNotice(records.name, records.members().filter((other) => other.id !== member.id)));
     for (const notice of records.pending(member.id)) send(connection, { kind: 'Notice', seq: notice.seq, text: notice.text });
     // The tokens other sessions' agents were handed, which a program of theirs may have left in the tree (E4.2).
     const tokens = records.handedOut(Date.now());

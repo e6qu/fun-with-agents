@@ -9,6 +9,7 @@ import { observeCancellations } from './cancel/observe.ts';
 import { observeHalts } from './halt/observe.ts';
 import { observeModels } from './model/observe.ts';
 import { observeReplicas } from './replica/observe.ts';
+import { observeRewinds } from './rewind/observe.ts';
 import { observe } from './observe.ts';
 
 const source = import.meta.dirname;
@@ -19,6 +20,7 @@ const { windows, traces, writes } = observe(work, verbose);
 const halts = observeHalts(work, verbose);
 const models = observeModels(work, verbose);
 const replicas = observeReplicas(work, verbose);
+const rewinds = observeRewinds(work, verbose);
 const cancellations = await observeCancellations(work, verbose);
 
 function toolsJar() {
@@ -139,6 +141,15 @@ function checkReplicas(jar: string) {
   reject('!.rejected = @ + 1', '!.rejected = @', 'Acknowledgement');
 }
 
+function checkRewinds(jar: string) {
+  const { reject } = tlc(jar, 'rewind', rewinds, 'Obligation Publication', 7);
+  reject('!.changed = 1', '!.changed = 1, !.journal = 0', 'Obligation');
+  reject('x.changed = 0 THEN', 'x.changed = 2 THEN', 'Obligation');
+  reject('!.reader = 1', '!.reader = 0', 'Publication');
+  reject('!.issued = @ + 2', '!.issued = @ + 3', 'Publication');
+  reject('!.ackA = 1', '!.ackA = 0', 'Publication');
+}
+
 function checkCancellation(jar: string) {
   const { reject } = tlc(jar, 'cancel', cancellations, 'Dispatch Completion', 19);
   reject('IF x.result = 0', 'IF x.result <= 2', 'Dispatch');
@@ -153,4 +164,5 @@ checkWrites(jar);
 checkHalts(jar);
 checkModels(jar);
 checkReplicas(jar);
+checkRewinds(jar);
 checkCancellation(jar);

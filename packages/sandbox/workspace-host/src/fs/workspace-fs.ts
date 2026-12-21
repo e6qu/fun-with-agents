@@ -709,6 +709,16 @@ export class WorkspaceFs {
     undone.paths.forEach((path, seq) => insert.run([key, seq, path]));
   }
 
+  /** Startup must never execute a rewind whose dispatch may have been lost. */
+  lookupSharedRewind(key: string): Option<SharedTreeReply['undone']> {
+    // A reply under the same key for another operation is not evidence
+    // of a shared rewind. Only this record is written by rewindShared.
+    if (this.sql('SELECT total FROM shared_rewinds WHERE key = ?').get([key]).kind === 'None') return none;
+    const saved = this.repliedTo(key);
+    if (saved.kind === 'None' || saved.value.kind !== 'Rewound') throw corrupt('missing reply to a shared rewind');
+    return some(this.undoneBy(key));
+  }
+
   private undoneBy(key: string): SharedTreeReply['undone'] {
     const row = this.sql('SELECT total FROM shared_rewinds WHERE key = ?').get([key]);
     if (row.kind === 'None') throw new Error(`the rewind under key "${key}" was not one of a shared working tree`);
