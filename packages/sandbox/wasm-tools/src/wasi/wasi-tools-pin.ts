@@ -9,7 +9,7 @@ export interface WasiToolPin {
 
 /** Every WASI tool in dist. The same values are in pins.json. */
 export const wasiToolPins: readonly WasiToolPin[] = [
-  { name: 'awk', version: '20251225', sha256: '30ac89d130c3f3c15c18b54f4fda9ba080c8e98d2e15a4952bac823e3b85be74' },
-  { name: 'diff', version: '1', sha256: 'fe22b45f17a4f0ba30be2fc7ad80ffb6b73d99ffed1496fc0187e9b704983784' },
-  { name: 'sqlite3', version: '3.54.1', sha256: '1d0890d1194dc395258047d5921b30bfe5c8c06a61605a9fb6c6ca16d5cc9d81' },
+  { name: 'awk', version: '20251225', sha256: '1e119162333a0c9512d04dc66541848b6d883810047404dd2cd990c9e298b590' },
+  { name: 'diff', version: '1', sha256: '676f088328f0c993df44f4ccdd4b8edcc7bce7ac9521709d556d35a5ee2a8ac5' },
+  { name: 'sqlite3', version: '3.54.1', sha256: '9498ee2d88ce7b319ac0616e58d93ce89b25feda1b9d5fed784ffbb6a8570a7e' },
 ];

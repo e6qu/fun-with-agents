@@ -72,6 +72,8 @@ export interface ProcessRunnerOptions {
    * compiled when it is first run.
    */
   readonly wasiTools: ReadonlyMap<string, Uint8Array>;
+  /** Where termination can leave files locked, abandon this realm at the WASI wall limit. */
+  readonly onWasiTimeout?: (() => never) | undefined;
   /**
    * Reads, without waiting, the requests sent to the realm since it last had
    * a turn, and calls `kill` for each kill among them. Python, the indexers
@@ -106,6 +108,7 @@ interface ToolStreams {
 }
 
 interface ToolClock {
+  readonly onYield: () => void;
   readonly now: () => number;
   readonly random: () => number;
 }
@@ -860,8 +863,8 @@ export class ProcessRunner {
 
   /**
    * Runs one WASI tool to its end on this thread (D5). The tool sees the
-   * filesystem it is given and nothing else of the host. It cannot be
-   * interrupted: its only time limit is the host's hard kill (7.1). The clock
+   * filesystem it is given and nothing else of the host. The host can
+   * abandon the realm at a yield or by an external hard kill (7.1). The clock
    * and the random numbers come from the run's seed, so a replay sees the same.
    */
   private runTool(request: ExecRequest, binary: Uint8Array, run: ToolStreams, guard: Guarded, fs: SyncFs, clock: ToolClock): ToolOutcome {
@@ -885,6 +888,7 @@ export class ProcessRunner {
       stderr: run.stderr,
       fs,
       writable: guard.mayWrite,
+      onYield: clock.onYield,
       now: clock.now,
       random: clock.random,
     });
@@ -902,7 +906,14 @@ export class ProcessRunner {
   /** The clock and random numbers of one run: the seed plus a counter, as for JavaScript (section 10). */
   private seeded(request: ExecRequest): ToolClock {
     let ticks = 0;
-    return { now: () => request.seed.time + ticks++, random: seededRandom(request.seed.random) };
+    // One deadline for the shell, including all its tools. Polling must
+    // never advance the seeded guest clock or affect its random stream.
+    const { now, onWasiTimeout } = this.options;
+    const deadline = now() + request.limits.wallMs;
+    const onYield = () => {
+      if (onWasiTimeout && now() >= deadline) onWasiTimeout();
+    };
+    return { now: () => request.seed.time + ticks++, random: seededRandom(request.seed.random), onYield };
   }
 
   /** A WASI tool run on its own, without the shell: the same tool, the same view of the files, the same limits. */

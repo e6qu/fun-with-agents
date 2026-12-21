@@ -39,7 +39,8 @@ fwa serve --sessions --dir ./sessions --config config.json \
 | `FWA_SANDBOX_LIMIT` | 16 | Active and starting private realms per agent host, 1–1024 |
 | `FWA_SANDBOX_IDLE_MS` | 60000 | Private idle time after readiness or the last completed request, 100–86400000 ms |
 | `FWA_SANDBOX_TOKEN` | required for WebSocket | Separate shared worker credential, 32–256 token characters. Generate 32 random bytes in hex |
-| `FWA_SANDBOX_CAPACITY` | 1 | Connections per WebSocket worker process, 1–1024, including handshakes |
+| `FWA_SANDBOX_CAPACITY` | 1 | Connections per WebSocket worker process, 1–1024, including connections awaiting authentication after upgrade |
+| `FWA_SANDBOX_DRAIN_MS` | 8000 | WebSocket worker grace period after SIGTERM, 0–3600000 ms |
 | `FWA_SANDBOX_BIND`, `PORT` | 127.0.0.1, 8080 | Worker listener. The container binds to 0.0.0.0 |
 
 The same settings work for `fwa run`, `fwa serve` and `fwa mcp`. Embedders pass
@@ -111,12 +112,32 @@ For a local test, share the token with the agent and use
 `ws://127.0.0.1:8181/realm`. Plaintext is accepted only on numeric loopback.
 For a cloud deployment supply the token from the platform secret manager,
 restrict ingress to agent networks, terminate TLS at the ingress and forward
-HTTP/1.1 upgrades on `/realm`. The HTTP health check is `GET /health`. The worker
+HTTP/1.1 upgrades on `/realm`. The worker
 authenticates the first WebSocket message before accepting workspace data.
 An ingress requiring its own HTTP Authorization header needs a trusted gateway
 or tunnel that supplies it. Keep the worker away from cloud management credentials,
 host mounts, Docker sockets and other tenants. Treat it as trusted with every
 file in the workspace, including deleted data retained in database pages.
+
+### Readiness and scale-in
+
+Use `GET /health` for liveness. It stays at 200 while the listener serves existing
+sessions. Use `GET /ready` for routing new connections. It returns 200 with a free
+slot and 503 at capacity or during drain. A probe reserves no slot. The worker
+checks capacity again at upgrade and returns 503 if another client got there
+first. Keep capacity probes separate from health checks that replace an instance
+on failure, especially with a single slot.
+
+On SIGTERM the worker refuses new sessions immediately. Existing connections
+can finish requests and publish commits until they disconnect or the grace
+period expires. Set `FWA_SANDBOX_DRAIN_MS` below the platform's shutdown limit,
+leaving time for cleanup. A value of zero, SIGINT or a second SIGTERM forces
+an immediate stop. The grace period covers whole connections, including idle
+time. The default agent idle timeout exceeds the default drain period. At a
+forced disconnect the agent keeps the last acknowledged replica. An in-flight
+operation can fail with unknown outcome and is never automatically replayed.
+
+### Deployment targets
 
 | Platform | Dedicated deployment target and scaling signal |
 |---|---|

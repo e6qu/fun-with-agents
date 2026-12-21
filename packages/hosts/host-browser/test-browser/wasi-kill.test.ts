@@ -1,14 +1,12 @@
-// The hard kill of a WASI tool on the browser host (7.1): a loop in a tool's
-// WebAssembly never calls out to the host, so only terminating the realm's
-// Worker stops it. Committed files survive, and a new realm runs the tool
-// again on them.
+// The hard kill of a WASI tool on the browser host (7.1). The old Worker
+// must give up its database, and a new realm must run the tool again on
+// the last committed version of the file.
 //
 // Chromium, Firefox or WebKit (FWA_BROWSER), driven by Playwright. The model is scripted.
 
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { call, reply, say } from '@fwa/evals';
-import { loopKillSkip } from './engine.ts';
 import { agentWorker, offline, send, settled, startHost, stops, toolResults } from './support.ts';
 import type { TestHooks } from './web/hooks.ts';
 
@@ -34,14 +32,13 @@ page.on('worker', (worker) => {
   if (new URL(worker.url(), host.sandbox).pathname === '/realm.js') realmsStarted += 1;
 });
 
-
-test("7.1 on the browser: a WASI tool that will not stop gets the realm's Worker terminated; committed files survive and the tool runs again", { timeout: 180_000, skip: loopKillSkip }, async () => {
+test("7.1 on the browser: a WASI tool that will not stop gets the realm's Worker terminated; committed files survive and the tool runs again", { timeout: 180_000 }, async () => {
   const first = await requestCount();
   const before = realmsStarted;
   await send(
     page,
     JSON.stringify([
-      reply(call('k1', 'write_file', { path: 'kept.txt', content: 'written before the kill' }), call('k2', 'run_command', { command: 'awk', args: ['BEGIN { while (1) {} }'] })),
+      reply(call('k1', 'write_file', { path: 'kept.txt', content: 'written before the kill' }), call('k2', 'run_command', { command: 'awk', args: ['BEGIN { print "uncommitted" > "kept.txt"; close("kept.txt"); while (1) {} }'] })),
       reply(call('k3', 'read_file', { path: 'kept.txt' }), call('k4', 'run_command', { command: 'awk', args: ['BEGIN { print "awk again" }'] })),
       reply(say('The realm came back.')),
     ]),

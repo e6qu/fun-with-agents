@@ -359,7 +359,7 @@ return { file: typeof file, fileText: file, number: typeof number, structured: t
   add('Workspace: a WASI tool that will not stop is ended by the hard kill; what was committed is there and the next request is served (7.1, S4)', async () => {
     const { dir, fs, run } = await subject();
     expectReply(await fs({ kind: 'Write', path: path(`${dir}/kept.txt`), content: textPayload('written before the kill'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } }), 'Written');
-    // Nothing in the realm can interrupt a WASI tool (7.1).
+    // A time limit must retire the realm even when the tool performs no I/O (7.1).
     const stuck = await run({ kind: 'Shell', command: "awk 'BEGIN { while (1) {} }'" }, { limits: { wallMs: count(8_000) } }).result;
     equal(stuck.end.kind, 'Killed', 'the end');
     equal(text(expectReply(await fs({ kind: 'Read', path: path(`${dir}/kept.txt`), range: { kind: 'Whole' } }), 'ReadDone').content.bytes), 'written before the kill', 'a new realm opened the same database');

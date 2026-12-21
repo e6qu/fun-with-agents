@@ -19,7 +19,7 @@
 // - There are no sockets, no processes, no signals, no links and no way to
 //   wait: those calls answer `ENOTSUP` or `ENOSYS`. Nothing answers success
 //   without having done the work, except the calls that have no work to do
-//   here (`sched_yield`, `fd_advise`, `fd_sync`, `fd_datasync`: the view is
+//   here (`fd_advise`, `fd_sync`, `fd_datasync`: the view is
 //   committed by the caller when the run ends).
 //
 // How it is bounded.
@@ -36,8 +36,9 @@
 //   before use. One that lies outside ends the run as `BadPointer`.
 // - Output: the caller's stream functions answer `Stop` when they will take no
 //   more, which ends the run.
-// - Time: nothing here can interrupt running wasm. The host's hard kill of
-//   the realm is the only time limit (7.1).
+// - Time: the pinned tools call sched_yield periodically. A host may stop
+//   the run there. The external hard kill remains necessary for any module
+//   that never calls back (7.1).
 
 import { WorkspacePath, err, none, ok, some, utf8Decode, utf8Encode } from '@fwa/core';
 import type { EntryInfo, FsError, Option, Result, SyncFs } from '@fwa/core';
@@ -119,6 +120,8 @@ export interface WasiRun {
   readonly fs: SyncFs;
   /** Whether a file at this path may be opened for writing. Asked when a file is opened, so that the open fails and not a later write. */
   readonly writable: (path: WorkspacePath) => boolean;
+  /** A host check at a loop boundary. Throwing unwinds the command like a store failure. */
+  readonly onYield?: () => void;
   /** The clock, in milliseconds. */
   readonly now: () => number;
   /** A number in [0, 1), from the run's seed. */
@@ -661,7 +664,10 @@ export function runWasi(program: WasiProgram, run: WasiRun): WasiEnd {
       for (let index = 0; index < target.length; index++) target[index] = Math.floor(run.random() * 256);
       return E.SUCCESS;
     },
-    sched_yield: () => E.SUCCESS,
+    sched_yield: () => {
+      run.onYield?.();
+      return E.SUCCESS;
+    },
     proc_exit: (a) => {
       throw new Ending({ kind: 'Exited', code: u32(a, 0) });
     },

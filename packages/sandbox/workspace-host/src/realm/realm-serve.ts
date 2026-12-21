@@ -25,6 +25,8 @@ export interface RealmServeOptions {
   readonly python: Option<PythonAssets>;
   /** The WASI tools `run_command` may run, by command name. The host has checked each against its pin (S8). */
   readonly wasiTools: ReadonlyMap<string, Uint8Array>;
+  /** Where termination can leave files locked, abandon this realm at the WASI wall limit. */
+  readonly onWasiTimeout?: (() => never) | undefined;
   readonly sitePackages: WorkspacePath;
   readonly workspaceMount: WorkspacePath;
   readonly typescriptCompiler: Option<() => string>;
@@ -90,6 +92,7 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
     quickjs: options.quickjs,
     python: options.python,
     wasiTools: options.wasiTools,
+    onWasiTimeout: options.onWasiTimeout,
     sitePackages,
     workspaceMount: options.workspaceMount,
     typescriptCompiler: options.typescriptCompiler,

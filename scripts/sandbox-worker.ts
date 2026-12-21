@@ -19,7 +19,12 @@ if (process.argv[2] === '--stdio') {
   process.once('SIGTERM', link.ended);
 } else if (process.argv[2] === '--serve') {
   const service = workerServer(checkToken(process.env['FWA_SANDBOX_TOKEN']), Number(process.env['FWA_SANDBOX_CAPACITY'] ?? 1));
-  process.once('SIGTERM', service.shutdown);
+  const grace = Number(process.env['FWA_SANDBOX_DRAIN_MS'] ?? 8000);
+  if (!Number.isSafeInteger(grace) || grace < 0 || grace > 3_600_000) throw new Error('invalid worker drain timeout');
+  process.once('SIGTERM', () => {
+    process.once('SIGTERM', service.shutdown);
+    service.drain(grace);
+  });
   process.once('SIGINT', service.shutdown);
   service.server.listen(Number(process.env['PORT'] ?? 8080), process.env['FWA_SANDBOX_BIND'] ?? '127.0.0.1');
 } else {

@@ -16,6 +16,7 @@
 #   - the wasi-sdk release for x86_64 Linux, the one pinned for QuickJS
 #     (sha256 of the tarball; and of the unpacked tree)
 #   - each tool's patch for WASI and cwd.c, next to this script (sha256)
+#   - WABT for inserting host calls at loop boundaries (sha256 of Linux release)
 #   - bison, by exact version, when awk is built: awk's grammar is compiled
 #     with it and its output is part of the build
 #
@@ -106,7 +107,7 @@ download() {
   local url="$1" target="$2"
   echo "build.sh: downloading $url" >&2
   mkdir -p "$(dirname "$target")"
-  curl --fail --silent --show-error --location --output "$target.partial" "$url"
+  curl --retry 3 --fail --silent --show-error --location --output "$target.partial" "$url"
   mv "$target.partial" "$target"
 }
 
@@ -180,8 +181,10 @@ echo "build.sh: wasi-sdk $sdk_version at $sdk" >&2
 clang="$sdk/bin/clang"
 sysroot="$sdk/share/wasi-sysroot"
 
+wabt="$(source_archive "$(pin wasi.hostTools.wabt.url)" "$(pin wasi.hostTools.wabt.sha256)")"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+tar -xzf "$wabt" -C "$work" --strip-components=1
 
 # The wasm features named here are in every engine the project targets;
 # nothing newer is on unless a tool says so below (no threads, no SIMD).
@@ -329,6 +332,9 @@ for tool in "${tools[@]}"; do
   echo "build.sh: building $tool $(pin "wasi.tools.$tool.source.version")" >&2
   "build_$tool"
   built="$work/$tool/$tool.wasm"
+  "$work/bin/wasm2wat" --generate-names "$built" -o "$built.wat"
+  node "$here/yield.mjs" "$built.wat"
+  "$work/bin/wat2wasm" "$built.wat" -o "$built"
   imports="$(surface_of "$built")" || fail "$tool.wasm does not have the surface of a WASI 0.1 command"
   output_sha256="$(sha256_of "$built")"
   output_bytes="$(wc -c < "$built" | tr -d ' ')"

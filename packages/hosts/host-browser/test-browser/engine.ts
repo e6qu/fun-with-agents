@@ -47,20 +47,3 @@ export async function openContext(): Promise<OpenedContext> {
   const context = await browser.newContext();
   return { context, close: () => browser.close() };
 }
-
-/**
- * Why a test that keeps more than a few megabytes in the origin private file
- * system is not run in this engine, or false where it is. WebKit, as
- * Playwright builds it, refuses such writes from the sandbox origin with
- * QuotaExceededError, and nothing a test can do raises its quota. See STATUS.
- */
-export const largeStorageSkip: string | false = engineName === 'webkit' ? "WebKit's quota for the sandbox origin's private files is too small for this test (QuotaExceededError)" : false;
-
-/**
- * Why a test that ends the realm's Worker while it runs a loop in WebAssembly
- * is not run in this engine, or false where it is. In CI, WebKit had not given
- * up the workspace's files 6 seconds after such a Worker was terminated, and
- * the next realm could not open them ("The object is in an invalid state").
- * See STATUS.
- */
-export const loopKillSkip: string | false = engineName === 'webkit' ? 'WebKit does not give up the files of a Worker ended in a WebAssembly loop in time for the next realm (see STATUS)' : false;
