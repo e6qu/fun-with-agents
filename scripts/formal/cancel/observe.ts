@@ -57,7 +57,7 @@ async function observe(file: string, schedule: string) {
   await tick();
   input(block(0, image));
   input(seal);
-  reply(0, { kind: 'Ready', database: 'Created', root });
+  reply(0, { kind: 'Ready', base: none, database: 'Created', root });
   const { workspace } = await first;
   await workspace.terminate();
   const program = workspace.exec({
@@ -81,7 +81,7 @@ async function observe(file: string, schedule: string) {
         case 'R':
           state.ready = 1;
           input(seal);
-          reply(0, { kind: 'Ready', database: 'Opened', root });
+          reply(0, { kind: 'Ready', base: none, database: 'Opened', root });
           break;
         case 'S':
           state.started = 1;

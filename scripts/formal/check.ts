@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { checkLean } from './check-lean.ts';
 import { observeCancellations } from './cancel/observe.ts';
+import { observeImports } from './imports/observe.ts';
 import { observeHalts } from './halt/observe.ts';
 import { observeModels } from './model/observe.ts';
 import { observeReplicas } from './replica/observe.ts';
@@ -17,6 +18,7 @@ const work = mkdtempSync(join(tmpdir(), 'recovery-'));
 const read = (file: string) => readFileSync(join(source, file), 'utf8');
 const verbose = process.argv.includes('--trace');
 const { windows, traces, writes } = observe(work, verbose);
+const imports = observeImports(work, verbose);
 const halts = observeHalts(work, verbose);
 const models = observeModels(work, verbose);
 const replicas = observeReplicas(work, verbose);
@@ -141,6 +143,15 @@ function checkReplicas(jar: string) {
   reject('!.rejected = @ + 1', '!.rejected = @', 'Acknowledgement');
 }
 
+function checkImports(jar: string) {
+  const { reject } = tlc(jar, 'imports', imports, 'Visibility Durability', 8);
+  reject('!.last = 1', '!.last = 0', 'Visibility');
+  reject('x.other = 1', 'x.other = 2', 'Visibility');
+  reject('!.draft = 0', '!.draft = 0, !.other = 0', 'Visibility');
+  reject('!.receipt = 1', '!.receipt = 0', 'Durability');
+  reject('!.pins = @ + 1', '!.pins = @ + 2', 'Durability');
+}
+
 function checkRewinds(jar: string) {
   const { reject } = tlc(jar, 'rewind', rewinds, 'Obligation Publication', 7);
   reject('!.changed = 1', '!.changed = 1, !.journal = 0', 'Obligation');
@@ -165,4 +176,5 @@ checkHalts(jar);
 checkModels(jar);
 checkReplicas(jar);
 checkRewinds(jar);
+checkImports(jar);
 checkCancellation(jar);

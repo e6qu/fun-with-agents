@@ -198,12 +198,11 @@ async function main(init: RealmInit, appOrigin: string, kept: Option<Kept>, dire
   };
   let fs: WorkspaceFs;
   let root: LayerId;
+  let base: Option<LayerId> = none;
   let database: 'Created' | 'Opened';
   if (existed) {
     fs = WorkspaceFs.open(fsOptions);
-    const first = fs.layers()[0];
-    if (first === undefined) throw new Error('the workspace database has no layers');
-    root = first.id;
+    ({ root, base } = fs.privateRoot());
     database = 'Opened';
   } else {
     const created = WorkspaceFs.create(fsOptions);
@@ -285,7 +284,7 @@ async function main(init: RealmInit, appOrigin: string, kept: Option<Kept>, dire
     // SharedArrayBuffer): a running program hears no kill, and is ended by terminating the Worker (7.1).
     readWaiting: none,
   });
-  send(0, { kind: 'Ready', root, database });
+  send(0, { kind: 'Ready', root, base, database });
   return receive;
 }
 

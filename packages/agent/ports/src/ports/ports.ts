@@ -188,6 +188,8 @@ export interface ExecWatch {
 
 /** The workspace realm, reached over one message channel. Everything it says is untrusted input. */
 export interface Workspace {
+  /** Publish or discard a private import fork in a named sandbox (30.1). */
+  readonly finishSharedImport?: (tree: LayerId, id: string, action: 'Publish' | 'Discard') => Promise<Option<LayerId>>;
   readonly fs: (request: FsRequest) => Promise<FsReply>;
   /** `watch`, where given, carries the run's span and hears when the run starts. */
   readonly exec: (request: ExecRequest, onHostCall: (call: HostCallRequest) => void, watch?: ExecWatch) => Promise<ProcessResult>;

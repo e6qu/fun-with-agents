@@ -138,6 +138,9 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
       case 'Fs':
         send(request.id, { kind: 'FsDone', reply: fs.handle(body.request) });
         return;
+      case 'FinishSharedImport':
+        send(request.id, { kind: 'SharedImportDone', sealed: fs.finishSharedImport(body.tree, body.id, body.action) });
+        return;
       case 'LookupSharedRewind':
         send(request.id, { kind: 'SharedRewindStatus', undone: fs.lookupSharedRewind(body.key) });
         return;

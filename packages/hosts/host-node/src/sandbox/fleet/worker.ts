@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { DatabaseSync } from 'node:sqlite';
+import { LayerId } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { observer } from '@fwa/runtime';
 import { nodeHost } from '../../hosts/node-host.ts';
@@ -29,6 +30,7 @@ export function worker(channel: Channel, token: string) {
   let settings: SandboxSettings | undefined;
   let realm: RealmProcess | undefined;
   let source: DatabaseSync | undefined;
+  let pin: LayerId | undefined;
   let bytes = 0;
   let hashes: string[] = [];
   let version: unknown;
@@ -118,6 +120,12 @@ export function worker(channel: Channel, token: string) {
         phase = 'restore';
         return;
       }
+      if (phase === 'restore' && line.startsWith('P')) {
+        const root = line.slice(1);
+        if (pin !== undefined || bytes || !LayerId.is(root)) return stop();
+        pin = root;
+        return;
+      }
       if (phase === 'restore' && line.startsWith('B')) {
         const { index, data } = decodeBlock(line);
         if (bytes !== index * BLOCK) return stop();
@@ -138,7 +146,7 @@ export function worker(channel: Channel, token: string) {
             }).catch(stop);
           },
           ended: stop,
-        }, observer(silentTelemetry, 'realm', Date.now), bytes ? { kind: 'Reopen' } : undefined);
+        }, observer(silentTelemetry, 'realm', Date.now), pin !== undefined ? { kind: 'Match', root: pin } : bytes ? { kind: 'Reopen' } : undefined);
         return;
       }
       if (phase === 'run' && line.startsWith('R') && !line.includes('\n')) {

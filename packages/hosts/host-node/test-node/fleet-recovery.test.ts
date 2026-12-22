@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, statSync, truncateSync, unlinkSync } from 'node:fs';
 import { test } from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
-import { jsonPayload, octetPayload } from '@fwa/core';
+import { jsonPayload, none, octetPayload, textPayload } from '@fwa/core';
 import { realmMessage } from '@fwa/ports';
 import { RealmClient } from '@fwa/runtime';
 import type { StartRealm } from '@fwa/runtime';
@@ -18,7 +18,7 @@ import { tempDirectory, workspaceOptions } from '../test/support.ts';
 
 const root = layer('L1');
 function ready(database: 'Created' | 'Opened', id = root) {
-  return realmMessage.encode({ id: 0, body: { kind: 'Ready', database, root: id } });
+  return realmMessage.encode({ id: 0, body: { kind: 'Ready', base: none, database, root: id } });
 }
 const old = Buffer.from('committed');
 const next = Buffer.from('replacement');
@@ -467,3 +467,53 @@ test('hard kill ignores buffered success and host calls from the retired process
   assert.equal(kills, 1);
   await workspace.terminate();
 });
+
+for (const mode of ['local', 'remote', 'legacy']) {
+  test(`private ${mode} recovery keeps its identity through repeated depth merges`, async () => {
+    const options = workspaceOptions(tempDirectory('merged-base'), '');
+    const realm = { ...options.realm, maxLayerDepth: 3 };
+    const connect = (pin?: string) => {
+      if (mode !== 'remote') return NodeWorkspace.open({
+        ...options, realm, ...(pin ? { recovery: { kind: 'Match', root: pin } as const } : {}),
+      });
+      const { maxFileBytes, maxLayerDepth, pageCacheBytes, chunking } = realm;
+      const start = remoteStarter({
+        connect(receive, end) {
+          const remote = worker({ send: async line => receive(line), close: end }, '');
+          queueMicrotask(() => remote.message('FWA1 '));
+          return { send: async line => remote.message(line), close: remote.ended };
+        },
+      }, realm.database, { workingDirectory: '/workspace', maxFileBytes, maxLayerDepth, pageCacheBytes, chunking, processKillGraceMs: 2000 }, !!pin, pin);
+      return RealmClient.open({ ...options, start });
+    };
+    const { workspace, root } = await connect();
+    let top = root;
+    let base = root;
+    try {
+      for (let n = 0; n < 6; n++) {
+        const snap = await workspace.fs({ kind: 'Snapshot', layer: top, key: 'snapshot-' + n, label: 'depth' });
+        assert.ok(snap.kind === 'Snapshotted');
+        if (n === 3) base = snap.opened;
+        top = snap.opened;
+      }
+      const write = await workspace.fs({ kind: 'Write', layer: top, path: path('/saved'), content: textPayload('ok'),
+        mode: 'Create', protected: [], guard: { kind: 'Unguarded' } });
+      assert.equal(write.kind, 'Written');
+      await workspace.terminate();
+      if (mode === 'legacy') {
+        const db = new DatabaseSync(realm.database);
+        db.exec("DELETE FROM meta WHERE key IN ('workspace_origin', 'workspace_base')");
+        db.close();
+      }
+      assert.equal((await workspace.fs({ kind: 'Stat', layer: top, path: path('/saved') })).kind, 'Statted');
+    } finally { await workspace.terminate(); }
+    const reopened = await connect(root);
+    try {
+      assert.equal(reopened.workspace.identity, root);
+      assert.equal(reopened.root, base);
+      assert.equal((await reopened.workspace.fs({ kind: 'Stat', layer: reopened.root, path: path('/') })).kind, 'Statted');
+      assert.equal((await reopened.workspace.fs({ kind: 'Stat', layer: top, path: path('/saved') })).kind, 'Statted');
+    } finally { await reopened.workspace.terminate(); }
+    await assert.rejects(connect('L-wrong'), /root changed/);
+  });
+}

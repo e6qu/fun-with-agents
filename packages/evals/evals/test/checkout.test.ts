@@ -740,3 +740,52 @@ for (const [dieAt, kept] of [
     }
   });
 }
+
+test('PJ6: losing the rewind target at the depth limit leaves history and a writable successor', async () => {
+  const shallow = config.replace(/"maxLayerDepth":\s*16/, '"maxLayerDepth":2');
+  const directory = tempDirectory('rewind-depth');
+  const provider = scriptedProvider('anthropic', [
+    reply(call('w', 'write_file', { path: 'file.txt', content: 'keep' })), reply(say('Done.')),
+  ]).provider;
+  const opened = await open(directory, shallow, provider);
+  try {
+    opened.session.send('Write.', 'Next');
+    await stops(opened, 1);
+    const previous = mainState(opened).layer;
+    const failure = await opened.session.project.rewind(1);
+    assert.ok(!failure.ok);
+    assert.equal(opened.session.project.unfinished(), false);
+    assert.notEqual(mainState(opened).layer, previous);
+    assert.equal((await moves(opened, 1))[0]?.kind, 'RewindAbandoned');
+    assert.equal((await opened.session.project.turns())[0]?.state, 'Kept');
+    assert.equal(await readFile(opened, '/workspace/file.txt'), 'keep');
+    const written = await opened.workspace.fs({ kind: 'Write', layer: mainState(opened).layer, path: workspacePath('/workspace/new.txt'),
+      mode: 'Create', content: textPayload('after'), guard: { kind: 'Unguarded' }, protected: [] });
+    assert.equal(written.kind, 'Written');
+  } finally {
+    await opened.workspace.terminate();
+    letGoOfSessionDirectory(directory);
+  }
+  const recovered = await open(directory, shallow, provider);
+  try {
+    await recovered.session.settled();
+    assert.equal(await readFile(recovered, '/workspace/new.txt'), 'after');
+    assert.equal((await moves(recovered, 1)).length, 1);
+  } finally { await recovered.workspace.terminate(); }
+});
+
+test('PJ1: a pinned import at the depth limit refuses a new snapshot without stranding the agent', async () => {
+  const shallow = config.replace(/"maxLayerDepth":\s*16/, '"maxLayerDepth":2');
+  const source = tempDirectory('bounded-source');
+  write(source, 'a.txt', 'first');
+  const opened = await open(tempDirectory('import-depth'), shallow, scriptedProvider('anthropic', [reply(say('Available.'))]).provider);
+  try {
+    await importInto(opened, source);
+    write(source, 'a.txt', 'second');
+    await assert.rejects(importInto(opened, source), /sealing the workspace failed/);
+    assert.ok(!opened.session.project.unfinished());
+    assert.equal(await readFile(opened, '/workspace/a.txt'), 'first');
+    opened.session.send('Continue.', 'Next');
+    await stops(opened, 1);
+  } finally { await opened.workspace.terminate(); }
+});

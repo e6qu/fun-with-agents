@@ -3050,7 +3050,9 @@ Beyond K1 to K9:
   After a failed start the supervisor constructs a fresh instance.
 - A failed workspace request never causes the transport to resend it. A new
   request can trigger one shared attempt to recover. The replacement must
-  report the previous root and a private realm must reopen its database.
+  report the previous workspace identity and a private realm must reopen its
+  database. A depth merge can change the live base layer. The original root
+  and current base are recorded in the same transaction as the merge.
   A matching request ID on a fault cannot authorize replica publication.
 - A realm holds a lock beside its database while it runs and names its process there.
   Only one starter can have a realm on a database (a session holds its session's lock,
@@ -4644,13 +4646,23 @@ its own. `run --events jsonl` has `run`'s signals.
   its sha256 is the import's hash summary. The import is a `workspace_moved` event
   (`Imported`) on the main agent with the source directory, summary, counts and layers,
   delivered as a message, so the agent's next context says what came from where.
-- **Steps.** The move is recorded under the session's store first. Then: (1) the agent's
-  layer is sealed; (2) the files are written into the layer above, each checked against
-  the scanned hash; (3) that layer is sealed and kept with a fork of its own, so
-  squashing (6.2) never merges it away. Every layer operation has a key, so a repeated
-  step is done once. A kill before every file is in abandons the import on the next
-  start (`ImportAbandoned`, the agent back on its layer); a kill after finishes it. The
-  message to the agent and the end of the record are one transaction.
+- **Steps.** Record the move before sealing the current layer. Check each file
+  against its scanned size and hash as it is copied. A read error abandons the
+  copy. The session records when every file is in. On recovery that durable
+  marker determines whether to finish or discard. The message to the agent and
+  the end of the move record commit together.
+- **Private imports.** Copy into the newly opened layer. Seal the finished
+  import and keep it with a fork of its own for diff and export. A failed
+  import forks the snapshot from before the copy.
+- **Shared imports.** The broker scopes the keys to the importing member.
+  Copy into a separate fork of the snapshot from before the import. The live
+  tree must still be the untouched writable child of that snapshot when
+  `FinishSharedImport` publishes. A concurrent edit or snapshot causes a
+  conflict, even on a different file. Discard only the staging fork and tell
+  the agent `ImportAbandoned`. A successful transaction seals the imported
+  layer, places the writable tree above it under its original ID, keeps a fork
+  for diff and export, and records the result for replay. Replaying a lost
+  response reads the original result, preserving later writes.
 - `fwa diff` shows the changes under the working directory since the latest import as a
   unified diff; `--stat` gives git's summary. Binary files are named, not shown.
 - `fwa export --patch <file>` writes a patch `git apply` accepts: text as unified diffs,
@@ -4883,6 +4895,10 @@ its own. `run --events jsonl` has `run`'s signals.
 - **Recovery.** A rewind is recorded before any layer moves and its operations are
   keyed, like an import. A kill at any step is finished on the next start, before the
   agent takes a message, leaving the agent where an unbroken rewind would.
+  If the first snapshot is refused, its transaction rolls back and the agent keeps
+  working on the original layer. If taking that snapshot compacts away the target,
+  the session records `RewindAbandoned` and continues on the snapshot's writable
+  successor. The files and turn history survive, and no turn is marked undone.
 - **Who may be running.** A rewind or import is refused, naming the cause, while the root
   agent is in a turn, waiting on a hook, or has subagents or workflows running or being
   cancelled: a child writes into layers forked from its parent's and would go on from

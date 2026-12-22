@@ -337,6 +337,7 @@ export class WorkspaceFs {
     for (const [key, value] of metaFor(fs.chunking)) fs.sql('INSERT INTO meta (key, value) VALUES (?, ?)').run([key, value]);
     const root = fs.newLayerId();
     const key = fs.insertLayer(root, none, 'root');
+    fs.rememberBase(root, root);
     fs.putEntry(key, WorkspacePath.root, { kind: 'Directory', mode: DIRECTORY_MODE, mtime: fs.now() });
     fs.store.commit();
     return { fs, root };
@@ -411,6 +412,64 @@ export class WorkspaceFs {
     return { reply, undone };
   }
 
+  /**
+   * Shared imports write only to their own fork. The live tree must still
+   * be the empty child of the same snapshot at publication. This includes
+   * changes from another member during a host read or after a crash.
+   */
+  finishSharedImport(tree: LayerId, id: string, action: 'Publish' | 'Discard'): Option<LayerId> {
+    this.flushPending();
+    const published = `${id}:published`;
+    const saved = this.repliedTo(published);
+    if (saved.kind === 'Some') {
+      if (saved.value.kind !== 'Snapshotted' || saved.value.opened !== tree) throw corrupt('invalid import receipt');
+      return some(saved.value.sealed);
+    }
+    const fork = this.repliedTo(`${id}:stage`);
+    if (fork.kind === 'None') return none;
+    const start = this.repliedTo(`${id}:seal`);
+    if (start.kind === 'None' || start.value.kind !== 'Snapshotted' || start.value.opened !== tree ||
+        fork.value.kind !== 'Forked' || fork.value.opened === tree) throw corrupt('invalid shared import fork');
+    const stage = this.layerById(fork.value.opened);
+    if (stage.kind === 'None') return none; // Already discarded.
+    const row = stage.value;
+    if (row.sealed || row.label !== 'staging shared import' || row.parent.kind === 'None' ||
+        this.layerByKey(row.parent.value).id !== start.value.sealed) throw corrupt('invalid shared import parent');
+    const current = this.layerById(tree);
+    if (current.kind === 'None' || current.value.sealed) throw corrupt('missing shared working tree');
+    const live = current.value;
+    if (action === 'Publish' && live.parent.kind === 'Some' && live.parent.value === row.parent.value &&
+        this.sql('SELECT 1 FROM entries WHERE layer_id = ? LIMIT 1').get([live.key]).kind === 'None') {
+      // The staged layer becomes the sealed import. Recreate the empty
+      // writable tree above it, keeping the tree id and pinning the import
+      // for diff/export. The receipt belongs to this same transaction.
+      const done = this.store.transaction<boolean>(() => {
+        this.dropLayer(live.key);
+        this.seal(row.key);
+        const opened = this.openLayer(row.key, live.label);
+        if (!opened.ok) return { kind: 'Rollback', value: false };
+        this.renameLayer(opened.value, tree);
+        const sealed = this.layerById(row.id);
+        if (sealed.kind === 'None') throw corrupt('missing sealed import');
+        const kept = this.openLayer(sealed.value.key, 'kept as the base of fwa diff');
+        if (!kept.ok) return { kind: 'Rollback', value: false };
+        this.remember(published, { kind: 'Snapshotted', sealed: row.id, opened: tree });
+        return { kind: 'Commit', value: true };
+      });
+      this.chains.clear();
+      if (done) {
+        this.store.commit();
+        return some(row.id);
+      }
+    }
+    this.store.transaction(() => {
+      this.dropLayer(row.key);
+      return { kind: 'Commit', value: true };
+    });
+    this.store.commit();
+    return none;
+  }
+
   private once(request: FsRequest, perform: () => FsResult<FsReply>): FsReply {
     this.flushPending();
     let reply: FsReply;
@@ -477,6 +536,40 @@ export class WorkspaceFs {
       }
       return { id: row.id, parent, sealed: row.sealed, label: row.label, createdAt: row.createdAt };
     });
+  }
+
+  /**
+   * The original root identifies a private workspace. Its public layer id
+   * can disappear at the depth cap. Mount reads still need a live layer.
+   */
+  privateRoot(expected?: string): { readonly root: LayerId; readonly base: Option<LayerId> } {
+    const current = this.baseChain().id;
+    const meta = (key: string) => this.sql('SELECT value FROM meta WHERE key = ?').get([key]);
+    const original = meta('workspace_origin');
+    const base = meta('workspace_base');
+    if (original.kind !== base.kind) throw corrupt('incomplete workspace identity');
+    if (base.kind === 'Some' && textAt(base.value, 0) !== current) throw corrupt('workspace base changed');
+    const root = original.kind === 'Some' ? textAt(original.value, 0) : expected ?? current;
+    if (!LayerId.is(root) || (expected !== undefined && expected !== root)) throw new Error('workspace root changed');
+    if (root === current) return { root, base: none };
+    // Older databases only recorded which snapshots were merged. Adopt a
+    // prior session pin only with evidence of a depth merge in this store.
+    if (this.sql("SELECT 1 FROM merged_layers WHERE public_id = ? AND cause = 'Depth'").get([root]).kind === 'None') {
+      throw new Error('workspace root changed');
+    }
+    if (original.kind === 'None') {
+      this.store.transaction(() => {
+        this.rememberBase(root, current);
+        return { kind: 'Commit', value: true };
+      });
+      this.store.commit();
+    }
+    return { root, base: some(current) };
+  }
+
+  private rememberBase(previous: LayerId, current: LayerId): void {
+    this.sql("INSERT OR IGNORE INTO meta VALUES ('workspace_origin', ?)").run([previous]);
+    this.sql("INSERT OR REPLACE INTO meta VALUES ('workspace_base', ?)").run([current]);
   }
 
   cacheStats(): PageCacheStats {
@@ -2136,8 +2229,10 @@ export class WorkspaceFs {
   private squash(upper: LayerKey, lower: LayerKey, cause: 'Retention' | 'Depth'): void {
     const upperRow = this.layerByKey(upper);
     // The id of `lower` is no more: a turn whose snapshot it was says why it cannot be gone back to.
-    this.sql('INSERT OR REPLACE INTO merged_layers (public_id, cause) VALUES (?, ?)').run([this.layerByKey(lower).id, cause]);
-    const lowerIsRoot = this.layerByKey(lower).parent.kind === 'None';
+    const lowerRow = this.layerByKey(lower);
+    this.sql('INSERT OR REPLACE INTO merged_layers (public_id, cause) VALUES (?, ?)').run([lowerRow.id, cause]);
+    const lowerIsRoot = lowerRow.parent.kind === 'None';
+    if (lowerIsRoot) this.rememberBase(lowerRow.id, upperRow.id);
     for (;;) {
       const rows = this.sql(`SELECT ${ENTRY_COLUMNS} FROM entries WHERE layer_id = ? ORDER BY path LIMIT ?`)
         .all([upper, PAGE_ROWS])

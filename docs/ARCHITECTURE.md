@@ -342,6 +342,16 @@ survives, the supervisor can eventually start a healthy component and the worker
 honors the protocol. Memory-only browser workspaces cannot recover after loss
 of their only copy.
 
+### Private workspace identity
+
+A depth merge preserves the newest snapshot's public layer ID. That can
+change the ID of the first row in `layers`. `WorkspaceFs.privateRoot` checks
+the original workspace identity and the current base recorded in `meta`.
+`Ready.root` carries the identity. `Ready.base` is present only when the
+current base differs. `RealmClient.identity` and the replica keep the stable
+pin. `OpenedRealm.root` supplies the current layer for mount checks. Named
+sandboxes track their writable tree separately.
+
 ### Shared rewinds across two databases
 
 The broker owns the membership database. The confined realm owns the workspace.

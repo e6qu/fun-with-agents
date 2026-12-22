@@ -745,6 +745,10 @@ function applyAgent(draft: Draft, event: AgentEvent): void {
       notice('Info', `Sandbox: ${event.text}`);
       return;
     case 'workspace_moved':
+      if (event.move.kind === 'RewindAbandoned') {
+        notice('Warning', `Could not rewind to turn ${event.move.turn}: ${event.move.detail}`);
+        return;
+      }
       notice(
         event.move.kind === 'ImportAbandoned' ? 'Warning' : 'Info',
         event.move.kind === 'Imported'

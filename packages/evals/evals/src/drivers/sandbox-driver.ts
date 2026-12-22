@@ -12,14 +12,14 @@ import type { ChildProcess } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
-import { WorkspacePath, none, some, utf8Decode } from '@fwa/core';
+import { WorkspacePath, none, some, textPayload, utf8Decode } from '@fwa/core';
 import type { AgentEvent, ModelRequest, Signal, SignalQuery } from '@fwa/core';
 import { hiddenPatterns, openNodeSession, openNodeSessionInSandbox, readListed as readListedFile, readSignalDirectory, scanDirectory, silentTelemetry } from '@fwa/host-node';
 import type { NodeSession } from '@fwa/host-node';
 import { makeSandbox, sandboxPaths, sandboxSettingsOf, sandboxStatus, startSandbox } from '@fwa/host-node/sandbox';
 import type { NamedSandbox } from '@fwa/host-node/sandbox';
 import { parseSessionConfig } from '@fwa/host-node/assemble';
-import { hostUnderTest } from '@fwa/host-node/testing';
+import { hostUnderTest, letGoOfSessionDirectory } from '@fwa/host-node/testing';
 import { MAIN_AGENT } from '@fwa/runtime';
 import type { ModelProvider } from '@fwa/ports';
 import { DEFAULT_EXAMPLE, exampleConfig } from '../fixtures/config.ts';
@@ -404,6 +404,76 @@ const scenarios: { readonly [name: string]: () => Promise<void> } = {
       assert.equal(await readFile(b, '/workspace/notes.txt'), 'from the host\n');
       assert.equal(a.session.stateOf(MAIN_AGENT).layer, b.session.stateOf(MAIN_AGENT).layer);
       await eventually('the notice to the other session', () => notices(b).some((notice) => /rewound the working tree/.test(notice)));
+    } finally {
+      await a.workspace.terminate();
+      await b.workspace.terminate();
+    }
+  },
+
+  isolated: async () => {
+    const shared = await namedSandbox('isolated');
+    const source = place('copy');
+    writeFileSync(join(source, 'first.txt'), 'one');
+    writeFileSync(join(source, 'last.txt'), 'two');
+    const directory = join(place('author'), 'session');
+    const author = () => openIn(shared.sandbox, directory, scriptedProvider('anthropic', []).provider);
+    let a = await author();
+    const b = await openIn(shared.sandbox, join(place('peer'), 'session'), scriptedProvider('anthropic', []).provider);
+    try {
+      const scan = scanDirectory(source, a.config.project.import, hiddenPatterns(a.config.project.protectedPaths));
+      assert.ok(scan.ok);
+      const { root } = scan.value;
+      const tree = b.session.stateOf(MAIN_AGENT).layer;
+      const file = WorkspacePath.parse('/workspace/peer.txt');
+      assert.ok(file.ok);
+      const peerWrite = async (value: string) => {
+        const reply = await b.workspace.fs({ kind: 'Write', layer: tree, path: file.value, content: textPayload(value),
+          mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
+        assert.equal(reply.kind, 'Written');
+      };
+      for (const reason of ['source lost', 'peer changed']) {
+        const result = await a.session.project.importFiles({ ...scan.value, source: root, read: async path => {
+          if (path === 'last.txt') {
+            // The first file is durable on the staging fork, still invisible to b.
+            await assert.rejects(readFile(b, '/workspace/first.txt'), /NotFound/);
+            await peerWrite(reason);
+            if (reason === 'source lost') throw new Error(reason);
+          }
+          return readListedFile(root, path);
+        } });
+        assert.ok(!result.ok);
+        assert.match(result.error, reason === 'source lost' ? /source lost/ : /shared tree changed/);
+        assert.equal(await readFile(b, '/workspace/peer.txt'), reason);
+        await assert.rejects(readFile(b, '/workspace/first.txt'), /NotFound/);
+        assert.ok(!a.session.project.importBase().ok);
+        assert.ok(!a.session.project.unfinished());
+      }
+      // Lose the response after the real broker and workspace have published.
+      // Only the session's Staged intent is available to the next agent.
+      const finish = a.workspace.finishSharedImport.bind(a.workspace);
+      a.workspace.finishSharedImport = async (...args) => {
+        await finish(...args);
+        throw new Error('lost final response');
+      };
+      await assert.rejects(a.session.project.importFiles({
+        ...scan.value, source: root, read: async path => readListedFile(root, path),
+      }), /lost final response/);
+      assert.ok(a.session.project.unfinished());
+      await a.workspace.terminate();
+      letGoOfSessionDirectory(directory);
+      assert.equal(await readFile(b, '/workspace/first.txt'), 'one');
+      assert.equal(await readFile(b, '/workspace/last.txt'), 'two');
+      await peerWrite('after publication');
+      a = await author();
+      await a.session.settled();
+      const imported = a.session.project.importBase();
+      assert.ok(imported.ok);
+      assert.equal(log(a).filter(event => event.kind === 'workspace_moved' && event.move.kind === 'Imported').length, 1);
+      const { id, sealed } = imported.value.move;
+      assert.deepEqual(await a.workspace.finishSharedImport(tree, id, 'Publish'), some(sealed));
+      assert.deepEqual(await b.workspace.finishSharedImport(tree, id, 'Publish'), none);
+      assert.equal(await readFile(b, '/workspace/peer.txt'), 'after publication');
+      assert.ok(!notices(b).some(notice => notice.includes('rewound the working tree')));
     } finally {
       await a.workspace.terminate();
       await b.workspace.terminate();

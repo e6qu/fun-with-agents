@@ -45,14 +45,14 @@ type MoveIntent =
       readonly bytes: number;
       /** The agent's writable layer as the import began. */
       readonly layer: LayerId;
-      /** `Written` once every file is in: from then on recovery finishes the import, before it drops it. */
-      readonly step: 'Started' | 'Written';
+      /** Staging uses a private fork in a shared tree. Started is the older in-place protocol. */
+      readonly step: 'Started' | 'Staging' | 'Written' | 'Staged';
     }
   | { readonly kind: 'Rewind'; readonly id: string; readonly turn: number; readonly fromSeq: EventSeq; readonly to: LayerId; readonly layer: LayerId };
 
 const moveIntent: Codec<MoveIntent> = tagged<MoveIntent, 'kind'>('kind', {
   None: {},
-  Import: { id: string, source: string, digest: wire.sha256, files: integer, bytes: integer, layer: wire.layerId, step: oneOf(['Started', 'Written']) },
+  Import: { id: string, source: string, digest: wire.sha256, files: integer, bytes: integer, layer: wire.layerId, step: oneOf(['Started', 'Staging', 'Written', 'Staged']) },
   Rewind: { id: string, turn: integer, fromSeq: wire.eventSeq, to: wire.layerId, layer: wire.layerId },
 });
 
@@ -126,9 +126,12 @@ export class Project {
     this.moving = true;
     switch (intent.kind) {
       case 'Import': {
-        const { before, opened } = await this.seal(intent.id, intent.layer, 'before import');
-        if (intent.step === 'Started') await this.abandon(intent, before, opened, 'the import was cut short before every file was in; run it again');
-        else await this.closeImport(intent, before, opened);
+        const attempt = await this.seal(intent.id, intent.layer, 'before import');
+        if (!attempt.ok) break;
+        const { before, opened } = attempt.value;
+        if (intent.step === 'Written') await this.closeImport(intent, before, opened);
+        else if (intent.step === 'Staged') await this.publishShared(intent, before);
+        else await this.abandon(intent, before, opened, 'the import was cut short before every file was in; run it again');
         break;
       }
       case 'Rewind':
@@ -159,24 +162,42 @@ export class Project {
       files: source.entries.length,
       bytes: source.bytes,
       layer: this.host.state().layer,
-      step: 'Started',
+      step: 'Staging',
     };
     this.host.store.transaction(() => {
       this.host.store.setValue(manifestKey(id), manifestCodec.encode(source.entries));
       this.record(intent);
     });
-    const { before, opened } = await this.seal(id, intent.layer, 'before import');
-    const written = await this.writeFiles(opened, source);
+    const attempt = await this.seal(id, intent.layer, 'before import');
+    if (!attempt.ok) {
+      this.done();
+      return attempt;
+    }
+    const { before, opened } = attempt.value;
+    const shared = opened === intent.layer;
+    let destination = opened;
+    if (shared) {
+      const fork = await this.host.workspace.fs({ kind: 'Fork', base: before, label: 'staging shared import', key: `${id}:stage` });
+      if (fork.kind === 'FsFailed') {
+        const detail = describeFsError(fork.error);
+        await this.abandon(intent, before, opened, detail);
+        this.done();
+        return err(`the import was dropped: ${detail}`);
+      }
+      if (fork.kind !== 'Forked' || fork.opened === opened) throw new Error('the workspace did not isolate the shared import');
+      destination = fork.opened;
+    }
+    const written = await this.writeFiles(destination, source);
     if (!written.ok) {
       await this.abandon(intent, before, opened, written.error);
       this.done();
       return err(`the import was dropped: ${written.error}`);
     }
-    const done = { ...intent, step: 'Written' as const };
+    const done: typeof intent = { ...intent, step: shared ? 'Staged' : 'Written' };
     this.record(done);
-    const move = await this.closeImport(done, before, opened);
+    const result = shared ? await this.publishShared(done, before) : await this.closeImport(done, before, opened);
     this.done();
-    return ok(move);
+    return result;
   }
 
   /** Rewinds the session to the start of turn `turn` (30.4): its files as they were, and the conversation cut there. */
@@ -199,9 +220,9 @@ export class Project {
       layer: this.host.state().layer,
     };
     this.record(intent);
-    const move = await this.finishRewind(intent);
+    const result = await this.finishRewind(intent);
     this.done();
-    return ok(move);
+    return result;
   }
 
   /**
@@ -370,10 +391,17 @@ export class Project {
   }
 
   /** Seals the agent's layer: what it held before the move. A shared working tree keeps its id; an own layer gives way to a new one. */
-  private async seal(id: string, layer: LayerId, label: string): Promise<{ readonly before: LayerId; readonly opened: LayerId }> {
-    const reply = await this.ask({ kind: 'Snapshot', layer, label, key: `${id}:seal` }, 'sealing the workspace');
+  private async seal(id: string, layer: LayerId, label: string): Promise<Result<{ readonly before: LayerId; readonly opened: LayerId }, ProjectError>> {
+    const reply = await this.host.workspace.fs({ kind: 'Snapshot', layer, label, key: `${id}:seal` });
+    if (reply.kind === 'FsFailed') {
+      // At the depth cap a fork point can prevent the initial snapshot.
+      // Its transaction rolled back, so the agent still has its writable layer.
+      if (reply.error.kind !== 'LayerHasChildren') throw new Error(`sealing the workspace failed: ${describeFsError(reply.error)}`);
+      this.record({ kind: 'None' });
+      return err(`sealing the workspace failed: ${describeFsError(reply.error)}`);
+    }
     if (reply.kind !== 'Snapshotted') throw new Error(`the workspace answered a snapshot with ${reply.kind}`);
-    return { before: reply.sealed, opened: reply.opened };
+    return ok({ before: reply.sealed, opened: reply.opened });
   }
 
   /**
@@ -382,24 +410,34 @@ export class Project {
    * place and the other sessions in it are told; an own workspace forks a
    * layer from `to`, so nothing built on the layers it leaves is dropped.
    */
-  private async moveTo(id: string, opened: LayerId, layer: LayerId, to: LayerId): Promise<LayerId> {
+  private async moveTo(id: string, opened: LayerId, layer: LayerId, to: LayerId): Promise<Result<LayerId, ProjectError>> {
     if (opened === layer) {
-      const reply = await this.ask({ kind: 'Rewind', layer: opened, to, key: `${id}:back` }, 'rewinding the working tree');
+      const reply = await this.host.workspace.fs({ kind: 'Rewind', layer: opened, to, key: `${id}:back` });
+      if (reply.kind === 'FsFailed') return err(describeFsError(reply.error));
       if (reply.kind !== 'Rewound') throw new Error(`the workspace answered a rewind with ${reply.kind}`);
-      return reply.opened;
+      return ok(reply.opened);
     }
-    const reply = await this.ask({ kind: 'Fork', base: to, label: 'after rewind', key: `${id}:back` }, 'opening a layer');
+    const reply = await this.host.workspace.fs({ kind: 'Fork', base: to, label: 'after rewind', key: `${id}:back` });
+    if (reply.kind === 'FsFailed') return err(describeFsError(reply.error));
     if (reply.kind !== 'Forked') throw new Error(`the workspace answered a fork with ${reply.kind}`);
-    return reply.opened;
+    return ok(reply.opened);
   }
 
-  private async finishRewind(intent: Extract<MoveIntent, { readonly kind: 'Rewind' }>): Promise<Extract<WorkspaceMove, { readonly kind: 'Rewound' }>> {
+  private async finishRewind(intent: Extract<MoveIntent, { readonly kind: 'Rewind' }>): Promise<Result<Extract<WorkspaceMove, { readonly kind: 'Rewound' }>, ProjectError>> {
     // The work being undone is sealed first, so the turns it ends can still be compared.
-    const { before, opened } = await this.seal(intent.id, intent.layer, 'before rewind');
-    const layer = await this.moveTo(intent.id, opened, intent.layer, intent.to);
-    const move = { kind: 'Rewound' as const, id: intent.id, turn: intent.turn, fromSeq: intent.fromSeq, before, sealed: intent.to, layer };
+    const attempt = await this.seal(intent.id, intent.layer, 'before rewind');
+    if (!attempt.ok) return attempt;
+    const { before, opened } = attempt.value;
+    const moved = await this.moveTo(intent.id, opened, intent.layer, intent.to);
+    if (!moved.ok) {
+      // The snapshot itself can merge away the target. Continue on its
+      // writable successor without cutting the conversation or retrying.
+      this.tell({ kind: 'RewindAbandoned', id: intent.id, turn: intent.turn, detail: moved.error, before, sealed: before, layer: opened });
+      return moved;
+    }
+    const move = { kind: 'Rewound' as const, id: intent.id, turn: intent.turn, fromSeq: intent.fromSeq, before, sealed: intent.to, layer: moved.value };
     this.tell(move);
-    return move;
+    return ok(move);
   }
 
   private async writeFiles(layer: LayerId, source: ImportSource): Promise<Result<null, string>> {
@@ -420,22 +458,54 @@ export class Project {
     for (const entry of source.entries) {
       const path = this.workspacePath(entry.path);
       if (!path.ok) return path;
-      const bytes = await source.read(entry.path);
+      let bytes: Uint8Array;
+      try {
+        bytes = await source.read(entry.path);
+      } catch (cause) {
+        return err(`${entry.path} could not be read during import: ${cause instanceof Error ? cause.message : String(cause)}`);
+      }
       // The host directory is the user's and may change under the import: what goes in is what was listed.
       const hash = hashBytes(bytes);
-      if (hash !== entry.hash) return err(`${entry.path} changed while it was being imported`);
+      if (bytes.length !== entry.size || hash !== entry.hash) return err(`${entry.path} changed while it was being imported`);
       const reply = await this.host.workspace.fs({ kind: 'Write', layer, path: path.value, content: { mediaType: OCTET_STREAM, bytes }, mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
       if (reply.kind === 'FsFailed') return err(`${entry.path}: ${describeFsError(reply.error)}`);
     }
     return ok(null);
   }
 
+  private finishShared(tree: LayerId, id: string, action: 'Publish' | 'Discard'): Promise<Option<LayerId>> {
+    const { workspace } = this.host;
+    if (!workspace.finishSharedImport) throw new Error('this workspace cannot finish a shared import');
+    return workspace.finishSharedImport(tree, id, action);
+  }
+
+  private async publishShared(
+    intent: Extract<MoveIntent, { readonly kind: 'Import' }>,
+    before: LayerId,
+  ): Promise<Result<Extract<WorkspaceMove, { readonly kind: 'Imported' }>, ProjectError>> {
+    const { id, source, digest, files, bytes, layer } = intent;
+    const sealed = await this.finishShared(layer, id, 'Publish');
+    if (sealed.kind === 'None') {
+      const detail = 'the shared tree changed or could not retain the imported snapshot; run the import again';
+      this.tell({ kind: 'ImportAbandoned', id, source, detail, before, sealed: before, layer });
+      return err(`the import was dropped: ${detail}`);
+    }
+    const move = { kind: 'Imported' as const, id, source, digest, files, bytes, before, sealed: sealed.value, layer };
+    this.tell(move);
+    return ok(move);
+  }
+
   private async closeImport(
     intent: Extract<MoveIntent, { readonly kind: 'Import' }>,
     before: LayerId,
     opened: LayerId,
-  ): Promise<Extract<WorkspaceMove, { readonly kind: 'Imported' }>> {
-    const reply = await this.ask({ kind: 'Snapshot', layer: opened, label: `import of ${intent.source}`, key: `${intent.id}:close` }, 'sealing the import');
+  ): Promise<Result<Extract<WorkspaceMove, { readonly kind: 'Imported' }>, ProjectError>> {
+    const reply = await this.host.workspace.fs({ kind: 'Snapshot', layer: opened, label: `import of ${intent.source}`, key: `${intent.id}:close` });
+    if (reply.kind === 'FsFailed' && reply.error.kind === 'LayerHasChildren') {
+      const detail = describeFsError(reply.error);
+      await this.abandon(intent, before, opened, detail);
+      return err(`the import was dropped: ${detail}`);
+    }
     if (reply.kind !== 'Snapshotted') throw new Error(`the workspace answered a snapshot with ${reply.kind}`);
     // A layer that another is built on is never squashed away (6.2): this one keeps the import to compare against.
     await this.ask({ kind: 'Fork', base: reply.sealed, label: 'kept as the base of fwa diff', key: `${intent.id}:keep` }, 'keeping the import');
@@ -451,11 +521,21 @@ export class Project {
       layer: reply.opened,
     };
     this.tell(move);
-    return move;
+    return ok(move);
   }
 
   private async abandon(intent: Extract<MoveIntent, { readonly kind: 'Import' }>, before: LayerId, opened: LayerId, detail: string): Promise<void> {
-    const layer = await this.moveTo(intent.id, opened, intent.layer, before);
+    let layer = opened;
+    if (opened !== intent.layer) {
+      const restored = await this.moveTo(intent.id, opened, intent.layer, before);
+      if (!restored.ok) throw new Error(restored.error);
+      layer = restored.value;
+    } else if (intent.step === 'Staging') await this.finishShared(opened, intent.id, 'Discard');
+    else {
+      // A legacy in-place import has no per-write provenance. A rewind
+      // could destroy edits made by other members after the crash.
+      detail += '. This older import wrote directly to the shared tree. Check it for partially copied files';
+    }
     this.tell({ kind: 'ImportAbandoned', id: intent.id, source: intent.source, detail, before, sealed: before, layer });
   }
 
