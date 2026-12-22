@@ -37,6 +37,8 @@ export type RealmRequestBody =
    * the sandbox process alone, in place of the `Fs` request a session made.
    */
   | { readonly kind: 'SharedTree'; readonly request: FsRequest }
+  /** Finish an import on the shared tree under the broker's member-scoped key. */
+  | { readonly kind: 'FinishSharedImport'; readonly tree: LayerId; readonly id: string; readonly action: 'Publish' | 'Discard' }
   /** Read the committed outcome of a shared rewind without executing it. */
   | { readonly kind: 'LookupSharedRewind'; readonly key: EffectId }
   /** `prelude` is the script that defines the program's `tools` object (section 10). */
@@ -78,9 +80,11 @@ export interface RealmRequest {
 export type ProcessValue = { readonly kind: 'NoValue' } | { readonly kind: 'Returned'; readonly json: string };
 
 export type RealmMessageBody =
-  /** Sent once, when the realm has opened its database and checked its own containment (S6). */
-  | { readonly kind: 'Ready'; readonly root: LayerId; readonly database: 'Created' | 'Opened' }
+  /** Sent once after containment (S6). The original root identifies the
+   * workspace. A depth merge can give the current base a different id. */
+  | { readonly kind: 'Ready'; readonly root: LayerId; readonly base: Option<LayerId>; readonly database: 'Created' | 'Opened' }
   | { readonly kind: 'FsDone'; readonly reply: FsReply }
+  | { readonly kind: 'SharedImportDone'; readonly sealed: Option<LayerId> }
   | { readonly kind: 'SharedRewindStatus'; readonly undone: Option<{ readonly paths: readonly WorkspacePath[]; readonly total: number }> }
   /** The answer to `SharedTree`: the reply, and the paths a rewind changed back (at most some of them, and how many). */
   | { readonly kind: 'SharedTreeDone'; readonly reply: FsReply; readonly undone: { readonly paths: readonly WorkspacePath[]; readonly total: number } }
@@ -114,6 +118,7 @@ export const realmRequest: Codec<RealmRequest> = fields<RealmRequest>({
   id: integer,
   body: tagged<RealmRequestBody, 'kind'>('kind', {
     Fs: { request: wire.fsRequest },
+    FinishSharedImport: { tree: wire.layerId, id: string, action: oneOf(['Publish', 'Discard']) },
     LookupSharedRewind: { key: wire.effectId },
     SharedTree: { request: wire.fsRequest },
     Exec: { request: wire.execRequest, prelude: string },
@@ -133,8 +138,9 @@ export const realmRequest: Codec<RealmRequest> = fields<RealmRequest>({
 export const realmMessage: Codec<RealmMessage> = fields<RealmMessage>({
   id: integer,
   body: tagged<RealmMessageBody, 'kind'>('kind', {
-    Ready: { root: wire.layerId, database: oneOf(['Created', 'Opened']) },
+    Ready: { root: wire.layerId, base: optional(wire.layerId), database: oneOf(['Created', 'Opened']) },
     FsDone: { reply: wire.fsReply },
+    SharedImportDone: { sealed: optional(wire.layerId) },
     SharedRewindStatus: { undone: optional(fields({ paths: list(wire.workspacePath), total: integer })) },
     SharedTreeDone: { reply: wire.fsReply, undone: fields({ paths: list(wire.workspacePath), total: integer }) },
     Started: {},
@@ -160,6 +166,7 @@ export const realmMessage: Codec<RealmMessage> = fields<RealmMessage>({
 export type ReplyPhase = RealmRequestBody['kind'] | 'Running';
 
 const expected: Record<RealmRequestBody['kind'], RealmMessageBody['kind']> = {
+  FinishSharedImport: 'SharedImportDone',
   LookupSharedRewind: 'SharedRewindStatus',
   Fs: 'FsDone', SharedTree: 'SharedTreeDone', Exec: 'ProcessDone', HostReturn: 'Done', Kill: 'Done',
   InstallWheel: 'WheelDone', Git: 'GitDone', Npm: 'NpmDone', StageMounts: 'Done', StageFiles: 'Done',

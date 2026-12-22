@@ -1086,6 +1086,7 @@ const judgeResult = tagged<Extract<AgentMessage, { kind: 'JudgeResult' }>['resul
 
 export const workspaceMove: Codec<WorkspaceMove> = tagged<WorkspaceMove, 'kind'>('kind', {
   Imported: { id: string, source: string, digest: sha256, files: integer, bytes: integer, before: layerId, sealed: layerId, layer: layerId },
+  RewindAbandoned: { id: string, turn: integer, detail: string, before: layerId, sealed: layerId, layer: layerId },
   ImportAbandoned: { id: string, source: string, detail: string, before: layerId, sealed: layerId, layer: layerId },
   Rewound: { id: string, turn: integer, fromSeq: eventSeq, before: layerId, sealed: layerId, layer: layerId },
 });

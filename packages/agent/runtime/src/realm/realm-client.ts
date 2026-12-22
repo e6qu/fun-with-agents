@@ -95,6 +95,7 @@ interface Run {
 
 export interface OpenedRealm {
   readonly workspace: RealmClient;
+  /** Current layer for mount checks. The permanent pin is workspace.identity. */
   readonly root: LayerId;
   readonly database: 'Created' | 'Opened';
 }
@@ -102,7 +103,8 @@ export interface OpenedRealm {
 export class RealmClient implements Workspace {
   private readonly options: RealmClientOptions;
   private realm: Realm;
-  private readonly root: LayerId;
+  /** Stable across depth merges, even when the current base layer changes. */
+  readonly identity: LayerId;
   private waking: Promise<Realm> | undefined;
   private opening: Realm | undefined;
   private stops = 0;
@@ -113,7 +115,7 @@ export class RealmClient implements Workspace {
   private constructor(options: RealmClientOptions, realm: Realm, root: LayerId) {
     this.options = options;
     this.realm = realm;
-    this.root = root;
+    this.identity = root;
   }
 
   /** Starts the realm and waits until it reports that it is contained and ready. */
@@ -127,10 +129,10 @@ export class RealmClient implements Workspace {
     const ready = await RealmClient.spawn(options);
     if (!ready.realm.alive) throw new Error('the workspace realm ended at startup');
     const workspace = new RealmClient(options, ready.realm, ready.root);
-    return { workspace, root: ready.root, database: ready.database };
+    return { workspace, root: ready.base.kind === 'Some' ? ready.base.value : ready.root, database: ready.database };
   }
 
-  private static spawn(options: RealmClientOptions, expected?: LayerId, opening?: (realm: Realm) => void): Promise<{ readonly realm: Realm; readonly root: LayerId; readonly database: 'Created' | 'Opened' }> {
+  private static spawn(options: RealmClientOptions, expected?: LayerId, opening?: (realm: Realm) => void): Promise<{ readonly realm: Realm; readonly root: LayerId; readonly base: Option<LayerId>; readonly database: 'Created' | 'Opened' }> {
     return new Promise((resolve, reject) => {
       let ready = false;
       const waiting = new Map<number, Waiting>();
@@ -165,6 +167,9 @@ export class RealmClient implements Workspace {
           if (!ready) {
             if (id === 0 && body.kind === 'Fault') return refuse(`the workspace realm refused to start: ${body.detail}`);
             if (id !== 0 || body.kind !== 'Ready') return refuse('unexpected realm startup reply');
+            if (body.base.kind === 'Some' && (body.database !== 'Opened' || held.realm.link.shared)) {
+              return refuse('unexpected replacement base layer');
+            }
             if (expected !== undefined) {
               if (body.root !== expected) return refuse('workspace root changed during recovery');
               if (!held.realm.link.shared && body.database !== 'Opened') return refuse('the replacement realm created a new workspace');
@@ -172,7 +177,7 @@ export class RealmClient implements Workspace {
             ready = true;
             clearTimeout(startup);
             armIdle();
-            resolve({ realm: held.realm, root: body.root, database: body.database });
+            resolve({ realm: held.realm, root: body.root, base: body.base, database: body.database });
             return;
           }
           const request = waiting.get(id);
@@ -229,7 +234,7 @@ export class RealmClient implements Workspace {
     if (this.realm !== previous) return this.realm;
     // Concurrent callers share one attempt. A replacement that dies at
     // Ready fails this request. Only a later request may try again.
-    this.waking ??= RealmClient.spawn(this.options, this.root, realm => { this.opening = realm; }).then(({ realm }) => {
+    this.waking ??= RealmClient.spawn(this.options, this.identity, realm => { this.opening = realm; }).then(({ realm }) => {
       this.realm = realm;
       return realm;
     }).finally(() => {
@@ -264,6 +269,12 @@ export class RealmClient implements Workspace {
         retire(realm, 'leave');
       }
     });
+  }
+
+  async finishSharedImport(tree: LayerId, id: string, action: 'Publish' | 'Discard'): Promise<Option<LayerId>> {
+    const reply = await this.request({ kind: 'FinishSharedImport', tree, id, action });
+    if (reply.kind === 'SharedImportDone') return reply.sealed;
+    throw new Error(reply.kind === 'Fault' ? reply.detail : 'unexpected shared import reply');
   }
 
   async fs(request: FsRequest): Promise<FsReply> {

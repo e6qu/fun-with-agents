@@ -1,5 +1,6 @@
 // Workspace data is opaque to the agent. Only the worker opens the workspace
 // as SQLite. The agent stores blocks and a manifest in its own SQLite schema.
+import { LayerId } from '@fwa/core';
 import { createHash } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -31,6 +32,7 @@ export function lengthOf(line: string): number {
 export class Replica {
   private readonly db: DatabaseSync;
   private readonly existed: boolean;
+  readonly pinnedRoot: string | undefined;
   private hashes: string[] = [];
   private lengths: number[] = [];
   private last = -1;
@@ -48,7 +50,10 @@ export class Replica {
         CREATE TABLE IF NOT EXISTS blocks (i INTEGER PRIMARY KEY, data BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS image (id INTEGER PRIMARY KEY CHECK(id=1), seal TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS identity (id INTEGER PRIMARY KEY CHECK(id=1), root TEXT NOT NULL);`);
-      if (sessionRoot !== undefined && this.db.prepare('SELECT root FROM identity WHERE id=1').get()?.['root'] !== sessionRoot) {
+      const identity = this.db.prepare('SELECT root FROM identity WHERE id=1').get()?.['root'];
+      if (identity !== undefined && (typeof identity !== 'string' || !LayerId.is(identity))) throw new Error('invalid workspace root');
+      this.pinnedRoot = identity;
+      if (sessionRoot !== undefined && identity !== sessionRoot) {
         throw new Error('workspace root changed');
       }
       const row = this.db.prepare('SELECT seal FROM image WHERE id=1').get();

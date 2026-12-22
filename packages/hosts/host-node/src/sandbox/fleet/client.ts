@@ -129,6 +129,10 @@ export function remoteStarter(connection: Transport, file: string, settings: San
     async function upload() {
       await channel.send('S' + sandboxSettings.encode(settings));
       if (closed) return;
+      // A pre-upgrade image can have a merged base and only the replica
+      // still knows the original pin. The realm verifies it against its rows.
+      if (replica.pinnedRoot !== undefined) await channel.send('P' + replica.pinnedRoot);
+      if (closed) return;
       for (const part of replica.restore()) {
         if (closed) return;
         if (part.startsWith('C')) uploaded = true;
@@ -160,6 +164,7 @@ export function remoteStarter(connection: Transport, file: string, settings: San
         const { id, body } = message.value;
         if (!ready) {
           if (id !== 0 || body.kind !== 'Ready') return finish('remote sandbox failed to restore');
+          if (body.base.kind === 'Some' && body.database !== 'Opened') return finish('invalid initial workspace base');
           replica.acceptReady(body.database, body.root);
           root = body.root;
           clearTimeout(startup);

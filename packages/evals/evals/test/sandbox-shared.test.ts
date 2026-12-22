@@ -39,3 +39,5 @@ test('a program run in a named sandbox is a span of its process in the session\'
 test('PJ1, PJ6: an import into a session in a named sandbox fills the shared tree, and a rewind to a turn rewinds it for every session in it (section 28, 30.1, 30.4)', () => scenario('project', ['project']));
 
 test('a session is allocated once: one made with a sandbox of its own, or in another sandbox, or with other realm settings, is refused by name (section 28)', () => scenario('strict', ['strict', 'missing']));
+
+test('PJ1: a failed shared import never exposes partial files or rolls back another member', () => scenario('isolated', ['isolated']));

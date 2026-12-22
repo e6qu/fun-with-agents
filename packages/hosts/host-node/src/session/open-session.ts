@@ -199,7 +199,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
       // installing mounts. The session store survives a swapped workspace.
       const pin = async (opened: OpenedRealm) => {
         try {
-          if (root === undefined) store.setValue(rootKey, opened.root);
+          if (root === undefined) store.setValue(rootKey, opened.workspace.identity);
           return opened;
         } catch (error) {
           await opened.workspace.terminate();

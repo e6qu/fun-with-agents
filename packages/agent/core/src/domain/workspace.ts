@@ -405,7 +405,17 @@ export type WorkspaceMove =
       readonly sealed: LayerId;
       readonly layer: LayerId;
     }
-  /** An import that a crash or a failure cut short: what it had written was dropped, and the agent's files are as they were. */
+  /** An attempted rewind kept the files and history, but the original layer was sealed. */
+  | {
+      readonly kind: 'RewindAbandoned';
+      readonly id: string;
+      readonly turn: number;
+      readonly detail: string;
+      readonly before: LayerId;
+      readonly sealed: LayerId;
+      readonly layer: LayerId;
+    }
+  /** An import that a crash, conflict or read failure cut short. */
   | {
       readonly kind: 'ImportAbandoned';
       readonly id: string;

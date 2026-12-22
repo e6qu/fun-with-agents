@@ -209,6 +209,7 @@ are involved. Temporary databases and generated TLA+ files live under `scripts/w
 | Does a repeatedly failing actor halt and report once (K7)? | A second TLC model checks the stop, marker, pending report and receipt against SQLite | One broken actor, one retry, one directory report, simulated directory receipt |
 | What survives a model retry, timeout or duplicate delivery (K2, K4, R1, E9)? | Lean checks the outstanding call and first final charge. TLC checks recovery, delivery and budget accounting | One call, scripted provider and deadline. TLC bounds the replies to two. Lean takes arbitrary finite lists |
 | When may a worker restore replace a saved workspace (S4)? | TLC checks publication and acknowledgement against rows recovered after killing the agent-side test process | One connection, two changed blocks and a previously saved root |
+| Can a failed import replace a shared tree or undo another member's edits (30.1)? | TLC checks visible files, staging, the retained snapshot and publication receipt after process death | Two files, one peer edit, discard or publication, duplicate finish |
 | Can a shared rewind lose or duplicate its notices (28.7)? | TLC checks recovery across the sandbox records and workspace SQLite databases | One key, two members, two acknowledgement orders, no notice eviction |
 | Can a stopped program run after a worker wakes (7.1, K4)? | TLC compares stop timing with actual dispatch, notices, completion and a second caller sharing the wake | One program, one mount request, at most one stop and one interruption |
 | Do these abstractions describe the code we ship? | Observations from the production runner, agent, codecs and SQLite, compared on every run | Finite conformance tests. There is no machine-checked refinement proof of TypeScript, SQLite or the OS |
@@ -522,6 +523,32 @@ wall-clock deadlines, executor interruption or filesystem effects.
 [Real realm tests](packages/hosts/host-node/test/realm-kill.test.ts) exercise both
 stop modes and check for writes. [Socket tests](packages/hosts/host-node/test-node/sandbox-process.test.ts)
 cover another member with the same execution ID and a shared queue.
+
+### Publishing a shared import (30.1)
+
+[Recovery.tla](scripts/formal/imports/Recovery.tla) starts after the broker
+has created a staging fork. It models file writes, a competing edit, discard
+and publication. [Safety.tla](scripts/formal/imports/Safety.tla) derives
+permission to publish solely from the input history. The visible files, peer
+edit, retained fork and receipt are separate observations. There are no
+axioms or fairness assumptions.
+
+[observe.ts](scripts/formal/imports/observe.ts) kills a child after each step
+and immediately before the final SQLite commit. Its parent follows the live
+tree's ancestry in SQL to count visible files and reads the receipt and fork
+independently. The harness supplies the completed input steps. Death before
+commit and duplicate finish calls must leave these durable observations
+unchanged. [check.ts](scripts/formal/check.ts) checks coverage in both
+directions and tests mutations that expose one file, ignore or erase a peer
+edit, lose the receipt or create another pin.
+
+The model assumes atomic SQLite commits, one serialized writer, unique keys
+and a host that requests publication only after both files are durable.
+The fixture has distinct file names and no tombstones. It tests the workspace
+transaction. [Two-session tests](packages/evals/evals/test/sandbox-shared.test.ts)
+exercise the agent, broker and file reader together. When changing publication,
+update the schedules and SQL observations with the implementation and keep the
+authorization rule independent. Run `pnpm run formal` and the two-session tests.
 
 ### Recovering shared rewinds (28.7)
 

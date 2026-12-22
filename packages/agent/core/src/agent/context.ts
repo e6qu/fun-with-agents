@@ -368,7 +368,9 @@ function describeMove(parameters: AgentParameters, move: WorkspaceMove, first: n
     case 'Imported':
       return `The user imported ${move.files} files (${move.bytes} bytes) from their directory ${move.source} into ${parameters.workingDirectory}.`;
     case 'ImportAbandoned':
-      return `An import from ${move.source} was cut short and dropped (${move.detail}); the files are as they were before it.`;
+      return `An import from ${move.source} was cut short (${move.detail}). Check the current files before relying on them.`;
+    case 'RewindAbandoned':
+      return `The rewind to turn ${move.turn} failed (${move.detail}). The conversation continues without a rewind.`;
     case 'Rewound': {
       const summary = move.fromSeq < first ? ' The summary of earlier history above may describe work that was undone.' : '';
       return `The user rewound the session to the start of turn ${move.turn}: the files are as they were then, and what was asked and done since is undone.${summary}`;

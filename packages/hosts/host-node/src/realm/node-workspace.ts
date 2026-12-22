@@ -96,7 +96,7 @@ export const NodeWorkspace = {
       log: options.log,
       start: options.capacity?.wrap(start) ?? start,
     });
-    recovery = { kind: 'Match', root: opened.root };
+    recovery = { kind: 'Match', root: opened.workspace.identity };
     return opened;
   },
 };

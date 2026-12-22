@@ -95,6 +95,8 @@ function describeMove(move: WorkspaceMove): string {
   switch (move.kind) {
     case 'Imported':
       return `imported ${move.files} files from ${move.source}`;
+    case 'RewindAbandoned':
+      return `could not rewind to turn ${move.turn}: ${move.detail}`;
     case 'ImportAbandoned':
       return `the import of ${move.source} was dropped: ${move.detail}`;
     case 'Rewound':

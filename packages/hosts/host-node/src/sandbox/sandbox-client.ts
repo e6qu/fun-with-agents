@@ -220,7 +220,7 @@ export function sandboxRealmStarter(options: SandboxLinkOptions): StartRealm {
               if (!over && !socket.destroyed) socket.write(frame({ kind: 'HandedOut', tokens }));
             });
             // What a realm of the session's own says when it is ready; the tree is where the main agent works.
-            events.line(realmMessage.encode({ id: 0, body: { kind: 'Ready', root: value.tree, database: value.database } }));
+            events.line(realmMessage.encode({ id: 0, body: { kind: 'Ready', base: none, root: value.tree, database: value.database } }));
             return;
           }
           case 'Refused':

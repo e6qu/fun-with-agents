@@ -71,7 +71,12 @@ depends on the executor and the configured grace period (design 7.1).
 
 ### Restarting a named sandbox
 
-Restart the broker on the upgraded build so it uses the new recovery journal.
+Restart the broker and reconnect clients on the same build. Protocol 5
+requires isolated staging for shared imports. If another member changes the
+tree while a copy runs, the import is dropped. Retry when the tree is idle.
+A pre-upgrade import interrupted during an in-place copy may have left some
+files in the shared tree. The recovery message flags these for inspection.
+Automatic rollback could erase another member's changes.
 Keep its records and workspace together when moving or restoring a sandbox.
 A shared snapshot changes which layer holds the writable tree. Startup checks
 the recorded tree ID and rejects a missing or sealed tree. A failure during
@@ -250,12 +255,19 @@ server's tokens. Keep the model key, worker token and client server token distin
   Placement is recorded. Reopening with the wrong mode or a missing workspace
   fails closed. A new endpoint can resume a remote session. A session fork
   copies the replica with the other databases. Back up the entire stopped session.
-- A private session saves the base layer ID in `session.sqlite`. A local realm
+- A private session saves the original root ID in `session.sqlite`. The public
+  ID of the current base can change during a depth merge. The stored root
+  continues to identify the workspace across that change. A local realm
   verifies it on reopen. A remote session checks it against the replica before
   connecting. Older sessions save this ID on the first successful workspace open
   after upgrade. If you see `workspace root changed`, restore the matching session
   and workspace together. A fork or an older snapshot can share that root ID.
   This check cannot establish freshness or detect every possible file swap.
+- Upgrade remote workers before upgrading agents. On restore the agent sends
+  the saved identity in a `P` frame before the blocks. An old worker can
+  reject that frame. The new realm checks the pin against the restored
+  workspace. For legacy images with a different current base and no identity
+  metadata, adoption requires a recorded depth merge of that exact ID.
 - The worker restores into a fresh private directory and starts the same Node
   permission-confined realm as a local session, with an empty child environment.
   The supervisor observes committed SQLite changes, serializes a consistent image

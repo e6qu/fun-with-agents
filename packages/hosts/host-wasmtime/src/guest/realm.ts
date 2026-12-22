@@ -9,7 +9,7 @@
 // here: the realm answers the typed file operations, the shell's built-in
 // commands, git and the host's mount requests, and refuses programs by name.
 
-import { absurd, LayerId, Millis, none } from '@fwa/core';
+import { absurd, LayerId, Millis, none, type Option } from '@fwa/core';
 import { parseJson, wire } from '@fwa/codec';
 import type { RealmMessageBody } from '@fwa/ports';
 import { realmMessage, realmRequest } from '@fwa/ports';
@@ -33,6 +33,7 @@ function endsDelivery(body: RealmMessageBody): boolean {
   switch (body.kind) {
     case 'Ready':
     case 'FsDone':
+    case 'SharedImportDone':
     case 'SharedRewindStatus':
     case 'SharedTreeDone':
     case 'ProcessDone':
@@ -104,12 +105,11 @@ function open(text: string): void {
   };
   let fs: WorkspaceFs;
   let root: LayerId;
+  let base: Option<LayerId> = none;
   let database: 'Created' | 'Opened';
   if (typeof tables === 'number' && tables > 0) {
     fs = WorkspaceFs.open(fsOptions);
-    const first = fs.layers()[0];
-    if (first === undefined) throw new Error('the workspace database has no layers');
-    root = first.id;
+    ({ root, base } = fs.privateRoot());
     database = 'Opened';
   } else {
     const created = WorkspaceFs.create(fsOptions);
@@ -138,7 +138,7 @@ function open(text: string): void {
     // Requests come in as calls of the component, one at a time: a running program hears no kill.
     readWaiting: none,
   });
-  send(0, { kind: 'Ready', root, database });
+  send(0, { kind: 'Ready', root, base, database });
 }
 
 /**

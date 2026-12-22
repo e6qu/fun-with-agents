@@ -553,6 +553,13 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
       case 'MountOverlays':
         forward(realm, { connection, member, id, body, trace }, 'Other', plain);
         return;
+      case 'FinishSharedImport': {
+        if (body.tree !== tree() || !/^import-[0-9]+$/.test(body.id)) return refuse('invalid shared import');
+        const idForMember = own(member, body.id);
+        if (idForMember.kind === 'None') return refuse('the import id is too long');
+        forward(realm, { connection, member, id, body: { ...body, id: idForMember.value }, trace }, 'Other', plain);
+        return;
+      }
       case 'LookupSharedRewind':
       case 'SharedTree':
         return refuse('a session does not send that request; the sandbox process does');

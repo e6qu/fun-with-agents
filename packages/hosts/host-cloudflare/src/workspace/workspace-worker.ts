@@ -132,11 +132,10 @@ export class Workspace extends DurableObject {
     };
     let fs: WorkspaceFs;
     let root: LayerId;
+    let base: Option<LayerId> = none;
     if (existed) {
       fs = WorkspaceFs.open(fsOptions);
-      const layer = fs.layers()[0];
-      if (layer === undefined) throw new Error('the workspace database has no layers');
-      root = layer.id;
+      ({ root, base } = fs.privateRoot());
     } else {
       const created = WorkspaceFs.create(fsOptions);
       fs = created.fs;
@@ -176,7 +175,7 @@ export class Workspace extends DurableObject {
       // Requests are calls into the object, taken between tasks: a running program hears no kill.
       readWaiting: none,
     });
-    send(0, { kind: 'Ready', root, database: existed ? 'Opened' : 'Created' });
+    send(0, { kind: 'Ready', root, base, database: existed ? 'Opened' : 'Created' });
     channel.onMessage(receive);
   }
 }

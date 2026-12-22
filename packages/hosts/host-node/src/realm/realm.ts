@@ -8,6 +8,7 @@
 // containment check above all, comes in as a `RealmRuntime` from the entry
 // module the realm was started with: `realm-node.ts` or `realm-deno.ts`.
 
+import { randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { basename } from 'node:path';
@@ -88,12 +89,14 @@ async function main(runtime: RealmRuntime): Promise<void> {
   if (file && !file.isFile()) refuse('invalid workspace database');
   const existed = Boolean(file?.size);
   if (!existed && recovery) refuse('the session workspace database is missing or empty');
+  // Two conversations can start in the same millisecond on different workers.
+  const generation = randomUUID();
   let counter = 0;
   const fsOptions = {
     store: openNodeBlockStore(options.database),
     now,
     newLayerId: (): LayerId => {
-      const text = `L${Date.now().toString(36)}-${(counter++).toString(36)}`;
+      const text = `L${generation}-${(counter++).toString(36)}`;
       if (LayerId.is(text)) return text;
       throw new Error('could not form a layer id');
     },
@@ -104,22 +107,19 @@ async function main(runtime: RealmRuntime): Promise<void> {
   };
   let fs: WorkspaceFs;
   let root: LayerId;
+  let base: Option<LayerId> = none;
   let database: 'Created' | 'Opened';
   if (existed) {
     fs = WorkspaceFs.open(fsOptions);
-    const layers = fs.layers();
-    const first = layers[0];
-    if (first === undefined) refuse('the workspace database has no layers');
     const expected = recovery?.value;
     if (expected?.kind === 'Shared') {
       // A shared snapshot moves the stable tree id to a new writable layer.
       // The first row now describes the sealed snapshot, not the live tree.
-      const tree = layers.find(layer => layer.id === expected.root);
+      const tree = fs.layers().find(layer => layer.id === expected.root);
       if (!tree || tree.sealed) refuse('shared workspace tree missing or sealed');
       root = tree.id;
     } else {
-      root = first.id;
-      if (expected?.kind === 'Match' && expected.root !== root) refuse('workspace root changed');
+      ({ root, base } = fs.privateRoot(expected?.kind === 'Match' ? expected.root : undefined));
     }
     database = 'Opened';
   } else {
@@ -205,7 +205,7 @@ async function main(runtime: RealmRuntime): Promise<void> {
           }),
   });
 
-  send(0, { kind: 'Ready', root, database });
+  send(0, { kind: 'Ready', root, base, database });
 
   split = onLines(
     process.stdin,
