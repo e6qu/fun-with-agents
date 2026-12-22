@@ -8,12 +8,13 @@
 
 import { existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { LayerId, none, SecretId, some } from '@fwa/core';
+import { EffectId, LayerId, none, SecretId, some } from '@fwa/core';
 import type { Option } from '@fwa/core';
 import { parseJson } from '@fwa/codec';
 import { observabilityConfig } from '@fwa/runtime';
 import type { HandedOutToken } from '@fwa/egress';
 import type { ObservabilityConfig } from '@fwa/runtime';
+import { joinedNotice, rewoundByOther, rewoundBySelf } from './pure/sandbox-rules.ts';
 import type { SandboxSettings } from './pure/sandbox-rules.ts';
 import { sandboxSettings } from './sandbox-protocol.ts';
 
@@ -21,6 +22,8 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID',
   'CREATE TABLE IF NOT EXISTS members (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, directory TEXT NOT NULL, session TEXT NOT NULL, UNIQUE (directory, session))',
   'CREATE TABLE IF NOT EXISTS notices (seq INTEGER PRIMARY KEY AUTOINCREMENT, member TEXT NOT NULL, text TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS rewinds (seq INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, member TEXT NOT NULL, target TEXT NOT NULL, notified INTEGER NOT NULL DEFAULT 0)',
+  'CREATE INDEX IF NOT EXISTS unfinished_rewinds ON rewinds(seq) WHERE notified = 0',
   'CREATE TABLE IF NOT EXISTS handed_out (value TEXT PRIMARY KEY, credential TEXT NOT NULL, expires_at INTEGER NOT NULL, seal TEXT NOT NULL) WITHOUT ROWID',
 ];
 
@@ -56,7 +59,12 @@ export interface SandboxRecords {
   readonly member: (directory: string, session: string) => { readonly member: Member; readonly fresh: boolean };
   /** Every member, in the order they first joined. */
   readonly members: () => readonly Member[];
-  readonly addNotice: (member: string, text: string) => number;
+  /** Journal before dispatch. Reusing the key for another target is refused. */
+  readonly beginRewind: (key: EffectId, member: string, target: LayerId) => boolean;
+  readonly unfinishedRewinds: () => readonly EffectId[];
+  /** A known absence cancels the intent. A committed rewind queues every notice together, once. */
+  readonly finishRewind: (key: EffectId, undone: Option<{ readonly paths: readonly string[]; readonly total: number }>) =>
+    readonly (PendingNotice & { readonly member: string })[];
   readonly pending: (member: string) => readonly PendingNotice[];
   readonly ack: (member: string, seq: number) => void;
   /** Keeps tokens handed out until they expire, by the clock of `now`; returns those not kept already. */
@@ -137,9 +145,29 @@ export function openSandboxRecords(file: string): SandboxRecords {
   if (!observed.ok) throw new Error(`the sandbox's records are corrupt: its observability settings do not parse at ${observed.error.path}`);
   const toMember = (row: Record<string, unknown>): Member => ({ id: text(row['id'], 'a member id'), directory: text(row['directory'], 'a directory'), session: text(row['session'], 'a session') });
 
+  const name = required('name');
+  const members = () => db.prepare('SELECT id, directory, session FROM members ORDER BY seq').all().map(toMember);
+  const transaction = <T>(work: () => T): T => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      db.exec('COMMIT');
+      return result;
+    } catch (cause) {
+      // SQLite can already have rolled back after an I/O failure.
+      try { db.exec('ROLLBACK'); } catch { /* preserve the original error */ }
+      throw cause;
+    }
+  };
+  const enqueue = (member: string, body: string) => {
+    const result = db.prepare('INSERT INTO notices (member, text) VALUES (?, ?)').run(member, body);
+    db.prepare('DELETE FROM notices WHERE member = ? AND seq NOT IN (SELECT seq FROM notices WHERE member = ? ORDER BY seq DESC LIMIT ?)').run(member, member, KEPT_NOTICES);
+    return { member, text: body, seq: whole(result.lastInsertRowid, 'a notice number') };
+  };
+
   return {
     id: required('id'),
-    name: required('name'),
+    name,
     settings: settings.value,
     idleStopMs,
     observability: observed.value,
@@ -152,34 +180,49 @@ export function openSandboxRecords(file: string): SandboxRecords {
     setTree: (tree) => {
       db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run('tree', tree);
     },
-    member: (directory, session) => {
+    member: (directory, session) => transaction(() => {
       const found = db.prepare('SELECT id, directory, session FROM members WHERE directory = ? AND session = ?').get(directory, session);
       if (found !== undefined) return { member: toMember(found), fresh: false };
-      db.exec('BEGIN');
-      try {
-        const next = db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM members').get();
-        const id = `s${whole(next?.['next'], 'the next member number')}`;
-        db.prepare('INSERT INTO members (id, directory, session) VALUES (?, ?, ?)').run(id, directory, session);
-        db.exec('COMMIT');
-        return { member: { id, directory, session }, fresh: true };
-      } catch (cause) {
-        db.exec('ROLLBACK');
-        throw cause;
-      }
+      const next = db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM members').get();
+      const id = `s${whole(next?.['next'], 'the next member number')}`;
+      const notice = joinedNotice(name, members());
+      db.prepare('INSERT INTO members (id, directory, session) VALUES (?, ?, ?)').run(id, directory, session);
+      enqueue(id, notice);
+      return { member: { id, directory, session }, fresh: true };
+    }),
+    members,
+    beginRewind: (key, member, target) => {
+      const inserted = db.prepare('INSERT INTO rewinds (key, member, target) VALUES (?, ?, ?) ON CONFLICT(key) DO NOTHING').run(key, member, target);
+      if (inserted.changes) return true;
+      const row = db.prepare('SELECT member, target FROM rewinds WHERE key = ?').get(key);
+      return row?.['member'] === member && row['target'] === target;
     },
-    members: () => db.prepare('SELECT id, directory, session FROM members ORDER BY seq').all().map(toMember),
-    addNotice: (member, body) => {
-      db.exec('BEGIN');
-      try {
-        const result = db.prepare('INSERT INTO notices (member, text) VALUES (?, ?)').run(member, body);
-        db.prepare('DELETE FROM notices WHERE member = ? AND seq NOT IN (SELECT seq FROM notices WHERE member = ? ORDER BY seq DESC LIMIT ?)').run(member, member, KEPT_NOTICES);
-        db.exec('COMMIT');
-        return whole(result.lastInsertRowid, 'a notice number');
-      } catch (cause) {
-        db.exec('ROLLBACK');
-        throw cause;
+    unfinishedRewinds: () => db.prepare('SELECT key FROM rewinds WHERE notified = 0 ORDER BY seq').all().map(row => {
+      const key = text(row['key'], 'a rewind key');
+      if (!EffectId.is(key)) throw new Error('invalid shared rewind key');
+      return key;
+    }),
+    finishRewind: (key, undone) => transaction(() => {
+      const row = db.prepare('SELECT member, target, notified FROM rewinds WHERE key = ?').get(key);
+      if (!row) throw new Error('missing shared rewind journal entry');
+      if (row['notified'] === 1) return [];
+      if (row['notified'] !== 0) throw new Error('invalid shared rewind journal entry');
+      if (undone.kind === 'None') {
+        db.prepare('DELETE FROM rewinds WHERE key = ?').run(key);
+        return [];
       }
-    },
+      const to = text(row['target'], 'a rewind target');
+      if (!LayerId.is(to)) throw new Error('invalid shared rewind target');
+      const all = members();
+      const by = all.find(member => member.id === row['member']);
+      if (!by) throw new Error('unknown shared rewind member');
+      const others = all.filter(member => member !== by);
+      const rewind = { sandbox: name, to, ...undone.value };
+      const notices = others.map(member => enqueue(member.id, rewoundByOther(rewind, by)));
+      notices.push(enqueue(by.id, rewoundBySelf(rewind, others)));
+      db.prepare('UPDATE rewinds SET notified = 1 WHERE key = ?').run(key);
+      return notices;
+    }),
     pending: (member) =>
       db
         .prepare('SELECT seq, text FROM notices WHERE member = ? ORDER BY seq')
@@ -188,23 +231,16 @@ export function openSandboxRecords(file: string): SandboxRecords {
     ack: (member, seq) => {
       db.prepare('DELETE FROM notices WHERE member = ? AND seq = ?').run(member, seq);
     },
-    addHandedOut: (tokens, now) => {
+    addHandedOut: (tokens, now) => transaction(() => {
       const added: HandedOutToken[] = [];
-      db.exec('BEGIN');
-      try {
-        const insert = db.prepare('INSERT INTO handed_out (value, credential, expires_at, seal) VALUES (?, ?, ?, ?) ON CONFLICT (value) DO NOTHING');
-        for (const token of tokens) {
-          if (token.expiresAt > now && insert.run(token.value, token.credential, token.expiresAt, token.seal).changes > 0) added.push(token);
-        }
-        db.prepare('DELETE FROM handed_out WHERE expires_at <= ?').run(now);
-        db.prepare('DELETE FROM handed_out WHERE value NOT IN (SELECT value FROM handed_out ORDER BY expires_at DESC LIMIT ?)').run(KEPT_TOKENS);
-        db.exec('COMMIT');
-        return added;
-      } catch (cause) {
-        db.exec('ROLLBACK');
-        throw cause;
+      const insert = db.prepare('INSERT INTO handed_out (value, credential, expires_at, seal) VALUES (?, ?, ?, ?) ON CONFLICT (value) DO NOTHING');
+      for (const token of tokens) {
+        if (token.expiresAt > now && insert.run(token.value, token.credential, token.expiresAt, token.seal).changes > 0) added.push(token);
       }
-    },
+      db.prepare('DELETE FROM handed_out WHERE expires_at <= ?').run(now);
+      db.prepare('DELETE FROM handed_out WHERE value NOT IN (SELECT value FROM handed_out ORDER BY expires_at DESC LIMIT ?)').run(KEPT_TOKENS);
+      return added;
+    }),
     handedOut: (now) =>
       db
         .prepare('SELECT value, credential, expires_at, seal FROM handed_out WHERE expires_at > ? ORDER BY expires_at')

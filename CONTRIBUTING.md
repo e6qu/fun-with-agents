@@ -209,6 +209,7 @@ are involved. Temporary databases and generated TLA+ files live under `scripts/w
 | Does a repeatedly failing actor halt and report once (K7)? | A second TLC model checks the stop, marker, pending report and receipt against SQLite | One broken actor, one retry, one directory report, simulated directory receipt |
 | What survives a model retry, timeout or duplicate delivery (K2, K4, R1, E9)? | Lean checks the outstanding call and first final charge. TLC checks recovery, delivery and budget accounting | One call, scripted provider and deadline. TLC bounds the replies to two. Lean takes arbitrary finite lists |
 | When may a worker restore replace a saved workspace (S4)? | TLC checks publication and acknowledgement against rows recovered after killing the agent-side test process | One connection, two changed blocks and a previously saved root |
+| Can a shared rewind lose or duplicate its notices (28.7)? | TLC checks recovery across the sandbox records and workspace SQLite databases | One key, two members, two acknowledgement orders, no notice eviction |
 | Can a stopped program run after a worker wakes (7.1, K4)? | TLC compares stop timing with actual dispatch, notices, completion and a second caller sharing the wake | One program, one mount request, at most one stop and one interruption |
 | Do these abstractions describe the code we ship? | Observations from the production runner, agent, codecs and SQLite, compared on every run | Finite conformance tests. There is no machine-checked refinement proof of TypeScript, SQLite or the OS |
 
@@ -521,6 +522,36 @@ wall-clock deadlines, executor interruption or filesystem effects.
 [Real realm tests](packages/hosts/host-node/test/realm-kill.test.ts) exercise both
 stop modes and check for writes. [Socket tests](packages/hosts/host-node/test-node/sandbox-process.test.ts)
 cover another member with the same execution ID and a shared queue.
+
+### Recovering shared rewinds (28.7)
+
+[Recovery.tla](scripts/formal/rewind/Recovery.tla) separates recording a key,
+committing a workspace change, publishing notices and acknowledging them.
+[Safety.tla](scripts/formal/rewind/Safety.tla) requires every changed workspace
+to retain a journal entry. Publication requires a committed change. Each
+member must have one notice pending or acknowledged after publication.
+The two tests are independent of the transition definitions. No axiom or
+fairness assumption supplies a successful recovery.
+
+[observe.ts](scripts/formal/rewind/observe.ts) kills a child with `SIGKILL`
+after **each** operation. The next step opens both stores anew. The parent
+reads the changed file, rewind record, publication marker, pending rows and
+SQLite notice sequence independently. The harness counts requested
+acknowledgements. Replaying a published key and failing the second notice
+insert must leave the observed state unchanged. The traces exercise recovery
+before dispatch and after commit, with both acknowledgement orders. Mutations
+in [check.ts](scripts/formal/check.ts) must expose a dropped intent, a false
+publication, a missing recipient, excess issuance and a lost acknowledgement.
+
+The model assumes atomic SQLite transactions, surviving files, a single writer
+per store, stable membership and unique operation keys. It bounds the scenario
+to one rewind and two members below the retention limit. It does not prove
+eventual delivery. [Socket tests](packages/hosts/host-node/test-node/sandbox-process.test.ts)
+exercise the broker and realm together, including refusal of a sealed tree,
+first-join rollback, reconnection, a late member and an interrupted batch.
+When changing the journal, update the SQL observations, schedules, model,
+independent invariants and mutations together. Run `pnpm run formal` and
+`node scripts/with-temp.ts node --test packages/hosts/host-node/test-node/sandbox-process.test.ts`.
 
 ### Adding a restartable component
 

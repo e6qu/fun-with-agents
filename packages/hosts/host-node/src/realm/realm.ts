@@ -107,10 +107,20 @@ async function main(runtime: RealmRuntime): Promise<void> {
   let database: 'Created' | 'Opened';
   if (existed) {
     fs = WorkspaceFs.open(fsOptions);
-    const first = fs.layers()[0];
+    const layers = fs.layers();
+    const first = layers[0];
     if (first === undefined) refuse('the workspace database has no layers');
-    root = first.id;
-    if (recovery?.value.kind === 'Match' && recovery.value.root !== root) refuse('workspace root changed');
+    const expected = recovery?.value;
+    if (expected?.kind === 'Shared') {
+      // A shared snapshot moves the stable tree id to a new writable layer.
+      // The first row now describes the sealed snapshot, not the live tree.
+      const tree = layers.find(layer => layer.id === expected.root);
+      if (!tree || tree.sealed) refuse('shared workspace tree missing or sealed');
+      root = tree.id;
+    } else {
+      root = first.id;
+      if (expected?.kind === 'Match' && expected.root !== root) refuse('workspace root changed');
+    }
     database = 'Opened';
   } else {
     const created = WorkspaceFs.create(fsOptions);

@@ -33,6 +33,7 @@ function endsDelivery(body: RealmMessageBody): boolean {
   switch (body.kind) {
     case 'Ready':
     case 'FsDone':
+    case 'SharedRewindStatus':
     case 'SharedTreeDone':
     case 'ProcessDone':
     case 'Done':

@@ -69,6 +69,17 @@ waiting for the same worker can continue. In a named sandbox a queued stop remov
 the program from the shared queue. Once the program has been sent, cancellation
 depends on the executor and the configured grace period (design 7.1).
 
+### Restarting a named sandbox
+
+Restart the broker on the upgraded build so it uses the new recovery journal.
+Keep its records and workspace together when moving or restoring a sandbox.
+A shared snapshot changes which layer holds the writable tree. Startup checks
+the recorded tree ID and rejects a missing or sealed tree. A failure during
+[rewind recovery](ARCHITECTURE.md#shared-rewinds-across-two-databases)
+prevents joins until the broker can read the workspace and write its records.
+Check the sandbox log and available storage before restarting. A connection
+lost while staging mounts must start the replacement again from the beginning.
+
 ## SSH or a single cloud VM
 
 Use a dedicated unprivileged worker account on a trusted macOS or Linux host,

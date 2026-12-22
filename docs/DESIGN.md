@@ -4243,7 +4243,10 @@ ends by itself, within five seconds.
 - **Other requests** (file operations, host returns, forwarded stops, wheel unpacks,
   git) go to the realm at once and interleave as section 7 says.
 - **The build's mounts** (`/self`, `/tools`, section 16) are replaced by one session at a
-  time: from a member's first staging step to its commit, other members' steps wait. Two
+  time. The connection that sent `StageMounts` owns the staged files until its
+  commit finishes or the socket closes. Losing the connection loses the right
+  to append or publish, even for the same member reconnecting. The next
+  replacement clears abandoned staging. Other members wait their turn. Two
   sessions of different builds in one sandbox replace each other's mounts as each opens.
 - **Limits are per session.** A program carries its own session's limits (time, memory,
   output, the paths of L1); its time counts from when it starts, so waiting does not
@@ -4269,19 +4272,31 @@ ends by itself, within five seconds.
   tree and the members where they were; each session joins again at its next request.
 - **A session restarted** (killed, or a new process) joins as the member it was, finds
   its main agent's layer (the tree) and its subagents' layers in the database, and its
-  keyed operations answered under its member id (6.2). Notices it had not
-  taken are sent again.
+  keyed operations answered under its member id (6.2). A shared snapshot
+  moves the tree's public ID to the writable layer. The broker requires that
+  specific writable layer on recovery. It reconciles pending rewinds before
+  admitting new members. Notices a member had not taken are sent again.
 
 ### 28.7 What each session's log records
 
 - **Joining.** The first time a session joins a sandbox, its main agent's log gets a
   `sandbox_notice` event: the sandbox, the other sessions in it so far, and that files
-  may change under it. Joining again (a restart) adds nothing.
+  may change under it. Membership and this notice commit in one transaction
+  before the process answers `Joined`. Joining again adds nothing.
 - **A rewind of the tree.** The rewinding agent's tool call, its result and
   `layer_changed`, and a `sandbox_notice` that the rewind changed the tree for
   every session, naming those told. Every other member gets a `sandbox_notice` naming
   the session that rewound, the snapshot, and the paths changed back (up to 50, with
   their number).
+- **Rewind recovery.** Before forwarding a shared rewind the broker saves
+  its member-scoped key and target. The workspace commits the changed paths
+  and keyed reply in the same transaction as the rewind. The broker queues all
+  notices and marks the key notified in one transaction before answering.
+  After a crash the broker asks the realm for the saved outcome of each
+  unfinished key (`LookupSharedRewind`). A missing outcome cancels the intent.
+  A saved outcome completes publication. The lookup never moves a layer.
+  Retries of a notified key cannot enqueue another batch, even after every
+  recipient has acknowledged the previous one.
 - **Delivery.** The process keeps each notice until the member acknowledges it, and
   sends it while the member is connected, or when it next joins. The session puts it in
   its main agent's log, then acknowledges it, so a notice is in the log at least once.

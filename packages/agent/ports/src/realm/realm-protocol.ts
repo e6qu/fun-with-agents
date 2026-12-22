@@ -2,7 +2,7 @@
 // 5). Everything the realm says is untrusted input and is parsed with these
 // codecs before anything looks at it (19.2).
 
-import type { ExecRequest, ExecutionId, Option, FileChange, FsReply, FsRequest, HostCallResult, LayerId, Payload, ProcessEnd, Sha256, WheelTarget, WheelUnpackReply, WorkspacePath } from '@fwa/core';
+import type { EffectId, ExecRequest, ExecutionId, Option, FileChange, FsReply, FsRequest, HostCallResult, LayerId, Payload, ProcessEnd, Sha256, WheelTarget, WheelUnpackReply, WorkspacePath } from '@fwa/core';
 import { gitReplyCodec, gitRequestCodec } from '@fwa/git';
 import type { GitReply, GitRequest } from '@fwa/git';
 import { npmReplyCodec, npmRequestCodec } from '@fwa/npm/protocol';
@@ -37,6 +37,8 @@ export type RealmRequestBody =
    * the sandbox process alone, in place of the `Fs` request a session made.
    */
   | { readonly kind: 'SharedTree'; readonly request: FsRequest }
+  /** Read the committed outcome of a shared rewind without executing it. */
+  | { readonly kind: 'LookupSharedRewind'; readonly key: EffectId }
   /** `prelude` is the script that defines the program's `tools` object (section 10). */
   | { readonly kind: 'Exec'; readonly request: ExecRequest; readonly prelude: string }
   /** `order` is the result's place among those returned to this run; the realm gives them to the program in that order (T6). */
@@ -79,6 +81,7 @@ export type RealmMessageBody =
   /** Sent once, when the realm has opened its database and checked its own containment (S6). */
   | { readonly kind: 'Ready'; readonly root: LayerId; readonly database: 'Created' | 'Opened' }
   | { readonly kind: 'FsDone'; readonly reply: FsReply }
+  | { readonly kind: 'SharedRewindStatus'; readonly undone: Option<{ readonly paths: readonly WorkspacePath[]; readonly total: number }> }
   /** The answer to `SharedTree`: the reply, and the paths a rewind changed back (at most some of them, and how many). */
   | { readonly kind: 'SharedTreeDone'; readonly reply: FsReply; readonly undone: { readonly paths: readonly WorkspacePath[]; readonly total: number } }
   /** The program has started to run; until now it waited its turn. Its time limit counts from here. Not a final answer. */
@@ -111,6 +114,7 @@ export const realmRequest: Codec<RealmRequest> = fields<RealmRequest>({
   id: integer,
   body: tagged<RealmRequestBody, 'kind'>('kind', {
     Fs: { request: wire.fsRequest },
+    LookupSharedRewind: { key: wire.effectId },
     SharedTree: { request: wire.fsRequest },
     Exec: { request: wire.execRequest, prelude: string },
     HostReturn: { execution: wire.effectId, index: integer, order: integer, result: wire.hostCallResult },
@@ -131,6 +135,7 @@ export const realmMessage: Codec<RealmMessage> = fields<RealmMessage>({
   body: tagged<RealmMessageBody, 'kind'>('kind', {
     Ready: { root: wire.layerId, database: oneOf(['Created', 'Opened']) },
     FsDone: { reply: wire.fsReply },
+    SharedRewindStatus: { undone: optional(fields({ paths: list(wire.workspacePath), total: integer })) },
     SharedTreeDone: { reply: wire.fsReply, undone: fields({ paths: list(wire.workspacePath), total: integer }) },
     Started: {},
     HostCall: { index: integer, tool: string, args: payload },
@@ -155,6 +160,7 @@ export const realmMessage: Codec<RealmMessage> = fields<RealmMessage>({
 export type ReplyPhase = RealmRequestBody['kind'] | 'Running';
 
 const expected: Record<RealmRequestBody['kind'], RealmMessageBody['kind']> = {
+  LookupSharedRewind: 'SharedRewindStatus',
   Fs: 'FsDone', SharedTree: 'SharedTreeDone', Exec: 'ProcessDone', HostReturn: 'Done', Kill: 'Done',
   InstallWheel: 'WheelDone', Git: 'GitDone', Npm: 'NpmDone', StageMounts: 'Done', StageFiles: 'Done',
   CommitMounts: 'Done', MountOverlays: 'Overlays',

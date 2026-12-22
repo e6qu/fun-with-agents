@@ -342,6 +342,28 @@ survives, the supervisor can eventually start a healthy component and the worker
 honors the protocol. Memory-only browser workspaces cannot recover after loss
 of their only copy.
 
+### Shared rewinds across two databases
+
+The broker owns the membership database. The confined realm owns the workspace.
+The journal in `sandbox-records.ts` bridges the two without granting either
+side write access to the other store. On startup `sandbox-process.ts` checks
+the recorded writable tree, then asks `WorkspaceFs.lookupSharedRewind` about
+each unfinished key in dispatch order. A lookup or storage error stops startup.
+The next attempt can repeat the same reads.
+
+| Last durable change before death | What recovery does |
+|---|---|
+| Broker recorded an intent only | Drop the intent after the realm confirms absence. Never dispatch a rewind during recovery |
+| Workspace committed the rewind and changed paths | Enqueue one batch for the current membership and record its publication atomically |
+| Broker committed the batch | Resend only retained, unacknowledged notices when their members reconnect |
+| Member logged the notice before its acknowledgement reached the broker | Delivery may repeat. The rewind and its publication stay committed |
+
+This assumes both stores survive together and a single broker owns the sandbox.
+The journal retains one row per published key for the life of the sandbox.
+Existing sandboxes start journaling on upgrade. Earlier notice history cannot
+be reconstructed from an empty queue. The newest 100 outstanding notices per
+member are retained as in [DESIGN 28.7](DESIGN.md#287-what-each-sessions-log-records).
+
 ## Where it is tested
 
 - `runnerConformanceCases` (`runtime/src/conformance/runner.ts`): the actor contract of DESIGN 8.4,

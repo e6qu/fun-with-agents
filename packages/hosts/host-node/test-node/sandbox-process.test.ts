@@ -18,7 +18,7 @@ import { realmMessage, realmRequest } from '@fwa/ports';
 import type { RealmRequestBody } from '@fwa/ports';
 import { generatePrelude } from '@fwa/codemode';
 import { count, descriptor, effect, millis, path } from '../../../agent/core/test/support.ts';
-import { jsonPayload, none, SecretId } from '@fwa/core';
+import { jsonPayload, none, SecretId, textPayload } from '@fwa/core';
 import { nodeHost } from '../src/index.ts';
 import { TEST_OBSERVABILITY } from '../src/testing/testing.ts';
 import { REALM_LINE, SANDBOX_LINE, SANDBOX_PROTOCOL, fromSandbox, makeSandbox, sandboxPaths, sandboxStatus, startSandbox, toSandbox } from '../src/sandbox/sandbox.ts';
@@ -86,6 +86,18 @@ class RawClient {
     });
   }
 
+  async call(id: number, body: RealmRequestBody) {
+    this.request(id, body);
+    return until(`reply ${id} to ${body.kind}`, 10_000, () => {
+      for (const line of this.lines) {
+        if (!line.startsWith(REALM_LINE)) continue;
+        const parsed = parseJson(realmMessage, line.slice(REALM_LINE.length));
+        if (parsed.ok && parsed.value.id === id) return parsed.value.body;
+      }
+      return undefined;
+    });
+  }
+
   /** The kinds of the realm's answers to request `id`. */
   answers(id: number): string[] {
     return this.lines.flatMap((line) => {
@@ -141,8 +153,18 @@ test('28: a session whose connection the process closes still gives up its turn 
       clients.push(second);
       second.join('two');
       assert.equal(await until('the second session to join', 30_000, () => joinedOrRefused(second)), 'Joined');
+      assert.equal((await second.call(10, { kind: 'StageFiles', pieces: [] })).kind, 'Fault');
+      assert.equal((await second.call(11, { kind: 'CommitMounts' })).kind, 'Fault');
+      const again = await RawClient.open(paths.socket);
+      clients.push(again);
+      again.join('one');
+      assert.equal(await until('the original member to reconnect', 30_000, () => joinedOrRefused(again)), 'Joined');
+      assert.equal((await again.call(12, { kind: 'CommitMounts' })).kind, 'Fault');
       second.request(1, { kind: 'StageMounts', mounts: [] });
-      await until('the second session\'s mount step, which waits while the first still holds the mounts', 10_000, () => (second.answers(1).includes('Done') ? true : undefined));
+      await until('the second mount step', 10_000, () => (second.answers(1).includes('Done') ? true : undefined));
+      assert.equal((await again.call(13, { kind: 'CommitMounts' })).kind, 'Fault');
+      assert.equal((await second.call(2, { kind: 'CommitMounts' })).kind, 'Done');
+      assert.equal((await second.call(3, { kind: 'CommitMounts' })).kind, 'Fault');
     } finally {
       for (const client of clients) client.socket.destroy();
       child.kill('SIGKILL');
@@ -397,6 +419,110 @@ test('28: a named sandbox cannot silently replace an empty workspace after a cra
       }
     } finally {
       client.socket.destroy();
+      child.kill('SIGKILL');
+    }
+  });
+});
+
+test('28: a failed first notice rolls back membership and a later join creates both once', async () => {
+  await withSandbox('membership', IDLE_STOP_MS, async (_root, sandbox) => {
+    const file = sandboxPaths(sandbox.sandboxes, sandbox.name).records;
+    const db = new DatabaseSync(file);
+    const records = openSandboxRecords(file);
+    try {
+      db.exec("CREATE TRIGGER fail_join BEFORE INSERT ON notices BEGIN SELECT RAISE(ROLLBACK, 'join failed'); END");
+      assert.throws(() => records.member('/one', 'one'), /join failed/);
+      assert.deepEqual(records.members(), []);
+      db.exec('DROP TRIGGER fail_join');
+      const first = records.member('/one', 'one');
+      assert.ok(first.fresh);
+      assert.equal(records.member('/one', 'one').fresh, false);
+      assert.equal(records.pending(first.member.id).length, 1);
+    } finally {
+      records.close();
+      db.close();
+    }
+  });
+});
+
+test('28: recover a shared rewind after the workspace commits but the second notice fails', async () => {
+  await withSandbox('rewinds', IDLE_STOP_MS, async (_root, sandbox) => {
+    const child = await startSandbox(nodeHost(), sandbox, 'Attached');
+    const paths = sandboxPaths(sandbox.sandboxes, sandbox.name);
+    const db = new DatabaseSync(paths.records);
+    const clients: RawClient[] = [];
+    const joinClient = async (session: string) => {
+      const client = await RawClient.open(paths.socket);
+      clients.push(client);
+      client.join(session);
+      const result = await until('join ' + session, 30_000, () => joinedOrRefused(client));
+      assert.equal(result, 'Joined', client.frames().find(frame => frame.kind === 'Refused')?.detail);
+      return client;
+    };
+    const pending = () => db.prepare("SELECT COUNT(*) AS n FROM notices WHERE text LIKE '%later.txt%'").get()?.['n'];
+    try {
+      const a = await joinClient('author');
+      const b = await joinClient('reader');
+      const joined = a.frames().find(frame => frame.kind === 'Joined');
+      assert.ok(joined?.kind === 'Joined');
+      const layer = joined.tree;
+      const snapshot = await a.call(1, { kind: 'Fs', request: { kind: 'Snapshot', layer, label: 'before', key: 'before' } });
+      assert.ok(snapshot.kind === 'FsDone' && snapshot.reply.kind === 'Snapshotted');
+      const to = snapshot.reply.sealed;
+      const write = { kind: 'Fs', request: {
+        kind: 'Write', layer, path: path('/later.txt'), content: textPayload('after'), mode: 'Create', protected: [], guard: { kind: 'Unguarded' },
+      } } as const;
+      const written = await a.call(2, write);
+      assert.ok(written.kind === 'FsDone' && written.reply.kind === 'Written');
+      const rewind = { kind: 'Fs', request: { kind: 'Rewind', layer, to, key: 'back' } } as const;
+      // The peer is inserted first. Fail the author insert after the workspace
+      // has already committed. No notice may reach either socket or survive.
+      db.exec("CREATE TRIGGER stop_notice BEFORE INSERT ON notices WHEN NEW.member = 's1' BEGIN SELECT RAISE(ABORT, 'notice failed'); END");
+      a.request(3, rewind);
+      await until('failed generation to close', 15_000, () => a.closed && b.closed ? true : undefined);
+      assert.deepEqual(a.answers(3), []);
+      assert.equal(b.frames().some(f => f.kind === 'Notice' && f.text.includes('later.txt')), false);
+      assert.equal(pending(), 0);
+      assert.equal(db.prepare('SELECT notified FROM rewinds').get()?.['notified'], 0);
+      db.exec('DROP TRIGGER stop_notice');
+      // Another recorded intent never reached the old realm. It must not be executed.
+      db.prepare("INSERT INTO rewinds(key, member, target) VALUES ('s1-unsent', 's1', ?)").run(to);
+      const reader = await joinClient('reader');
+      const author = await joinClient('author');
+      for (const client of [reader, author]) {
+        const notice = await until('recovered notice', 10_000, () =>
+          client.frames().find(f => f.kind === 'Notice' && f.text.includes('/later.txt')));
+        assert.ok(notice.kind === 'Notice');
+        assert.ok(notice.text.includes(to));
+        client.frame({ kind: 'Ack', notice: notice.seq });
+      }
+      await until('acknowledgements', 10_000, () => pending() === 0 ? true : undefined);
+      assert.deepEqual(db.prepare('SELECT key FROM rewinds WHERE notified = 1').all().map(row => row['key']), ['s1-back']);
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM rewinds').get()?.['n'], 1);
+      const after = await reader.call(4, write);
+      assert.ok(after.kind === 'FsDone' && after.reply.kind === 'Written');
+      const late = await joinClient('late');
+      const replay = await author.call(5, rewind);
+      assert.ok(replay.kind === 'FsDone' && replay.reply.kind === 'Rewound');
+      assert.equal(pending(), 0);
+      assert.equal(late.frames().some(f => f.kind === 'Notice' && f.text.includes('later.txt')), false);
+      const stat = await reader.call(6, { kind: 'Fs', request: { kind: 'Stat', layer, path: path('/later.txt') } });
+      assert.ok(stat.kind === 'FsDone' && stat.reply.kind === 'Statted');
+      assert.equal((await author.call(7, { kind: 'Fs', request: { ...rewind.request, to: layer } })).kind, 'Fault');
+      assert.equal((await author.call(8, { kind: 'LookupSharedRewind', key: effect('s1-back') })).kind, 'Fault');
+
+      // Even if the recorded id exists, a sealed snapshot cannot stand in for the writable tree.
+      author.frame({ kind: 'KillRealm' });
+      await until('second generation to close', 15_000, () => author.closed && reader.closed && late.closed ? true : undefined);
+      db.prepare("UPDATE meta SET value = ? WHERE key = 'tree'").run(to);
+      const wrong = await RawClient.open(paths.socket);
+      clients.push(wrong);
+      wrong.join('reader');
+      assert.equal(await until('the sealed id to be rejected', 15_000, () => joinedOrRefused(wrong)), 'Refused');
+      assert.match(wrong.frames().find(frame => frame.kind === 'Refused')?.detail ?? '', /missing or sealed/);
+    } finally {
+      db.close();
+      for (const client of clients) client.socket.destroy();
       child.kill('SIGKILL');
     }
   });
