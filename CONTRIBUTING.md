@@ -190,9 +190,12 @@ pnpm run formal
 The [formal job](.github/workflows/ci.yml) runs separately from `pnpm run check` on every
 push and pull request. It verifies the SHA-256 of the Linux Lean archive.
 [check.ts](scripts/formal/check.ts) fetches [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0)
-into `.toolchains/tla2tools-1.8.0.jar` on first use and verifies the digest on every run.
-A checksum mismatch stops the check. Compare the release asset and pin before replacing a
-damaged cache entry. For upgrades, change the Lean pin and CI archive digest together,
+into `.toolchains/tla2tools-1.8.0-<sha256>.jar` on first use and verifies the digest on every run.
+A release asset can change under the same version. If verification fails, compare
+the downloaded SHA-256 with the [release metadata](https://api.github.com/repos/tlaplus/tlaplus/releases/tags/v1.8.0)
+and the JAR manifest's `X-Git-Revision` with the upstream tag. Review the change
+before updating the pin in `check.ts`. Keep local and CI checks on the same build.
+For upgrades, change the Lean pin and CI archive digest together,
 or the TLC version and digest in `toolsJar` together. Review changes in diagnostic output.
 All inputs are scripted. No model credentials, inference, user prompts or production data
 are involved. Temporary databases and generated TLA+ files live under `scripts/with-temp.ts`.
