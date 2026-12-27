@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { checkLean } from './check-lean.ts';
 import { observeCancellations } from './cancel/observe.ts';
-import { observeImports } from './imports/observe.ts';
+import { observeImports, observePins } from './imports/observe.ts';
 import { observeHalts } from './halt/observe.ts';
 import { observeModels } from './model/observe.ts';
 import { observeReplicas } from './replica/observe.ts';
@@ -144,11 +144,14 @@ function checkReplicas(jar: string) {
 }
 
 function checkImports(jar: string) {
-  const { reject } = tlc(jar, 'imports', imports, 'Visibility Durability', 8);
+  const { reject } = tlc(jar, 'imports', imports, 'Visibility Durability', 22);
   reject('!.last = 1', '!.last = 0', 'Visibility');
   reject('x.other = 1', 'x.other = 2', 'Visibility');
   reject('!.draft = 0', '!.draft = 0, !.other = 0', 'Visibility');
   reject('!.receipt = 1', '!.receipt = 0', 'Durability');
+  reject('!.returned = x.receipt', '!.returned = 0', 'Durability');
+  reject('x.blocked = 1 THEN y', 'x.blocked = 2 THEN y', 'Visibility');
+  reject('!.copied = @ + 1', '!.copied = @', 'Visibility');
   reject('!.pins = @ + 1', '!.pins = @ + 2', 'Durability');
 }
 
@@ -169,7 +172,7 @@ function checkCancellation(jar: string) {
   reject('!.stop = 1, !.result = 2', '!.stop = 1, !.result = 0', 'Completion');
 }
 
-checkLean(work, windows, writes, halts.prefixes, models.charges);
+checkLean(work, windows, writes, halts.prefixes, models.charges, observePins(work));
 const jar = toolsJar();
 checkWrites(jar);
 checkHalts(jar);

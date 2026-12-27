@@ -159,6 +159,8 @@ export interface SharedTreeReply {
 /** How many of the paths a rewind of a shared tree changed back are named to the sessions that share it. */
 export const SHARED_UNDONE_SHOWN = 50;
 
+const IMPORT_PIN = 'kept as the base of fwa diff';
+
 /** A public id no layer can have (it is not a `LayerId`), held for an instant while two layers trade ids. */
 const TRADING = '~';
 
@@ -338,6 +340,7 @@ export class WorkspaceFs {
     const root = fs.newLayerId();
     const key = fs.insertLayer(root, none, 'root');
     fs.rememberBase(root, root);
+    fs.sql("INSERT INTO meta VALUES ('import_pins_indexed', '1')").run([]);
     fs.putEntry(key, WorkspacePath.root, { kind: 'Directory', mode: DIRECTORY_MODE, mtime: fs.now() });
     fs.store.commit();
     return { fs, root };
@@ -363,6 +366,7 @@ export class WorkspaceFs {
     // A replacement of the mounts that was cut short left rows no layer shows. They are of no use to anyone now.
     fs.store.transaction<true>(() => {
       fs.clearStaging();
+      fs.indexLegacyPins();
       return { kind: 'Commit', value: true };
     });
     fs.store.commit();
@@ -451,8 +455,9 @@ export class WorkspaceFs {
         this.renameLayer(opened.value, tree);
         const sealed = this.layerById(row.id);
         if (sealed.kind === 'None') throw corrupt('missing sealed import');
-        const kept = this.openLayer(sealed.value.key, 'kept as the base of fwa diff');
+        const kept = this.openLayer(sealed.value.key, IMPORT_PIN);
         if (!kept.ok) return { kind: 'Rollback', value: false };
+        this.replaceImportPin(id, kept.value);
         this.remember(published, { kind: 'Snapshotted', sealed: row.id, opened: tree });
         return { kind: 'Commit', value: true };
       });
@@ -468,6 +473,57 @@ export class WorkspaceFs {
     });
     this.store.commit();
     return none;
+  }
+
+  /** Before per-member pin tracking, every import kept a fork. Recover
+   * ownership only from paired receipts and a single matching child.
+   * Committed import keys use that member's increasing event sequence.
+   */
+  private indexLegacyPins(): void {
+    if (this.sql("SELECT 1 FROM meta WHERE key = 'import_pins_indexed'").get([]).kind === 'Some') return;
+    const rows = this.sql(`SELECT r.key, r.sealed, p.public_id
+      FROM replies r JOIN layers b ON b.public_id = r.sealed JOIN layers p ON p.parent_id = b.id
+      WHERE r.kind = 'Snapshotted' AND b.sealed = 1 AND p.sealed = 0 AND p.label = ?
+        AND (r.key LIKE '%:close' OR r.key LIKE '%:published')`).all([IMPORT_PIN]);
+    const candidates = new Map<string, { id: string; seq: number; pin: LayerId } | undefined>();
+    for (const row of rows) {
+      const match = /^((?:s[0-9]+-)?import-([0-9]+)):(close|published)$/.exec(textAt(row, 0));
+      if (!match) continue;
+      const [, id, number, method] = match;
+      const pin = textAt(row, 2);
+      const seq = Number(number);
+      if (!id || !Number.isSafeInteger(seq) || !LayerId.is(pin)) continue;
+      const fork = this.repliedTo(id + (method === 'close' ? ':keep' : ':stage'));
+      if (fork.kind !== 'Some' || fork.value.kind !== 'Forked' ||
+          fork.value.opened !== (method === 'close' ? pin : textAt(row, 1))) continue;
+      candidates.set(id, candidates.has(id) ? undefined : { id, seq, pin });
+    }
+    const ordered = [...candidates.values()].filter(item => item !== undefined).sort((a, b) => a.seq - b.seq);
+    for (const { id, pin } of ordered) this.replaceImportPin(id, pin);
+    this.sql("INSERT INTO meta VALUES ('import_pins_indexed', '1')").run([]);
+  }
+
+  /** One comparison base per session, exchanged in the new pin's transaction.
+   * Replays return the original receipt before reaching this point. Only
+   * an empty, unused retention fork can go. The snapshot itself stays.
+   */
+  private replaceImportPin(id: string, pin: LayerId): void {
+    const owner = /^(?:(s[0-9]+)-)?import-[0-9]+$/.exec(id);
+    if (!owner) return;
+    const key = `import_pin:${owner[1] ?? 'private'}`;
+    const old = this.sql('SELECT value FROM meta WHERE key = ?').get([key]);
+    if (old.kind === 'Some') {
+      const previous = textAt(old.value, 0);
+      if (!LayerId.is(previous)) throw corrupt('invalid import pin');
+      const fork = this.layerById(previous);
+      if (fork.kind === 'Some' && previous !== pin && fork.value.label === IMPORT_PIN &&
+          !fork.value.sealed && fork.value.parent.kind === 'Some' &&
+          this.sql('SELECT 1 FROM entries WHERE layer_id = ? LIMIT 1').get([fork.value.key]).kind === 'None' &&
+          this.sql('SELECT 1 FROM layers WHERE parent_id = ? LIMIT 1').get([fork.value.key]).kind === 'None') {
+        this.dropLayer(fork.value.key);
+      }
+    }
+    this.sql('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run([key, pin]);
   }
 
   private once(request: FsRequest, perform: () => FsResult<FsReply>): FsReply {
@@ -991,7 +1047,15 @@ export class WorkspaceFs {
         if (!base.ok) return base;
         if (!base.value.sealed) return err({ kind: 'LayerNotSealed', layer: request.base });
         const opened = this.openLayer(base.value.top, request.label);
-        return opened.ok ? ok({ kind: 'Forked', opened: opened.value }) : opened;
+        if (!opened.ok) return opened;
+        if (request.label === IMPORT_PIN && request.key.endsWith(':keep')) {
+          const id = request.key.slice(0, -':keep'.length);
+          const close = this.repliedTo(`${id}:close`);
+          if (close.kind === 'Some' && close.value.kind === 'Snapshotted' && close.value.sealed === request.base) {
+            this.replaceImportPin(id, opened.value);
+          }
+        }
+        return ok({ kind: 'Forked', opened: opened.value });
       }
       case 'Diff': {
         const chain = this.chainOf(request.layer);

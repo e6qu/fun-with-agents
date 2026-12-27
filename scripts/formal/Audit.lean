@@ -2,6 +2,7 @@ import Checkpoint
 import Write
 import Prefix
 import Charge
+import Import
 
 -- These signatures belong to the contract. No caller-supplied premise is available.
 set_option warningAsError true
@@ -31,6 +32,11 @@ theorem requiredCharge (messages : List (Option Nat)) :
     messages.foldl book (true, 0) = balance (firstReceipt messages) :=
   chargeOnce messages
 
+theorem requiredPin (owner : Nat) (history : List Publication) :
+    (recoverPins owner history).2 = comparisonBase owner history :=
+  pinExact owner history
+
+#print axioms requiredPin
 #print axioms requiredPrefix
 #print axioms requiredCheckpoint
 #print axioms requiredNoCheckpoint
@@ -77,6 +83,19 @@ def checkCharge (line : String) : IO Unit := do
   let (pending, spend) := messages.foldl book (true, 0)
   IO.println s!"{if pending then 1 else 0} {spend}"
 
+-- I<member>,<owner>:<key>,... in dispatch order.
+def checkPin (line : String) : IO Unit := do
+  let member :: tags := line.splitOn "," | throw (IO.userError "missing member")
+  let some owner := member.toNat? | throw (IO.userError "bad member")
+  let history ← tags.mapM fun tag => do
+    let [m, k] := tag.splitOn ":" | throw (IO.userError "bad publication")
+    let some who := m.toNat? | throw (IO.userError "bad owner")
+    let some key := k.toNat? | throw (IO.userError "bad key")
+    return (who, key)
+  match (recoverPins owner history.reverse).2 with
+  | none => IO.println "-"
+  | some key => IO.println key
+
 def main : IO Unit := do
   let input ← IO.getStdin
   repeat
@@ -86,5 +105,6 @@ def main : IO Unit := do
     if line.startsWith "L" then checkWindow tags
     else if line.startsWith "M" then checkWrite tags
     else if line.startsWith "B" then checkCharge tags
+    else if line.startsWith "I" then checkPin tags
     else if line.startsWith "P" then checkPrefix tags
     else throw (IO.userError "bad trace")

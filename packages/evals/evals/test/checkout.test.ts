@@ -706,6 +706,7 @@ for (const dieAt of ['before:Snapshot:1', 'after:Snapshot:1', 'after:Fork:1', 'w
 
 for (const [dieAt, kept] of [
   ['after:Write:1', false],
+  ['after:Rewind:1', false],
   ['before:Snapshot:2', true],
   ['after:Fork:1', true],
 ] as const) {
@@ -789,3 +790,50 @@ test('PJ1: a pinned import at the depth limit refuses a new snapshot without str
     await stops(opened, 1);
   } finally { await opened.workspace.terminate(); }
 });
+
+for (const mode of ['interrupted', 'completed']) {
+  test(`PJ1: after repeated ${mode} imports the agent can still edit, diff and export`, async () => {
+    const shallow = config.replace(/"maxLayerDepth":\s*16/, '"maxLayerDepth":3');
+    const source = tempDirectory('retry-source');
+    write(source, 'b.txt', 'last\n');
+    const directory = tempDirectory('retry-import');
+    const provider = scriptedProvider('anthropic', [
+      reply(call('r', 'read_file', { path: 'a.txt' })), reply(call('w', 'write_file', { path: 'a.txt', content: 'edited\n' })), reply(say('Done.')),
+    ]).provider;
+    const opened = await open(directory, shallow, provider);
+    try {
+      for (let i = 0; i < 6; i++) {
+        write(source, 'a.txt', `copy ${i}\n`);
+        if (mode === 'completed') await importInto(opened, source);
+        else {
+          const scan = scanned(source);
+          const result = await opened.session.project.importFiles({ ...scan, source, read: async path => {
+            if (path === 'b.txt') throw new Error('lost source');
+            return readListed(source, path);
+          } });
+          assert.ok(!result.ok);
+          assert.match(result.error, /lost source/);
+          await assert.rejects(readFile(opened, '/workspace/a.txt'), /NotFound/);
+        }
+      }
+      write(source, 'a.txt', 'final\n');
+      await importInto(opened, source);
+    } finally {
+      await opened.workspace.terminate();
+      letGoOfSessionDirectory(directory);
+    }
+    const next = await open(directory, shallow, provider);
+    try {
+      next.session.send('Edit a.txt.', 'Next');
+      await stops(next, 1);
+      const base = next.session.project.importBase();
+      assert.ok(base.ok);
+      const diff = await next.session.project.unified(base.value.layer, base.value.move.sealed);
+      assert.ok(diff.ok);
+      assert.match(diff.value, /-final\n\+edited/);
+      const saved = await exportTo(next.session.project, source, LIMITS, GUARD);
+      assert.ok(saved.ok);
+      assert.equal(readFileSync(join(source, 'a.txt'), 'utf8'), 'edited\n');
+    } finally { await next.workspace.terminate(); }
+  });
+}

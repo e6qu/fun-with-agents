@@ -209,6 +209,7 @@ are involved. Temporary databases and generated TLA+ files live under `scripts/w
 | Does a repeatedly failing actor halt and report once (K7)? | A second TLC model checks the stop, marker, pending report and receipt against SQLite | One broken actor, one retry, one directory report, simulated directory receipt |
 | What survives a model retry, timeout or duplicate delivery (K2, K4, R1, E9)? | Lean checks the outstanding call and first final charge. TLC checks recovery, delivery and budget accounting | One call, scripted provider and deadline. TLC bounds the replies to two. Lean takes arbitrary finite lists |
 | When may a worker restore replace a saved workspace (S4)? | TLC checks publication and acknowledgement against rows recovered after killing the agent-side test process | One connection, two changed blocks and a previously saved root |
+| Which comparison base should survive repeated imports (30.1)? | Lean checks the latest distinct publication for each member against SQL fork ancestry | Arbitrary finite successful publication histories including replays. The SQL fixtures use one private session or two shared members |
 | Can a failed import replace a shared tree or undo another member's edits (30.1)? | TLC checks visible files, staging, the retained snapshot and publication receipt after process death | Two files, one peer edit, discard or publication, duplicate finish |
 | Can a shared rewind lose or duplicate its notices (28.7)? | TLC checks recovery across the sandbox records and workspace SQLite databases | One key, two members, two acknowledgement orders, no notice eviction |
 | Can a stopped program run after a worker wakes (7.1, K4)? | TLC compares stop timing with actual dispatch, notices, completion and a second caller sharing the wake | One program, one mount request, at most one stop and one interruption |
@@ -234,8 +235,8 @@ that never enables expiry cannot exhibit a late reply. These need independent ch
 
 [check-lean.ts](scripts/formal/check-lean.ts) builds the contract first in a fresh directory.
 It contains the event semantics and the expected outcome of a message sequence. It cannot
-call the candidate scan or message transition. The four proof modules import that contract.
-The audit imports the proofs and requires all six results at fixed types without additional
+call the candidate scan or message transition. The five proof modules import that contract.
+The audit imports the proofs and requires all seven results at fixed types without additional
 hypotheses. Lean checks the proofs and reports the transitive dependencies of the required
 results with [`#print axioms`](https://lean-lang.org/doc/reference/latest/Axioms).
 
@@ -526,29 +527,60 @@ cover another member with the same execution ID and a shared queue.
 
 ### Publishing a shared import (30.1)
 
+Start with an interrupted copy. The agent should be able to retry, edit a
+file, restart and export against the last successful import. A peer can edit
+at any time. If the peer gets there first the import must fail, even on a
+different file. If the peer edits after publication, a lost reply must be
+recoverable without undoing that edit or changing the comparison base.
+
 [Recovery.tla](scripts/formal/imports/Recovery.tla) starts after the broker
-has created a staging fork. It models file writes, a competing edit, discard
-and publication. [Safety.tla](scripts/formal/imports/Safety.tla) derives
-permission to publish solely from the input history. The visible files, peer
-edit, retained fork and receipt are separate observations. There are no
-axioms or fairness assumptions.
+has created a staging fork. The host can discard at any prefix. The model
+distinguishes edits before and after the first finish, a competing fork at
+depth two, and a duplicate finish. [Safety.tla](scripts/formal/imports/Safety.tla)
+computes the expected decision from input history. The draft file count,
+visible files, peer edit, receipt, retained fork and actual reply are separate
+observations. The second finish must return the original result. There are
+no axioms or fairness assumptions.
 
-[observe.ts](scripts/formal/imports/observe.ts) kills a child after each step
-and immediately before the final SQLite commit. Its parent follows the live
+[observe.ts](scripts/formal/imports/observe.ts) kills a writer after each step
+and immediately before a publication commit. Its parent follows the live
 tree's ancestry in SQL to count visible files and reads the receipt and fork
-independently. The harness supplies the completed input steps. Death before
-commit and duplicate finish calls must leave these durable observations
-unchanged. [check.ts](scripts/formal/check.ts) checks coverage in both
-directions and tests mutations that expose one file, ignore or erase a peer
-edit, lose the receipt or create another pin.
+independently. The harness supplies the completed inputs and captures the
+return value before process death. [check.ts](scripts/formal/check.ts)
+checks coverage in both directions and tests mutations including a lost
+retry response, a missing staged file and publication despite a depth refusal.
 
-The model assumes atomic SQLite commits, one serialized writer, unique keys
-and a host that requests publication only after both files are durable.
-The fixture has distinct file names and no tombstones. It tests the workspace
-transaction. [Two-session tests](packages/evals/evals/test/sandbox-shared.test.ts)
-exercise the agent, broker and file reader together. When changing publication,
-update the schedules and SQL observations with the implementation and keep the
-authorization rule independent. Run `pnpm run formal` and the two-session tests.
+The fixture assumes atomic SQLite commits, one serialized writer, distinct
+names without tombstones and a host that requests publication only after
+both files are durable. It covers selected orderings of one edit or one
+competing fork. The check concerns the workspace transaction. The
+[two-session scenarios](packages/evals/evals/test/sandbox-shared.test.ts)
+also exercise the agent, broker, file reader and restart after a lost reply.
+
+### Lean and comparison bases (30.1)
+
+For each member, find the last successful import after removing repeated
+requests for the same key. [Contract.lean](scripts/formal/Contract.lean)
+searches backwards, skipping requests with an earlier occurrence.
+[Import.lean](scripts/formal/Import.lean) processes the history forwards with
+a receipt list and one current base. `pinExact` proves agreement for every
+member and finite history, even out of numerical order. Each pair identifies
+one member and import. Only successful publication requests, including
+replays, enter this projection. The proof does not establish whether a
+publication should succeed, or prove SQLite cleanup or legacy migration.
+
+`observePins` in [observe.ts](scripts/formal/imports/observe.ts) runs private
+and shared histories. A separate SQL reader finds the parent of each
+writable fork other than the live tree. It rejects extra forks and maps
+each parent back to its input key without reading the retention index.
+[Audit.lean](scripts/formal/Audit.lean) reads `I<member>,<owner>:<key>,...`
+in dispatch order. [check-lean.ts](scripts/formal/check-lean.ts) compares
+every prefix with Lean and checks the theorem's dependencies.
+
+When changing imports, keep the input schedule and SQL observations in sync
+with the implementation. Review the user-visible rules separately. Run
+`pnpm run formal`, the two-session scenarios, the [checkout tests](packages/evals/evals/test/checkout.test.ts)
+and the [workspace upgrade tests](packages/sandbox/workspace-host/test/node.test.ts).
 
 ### Recovering shared rewinds (28.7)
 

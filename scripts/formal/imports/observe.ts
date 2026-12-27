@@ -17,7 +17,7 @@ const staged = layer('L3');
 
 function step(file: string, action: string) {
   const store = openNodeBlockStore(file);
-  let next = action === '0' ? 1 : 4;
+  let next = action === '0' ? 1 : action === 'B' ? 9 : 4;
   let armed = false;
   const cut = (at: string) => {
     writeSync(1, at);
@@ -29,7 +29,7 @@ function step(file: string, action: string) {
       store.commit();
     } },
     now: () => millis(1), newLayerId: () => layer('L' + next++),
-    pageCacheBytes: 1048576, maxFileBytes: 1048576, maxLayerDepth: 8,
+    pageCacheBytes: 1048576, maxFileBytes: 1048576, maxLayerDepth: 2,
     chunking: { minBytes: 16384, averageBytes: 65536, maxBytes: 262144 },
   };
   if (action === '0') {
@@ -40,19 +40,24 @@ function step(file: string, action: string) {
     assert.deepEqual(fork, { kind: 'Forked', opened: staged });
   } else {
     const fs = WorkspaceFs.open(options);
-    if ('12E'.includes(action)) {
+    if (action === 'B') {
+      const fork = fs.handle({ kind: 'Fork', base: layer('L2'), key: 'independent', label: 'other work' });
+      assert.equal(fork.kind, 'Forked');
+    } else if ('12E'.includes(action)) {
       const reply = fs.handle({ kind: 'Write', layer: action === 'E' ? tree : staged, path: path('/' + action),
         content: textPayload(action), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } });
       assert.equal(reply.kind, 'Written');
     } else {
       armed = action === 'K';
-      fs.finishSharedImport(tree, id, action === 'D' ? 'Discard' : 'Publish');
+      const reply = fs.finishSharedImport(tree, id, action === 'D' ? 'Discard' : 'Publish');
+      if (reply.kind === 'Some') assert.equal(reply.value, staged);
+      cut(reply.kind);
     }
   }
   cut('after');
 }
 
-function inspect(file: string, writes: number, peer: number, request: number) {
+function inspect(file: string, inputs: { writes: number; peer: number; request: number; attempts: number; returned: number; blocked: number }) {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     const count = (sql: string, ...args: string[]) => Number(db.prepare('SELECT COUNT(*) AS n FROM ' + sql).get(...args)?.['n']);
@@ -64,8 +69,10 @@ function inspect(file: string, writes: number, peer: number, request: number) {
         UNION ALL SELECT l.id, l.parent_id FROM layers l JOIN chain c ON l.id = c.parent_id
       ) SELECT id FROM chain)`, name, tree);
     assert.equal(count('layers WHERE public_id = ? AND sealed = 0', tree), 1);
+    assert.equal(count("layers WHERE public_id = 'L9'"), inputs.blocked);
     return {
-      writes, peer, request,
+      ...inputs,
+      copied: count('entries WHERE layer_id IN (SELECT id FROM layers WHERE public_id = ? AND sealed = 0)', staged),
       draft: count('layers WHERE public_id = ? AND sealed = 0', staged),
       first: visible('/1'), last: visible('/2'), other: visible('/E'),
       receipt: count("replies WHERE key = ? AND kind = 'Snapshotted' AND opened = ? AND sealed = ?", id + ':published', tree, staged),
@@ -75,21 +82,29 @@ function inspect(file: string, writes: number, peer: number, request: number) {
 }
 
 export function observeImports(work: string, verbose: boolean) {
-  return ['01DD', '012DD', '012KPP', '012EPP'].map(schedule => {
+  return ['0DD', '01DD', '01EDD', '012DD', '012KPP', '012PEP', '012EPP', '012BPP'].map(schedule => {
     const file = join(work, 'import-' + schedule);
     let writes = 0;
     let peer = 0;
     let request = 0;
+    let attempts = 0;
+    let returned = 0;
+    let blocked = 0;
     const trace = [...schedule].map(action => {
       const child = spawnSync(process.execPath, [import.meta.filename, file, action], { encoding: 'utf8', timeout: 10000 });
       if (child.error) throw child.error;
       assert.equal(child.signal, 'SIGKILL', child.stderr);
-      assert.equal(child.stdout, action === 'K' ? 'before commit' : 'after');
+      if (action === 'P' || action === 'D') {
+        attempts++;
+        assert.ok(child.stdout === 'Some' || child.stdout === 'None', child.stdout);
+        returned = Number(child.stdout === 'Some');
+      } else assert.equal(child.stdout, action === 'K' ? 'before commit' : 'after');
       if (action === '1' || action === '2') writes++;
-      if (action === 'E') peer++;
+      if (action === 'E') peer = 1 + attempts;
+      if (action === 'B') blocked = 1;
       if (action === 'P') request = 2;
       if (action === 'D') request = 1;
-      return inspect(file, writes, peer, request);
+      return inspect(file, { writes, peer, request, attempts, returned, blocked });
     });
     if (verbose) console.table(trace);
     return trace;
@@ -97,3 +112,73 @@ export function observeImports(work: string, verbose: boolean) {
 }
 
 if (import.meta.main) step(process.argv[2]!, process.argv[3]!);
+
+export interface PinCheck {
+  readonly history: string;
+  readonly base: string;
+}
+
+/** Dispatch a known series of completed copies and replays. Recover the
+ * comparison bases from actual fork ancestry, without using pin metadata.
+ */
+export function observePins(work: string): PinCheck[] {
+  const checks: PinCheck[] = [];
+  for (const shared of [false, true]) {
+    const file = join(work, shared ? 'member-bases' : 'private-bases');
+    let next = 1;
+    const options = {
+      store: openNodeBlockStore(file), now: () => millis(1), newLayerId: () => layer('L' + next++),
+      pageCacheBytes: 1048576, maxFileBytes: 1048576, maxLayerDepth: 4,
+      chunking: { minBytes: 16384, averageBytes: 65536, maxBytes: 262144 },
+    };
+    const { fs, root } = WorkspaceFs.create(options);
+    const db = new DatabaseSync(file, { readOnly: true });
+    const history: string[] = [];
+    let live = root;
+    const schedule = shared ? ['1:1', '2:1', '1:3', '1:1', '2:2', '1:2', '2:1', '2:2'] : ['1:1', '1:3', '1:1', '1:2', '1:3'];
+    const bases = new Map<string, typeof live>();
+    try {
+      for (const pair of schedule) {
+        const [owner, key] = pair.split(':');
+        const name = (shared ? `s${owner}-` : '') + `import-${key}`;
+        const old = bases.get(pair);
+        if (!old) {
+          const start = { kind: 'Snapshot' as const, layer: live, label: 'before', key: name + ':seal' };
+          const before = shared ? fs.handleShared(start).reply : fs.handle(start);
+          assert.ok(before.kind === 'Snapshotted');
+          if (shared) {
+            const fork = fs.handle({ kind: 'Fork', base: before.sealed, key: name + ':stage', label: 'staging shared import' });
+            assert.ok(fork.kind === 'Forked');
+            bases.set(pair, fork.opened);
+          } else {
+            const end = fs.handle({ kind: 'Snapshot', layer: before.opened, key: name + ':close', label: 'import' });
+            assert.ok(end.kind === 'Snapshotted');
+            bases.set(pair, end.sealed);
+            live = end.opened;
+          }
+        }
+        const base = bases.get(pair);
+        assert.ok(base);
+        if (shared) assert.deepEqual(fs.finishSharedImport(live, name, 'Publish'), { kind: 'Some', value: base });
+        else {
+          const pin = fs.handle({ kind: 'Fork', base, key: name + ':keep', label: 'kept as the base of fwa diff' });
+          assert.equal(pin.kind, 'Forked');
+        }
+        history.push(pair);
+        const pins = db.prepare(`SELECT b.public_id AS base FROM layers p LEFT JOIN layers b ON p.parent_id = b.id
+          WHERE p.sealed = 0 AND p.public_id <> ?`).all(live);
+        const actual = pins.map(row => {
+          const matched = [...bases].find(([, id]) => id === row['base']);
+          assert.ok(matched, 'unexpected writable fork');
+          return matched[0].split(':');
+        });
+        for (const member of shared ? ['1', '2'] : ['1']) {
+          const found = actual.filter(([who]) => who === member);
+          assert.ok(found.length <= 1, 'extra comparison fork');
+          checks.push({ history: [member, ...history].join(','), base: found[0]?.[1] ?? '-' });
+        }
+      }
+    } finally { db.close(); }
+  }
+  return checks;
+}
