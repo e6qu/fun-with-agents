@@ -97,7 +97,9 @@ export type FsRequest =
       readonly layer: LayerId;
       readonly path: WorkspacePath;
       readonly content: Payload;
-      readonly mode: WriteMode;
+      // Import sets executable status along with the bytes. Tool writes
+      // retain the existing file mode.
+      readonly mode: WriteMode | 'ImportRegular' | 'ImportExecutable';
       readonly protected: readonly ProtectedZone[];
       readonly guard: WriteGuard;
     }

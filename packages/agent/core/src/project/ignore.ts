@@ -134,26 +134,28 @@ export function isIgnored(rules: readonly IgnoreRule[], path: string, directory:
 
 /** One file of an import: its path relative to the directory imported, its size and the hash of its content. */
 export interface ManifestEntry {
+  /** Absent in older imports, which did not record executable status. */
+  readonly executable?: boolean;
   readonly path: string;
   readonly size: number;
   readonly hash: Sha256;
 }
 
-/** The hash summary of an import: one line per file, `<hash> <path>`, sorted by path. */
+/** The hash summary of an import: sorted by path. Prefix executable records with "x ". */
 export function manifestDigest(entries: readonly ManifestEntry[]): Sha256 {
-  const lines = [...entries].sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0)).map((entry) => `${entry.hash} ${entry.path}\n`);
+  const lines = [...entries].sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0)).map((entry) => `${entry.executable ? 'x ' : ''}${entry.hash} ${entry.path}\n`);
   return hashText(lines.join(''));
 }
 
 /** How two lists of files differ, by path: what is only in `now`, only in `then`, and in both with other content. */
 export function manifestChanges(then: readonly ManifestEntry[], now: readonly ManifestEntry[]): readonly string[] {
-  const before = new Map(then.map((entry) => [entry.path, entry.hash]));
-  const after = new Map(now.map((entry) => [entry.path, entry.hash]));
+  const before = new Map(then.map((entry) => [entry.path, entry]));
+  const after = new Map(now.map((entry) => [entry.path, entry]));
   const changed: string[] = [];
-  for (const [path, hash] of after) {
+  for (const [path, entry] of after) {
     const old = before.get(path);
     if (old === undefined) changed.push(`${path} (added)`);
-    else if (old !== hash) changed.push(`${path} (changed)`);
+    else if (old.hash !== entry.hash || (old.executable !== undefined && entry.executable !== undefined && old.executable !== entry.executable)) changed.push(`${path} (changed)`);
   }
   for (const path of before.keys()) if (!after.has(path)) changed.push(`${path} (removed)`);
   return changed.sort();

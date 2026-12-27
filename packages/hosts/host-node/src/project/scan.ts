@@ -32,7 +32,7 @@ export { hiddenPatterns } from '@fwa/core';
 const READ_PIECE = 1 << 20;
 
 /** The SHA-256 of a regular file, read in pieces, never following a link at its last part. */
-function hashFile(path: string): { readonly hash: Sha256; readonly size: number } {
+function hashFile(path: string): { readonly hash: Sha256; readonly size: number; readonly executable: boolean } {
   const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const hash = createHash('sha256');
@@ -46,7 +46,7 @@ function hashFile(path: string): { readonly hash: Sha256; readonly size: number 
     }
     const digest = hash.digest('hex');
     if (!Sha256.is(digest)) throw new Error('sha256 produced a malformed digest');
-    return { hash: digest, size };
+    return { hash: digest, size, executable: Boolean(fstatSync(descriptor).mode & 0o100) };
   } finally {
     closeSync(descriptor);
   }
@@ -139,10 +139,10 @@ export function scanDirectory(directory: string, limits: ImportLimits, hidden: r
       }
       if (stats.size > limits.maxFileBytes) return err(`${path} is ${stats.size} bytes, over project.import.maxFileBytes (${limits.maxFileBytes})`);
       if (entries.length + 1 > limits.maxFiles) return err(`the directory has more than project.import.maxFiles (${limits.maxFiles}) files to import`);
-      const { hash, size } = hashFile(full);
+      const { hash, size, executable } = hashFile(full);
       bytes += size;
       if (bytes > limits.maxTotalBytes) return err(`the files to import come to more than project.import.maxTotalBytes (${limits.maxTotalBytes}) bytes`);
-      entries.push({ path, size, hash });
+      entries.push({ path, size, hash, executable });
     }
     return ok(null);
   };
@@ -189,10 +189,11 @@ export function importLeavesOut(root: string, path: string): Option<string> {
 }
 
 /** One listed file's bytes, read now from under `root`, never through a link at its last part. */
-export function readListed(root: string, path: string): Uint8Array {
+export function readListed(root: string, path: string, executable?: boolean): Uint8Array {
   const descriptor = openSync(join(root, ...path.split('/')), constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
-    const size = fstatSync(descriptor).size;
+    const { size, mode } = fstatSync(descriptor);
+    if (executable !== undefined && executable !== Boolean(mode & 0o100)) throw new Error('executable status changed since scan');
     const bytes = Buffer.alloc(size);
     let offset = 0;
     while (offset < size) {

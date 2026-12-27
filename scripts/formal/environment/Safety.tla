@@ -4,6 +4,7 @@ EXTENDS Recovery
 Atomicity ==
   /\ s.other = s.peer
   /\ s.first = s.last
+  /\ s.runnable = s.first
   /\ s.first = IF s.peer = 0 /\ s.op = 1 THEN 1 ELSE 0
 Response == s.accepted = s.first
 ====

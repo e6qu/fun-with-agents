@@ -1201,7 +1201,8 @@ Decided where the owner did not answer; each is easy to change.
 
 - A rewind or import is refused while the root is in a turn, waits on a hook, or has subagents or
   workflows running; nothing is cancelled for it.
-- Executable bits are not imported; a patch gives every file 100644.
+- Import and export track Git's executable flag. Older imports have no flag in the manifest.
+  Directory export preserves existing permissions for those files. Reimport to track mode changes.
 - An import into a shared tree tells only the importing session; a rewind tells all.
 - Turns are numbered as the agent counts user turns; a log from when only snapshotted turns were
   numbered, with a bound stop before a snapshot, numbers later turns one higher.

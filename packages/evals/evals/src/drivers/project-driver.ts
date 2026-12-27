@@ -15,14 +15,14 @@ import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { none } from '@fwa/core';
 import type { FsReply, FsRequest } from '@fwa/core';
-import { hiddenPatterns, openNodeSession, readListed, scanDirectory, silentTelemetry } from '@fwa/host-node';
+import { exportGuard, exportTo, hiddenPatterns, openNodeSession, readListed, scanDirectory, silentTelemetry } from '@fwa/host-node';
 import { hostUnderTest } from '@fwa/host-node/testing';
 import { MAIN_AGENT } from '@fwa/runtime';
 import { isScript, scriptedProvider } from '../scripted/scripted.ts';
 
 const [directory, configFile, scriptFile, action, argument, dieAt] = process.argv.slice(2);
-if (directory === undefined || configFile === undefined || scriptFile === undefined || argument === undefined || dieAt === undefined || (action !== 'import' && action !== 'rewind')) {
-  throw new Error('usage: project-driver <directory> <config file> <script file> import <host directory>|rewind <turn> <die-at>');
+if (directory === undefined || configFile === undefined || scriptFile === undefined || argument === undefined || dieAt === undefined || (action !== 'import' && action !== 'rewind' && action !== 'export')) {
+  throw new Error('usage: project-driver <directory> <config file> <script file> import|export <host directory>|rewind <turn> <die-at>');
 }
 const script: unknown = JSON.parse(readFileSync(scriptFile, 'utf8'));
 if (!isScript(script)) throw new Error('the script file does not hold a list of replies');
@@ -77,6 +77,16 @@ if (action === 'import') {
     return readListed(root, path);
   } });
   if (!imported.ok) throw new Error(imported.error);
+} else if (action === 'export') {
+  const project = opened.session.project;
+  const record = project.recordExportScratch.bind(project);
+  let files = 0;
+  project.recordExportScratch = (root, value) => {
+    record(root, value);
+    if (value) reached(`export:staging:${++files}`);
+  };
+  const result = await exportTo(project, argument, opened.config.project.import, exportGuard(opened.config.project.protectedPaths));
+  if (!result.ok) throw new Error(result.error);
 } else {
   const rewound = await opened.session.project.rewind(Number(argument));
   if (!rewound.ok) throw new Error(rewound.error);

@@ -6,13 +6,13 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { WorkspacePath, textPayload } from '@fwa/core';
 import type { WorkspaceMove } from '@fwa/core';
-import { exportGuard, exportPatch, exportTo, hiddenPatterns, readListed, scanDirectory } from '@fwa/host-node';
+import { exportGuard, exportPatch, exportTo, hiddenPatterns, openSqliteStore, readListed, scanDirectory } from '@fwa/host-node';
 import type { ImportLimits, Scan } from '@fwa/host-node';
 import { agentProcess, letGoOfSessionDirectory } from '@fwa/host-node/testing';
 import { ClientService, NoticeFanout, describeConfigError, parseConfig } from '@fwa/runtime';
@@ -55,7 +55,7 @@ function scanned(directory: string, limits: ImportLimits = LIMITS): Scan {
 
 async function importInto(opened: Opened, directory: string): Promise<Scan> {
   const scan = scanned(directory);
-  const imported = await opened.session.project.importFiles({ source: scan.root, entries: scan.entries, digest: scan.digest, bytes: scan.bytes, read: async (path) => readListed(scan.root, path) });
+  const imported = await opened.session.project.importFiles({ source: scan.root, entries: scan.entries, digest: scan.digest, bytes: scan.bytes, read: async (path, executable) => readListed(scan.root, path, executable) });
   if (!imported.ok) throw new Error(imported.error);
   return scan;
 }
@@ -639,7 +639,7 @@ test('PJ6: a rewind is refused while a turn is running, and while a subagent of 
 const projectDriver = fileURLToPath(new URL('../src/drivers/project-driver.ts', import.meta.url));
 
 /** Runs a move in another process on the session in `directory` until that process kills itself at `dieAt`. */
-function moveUntilKilled(directory: string, script: readonly ScriptedReply[], action: 'import' | 'rewind', argument: string, dieAt: string): Promise<string[]> {
+function moveUntilKilled(directory: string, script: readonly ScriptedReply[], action: 'import' | 'rewind' | 'export', argument: string, dieAt: string): Promise<string[]> {
   const configFile = join(directory, 'config.json');
   const scriptFile = join(directory, 'script.json');
   writeFileSync(configFile, config);
@@ -837,3 +837,182 @@ for (const mode of ['interrupted', 'completed']) {
     } finally { await next.workspace.terminate(); }
   });
 }
+
+test('PJ1: executable changes survive patch and directory export, including mode-only binary changes', async () => {
+  const parent = tempDirectory('export-modes');
+  const source = join(parent, 'repo');
+  const copy = join(parent, 'copy');
+  const patch = join(parent, 'modes.patch');
+  const script = '#!/bin/sh\necho ok\n';
+  write(source, 'build', script);
+  write(source, 'binary', 'x\0y');
+  chmodSync(join(source, 'build'), 0o700);
+  chmodSync(join(source, 'binary'), 0o600);
+  const listed = scanned(source);
+  const build = listed.entries.find(entry => entry.path === 'build');
+  assert.equal(build?.executable, true);
+  chmodSync(join(source, 'build'), 0o600);
+  assert.throws(() => readListed(source, 'build', build.executable), /executable status changed/);
+  assert.notEqual(scanned(source).digest, listed.digest);
+  chmodSync(join(source, 'build'), 0o700);
+  cpSync(source, copy, { recursive: true });
+  const opened = await open(join(parent, 'session'), config, scriptedProvider('anthropic', []).provider);
+  try {
+    await importInto(opened, source);
+    const layer = mainState(opened).layer;
+    const project = opened.session.project;
+    for (const [file, content, executable] of [['build', script, false], ['binary', 'x\0y', true], ['added', script, true]] as const) {
+      const result = await opened.workspace.fs({ kind: 'Write', layer, path: workspacePath('/workspace/' + file), content: textPayload(content),
+        mode: executable ? 'ImportExecutable' : 'ImportRegular', guard: { kind: 'Unguarded' }, protected: [] });
+      assert.equal(result.kind, 'Written');
+    }
+    const base = project.importBase();
+    assert.ok(base.ok);
+    const diff = await project.unified(layer, base.value.move.sealed);
+    assert.ok(diff.ok);
+    assert.match(diff.value, /old mode 100755\nnew mode 100644/);
+    assert.match(diff.value, /old mode 100644\nnew mode 100755/);
+    assert.doesNotMatch(diff.value, /Binary files .* differ/);
+    assert.ok((await exportPatch(project, patch, GUARD)).ok);
+    git(copy, 'apply', '--check', patch);
+    git(copy, 'apply', patch);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const saved = await exportTo(project, source, LIMITS, GUARD);
+      assert.ok(saved.ok, JSON.stringify(saved));
+      for (const dir of [source, copy]) {
+        assert.equal(lstatSync(join(dir, 'build')).mode & 0o100, 0);
+        assert.equal(lstatSync(join(dir, 'binary')).mode & 0o100, 0o100);
+        assert.equal(lstatSync(join(dir, 'added')).mode & 0o100, 0o100);
+      }
+      assert.equal(lstatSync(join(source, 'binary')).mode & 0o777, 0o700);
+      assert.equal(lstatSync(join(source, 'build')).mode & 0o777, 0o600);
+    }
+  } finally { await opened.workspace.terminate(); }
+});
+
+test('PJ1: a change after export planning publishes neither a partial checkout nor a stale patch', async () => {
+  const parent = tempDirectory('export-drift');
+  const source = join(parent, 'repo');
+  const patch = join(parent, 'changes.patch');
+  write(source, 'z', 'original');
+  write(parent, 'changes.patch', 'previous patch');
+  const opened = await open(join(parent, 'session'), config, scriptedProvider('anthropic', []).provider);
+  try {
+    await importInto(opened, source);
+    const layer = mainState(opened).layer;
+    const project = opened.session.project;
+    const save = async (path: string, value: string) => {
+      const result = await opened.workspace.fs({ kind: 'Write', layer, path: workspacePath('/workspace/' + path), content: textPayload(value),
+        mode: 'CreateOrOverwrite', guard: { kind: 'Unguarded' }, protected: [] });
+      assert.equal(result.kind, 'Written');
+    };
+    await save('a', 'first');
+    await save('z', 'last');
+    const each = project.eachPair.bind(project);
+    let change = async () => save('z', 'peer');
+    project.eachPair = async (...args) => {
+      const result = await each(...args);
+      await change();
+      return result;
+    };
+    const stale = await exportTo(project, source, LIMITS, GUARD);
+    assert.ok(!stale.ok && /workspace changed/.test(stale.error));
+    assert.deepEqual(readdirSync(source), ['z']);
+    assert.equal(readFileSync(join(source, 'z'), 'utf8'), 'original');
+    change = async () => save('z', 'another edit');
+    const patchResult = await exportPatch(project, patch, GUARD);
+    assert.ok(!patchResult.ok && /workspace changed/.test(patchResult.error));
+    assert.equal(readFileSync(patch, 'utf8'), 'previous patch');
+    let pass = 0;
+    change = async () => { if (++pass === 2) chmodSync(join(source, 'z'), 0o700); };
+    const local = await exportTo(project, source, LIMITS, GUARD);
+    assert.ok(!local.ok && /changed during export/.test(local.error));
+    assert.deepEqual(readdirSync(source), ['z']);
+    assert.equal(readFileSync(join(source, 'z'), 'utf8'), 'original');
+
+    chmodSync(join(source, 'z'), 0o644);
+    const record = project.recordExportScratch.bind(project);
+    project.recordExportScratch = (root, value) => {
+      record(root, value);
+      if (value) write(source, 'a', 'local edit');
+    };
+    const racing = await exportTo(project, source, LIMITS, GUARD);
+    assert.ok(!racing.ok && /changed during export/.test(racing.error));
+    assert.equal(readFileSync(join(source, 'a'), 'utf8'), 'local edit');
+    assert.equal(readFileSync(join(source, 'z'), 'utf8'), 'original');
+  } finally { await opened.workspace.terminate(); }
+});
+
+test('PJ1: retry after a kill during the second replacement preserves a completed executable and unrelated files', async () => {
+  const directory = tempDirectory('export-retry');
+  const source = join(directory, 'repo');
+  write(source, 'first', 'old');
+  write(source, 'second', 'old');
+  write(source, '.fwa-export-unrelated', 'user');
+  const first = await open(directory, config, scriptedProvider('anthropic', []).provider);
+  try {
+    await importInto(first, source);
+    for (const name of ['first', 'second']) {
+      const result = await first.workspace.fs({ kind: 'Write', layer: mainState(first).layer, path: workspacePath('/workspace/' + name),
+        mode: 'ImportExecutable', content: textPayload('new'), guard: { kind: 'Unguarded' }, protected: [] });
+      assert.equal(result.kind, 'Written');
+    }
+  } finally {
+    await first.workspace.terminate();
+    letGoOfSessionDirectory(directory);
+  }
+  await moveUntilKilled(directory, [], 'export', source, 'export:staging:2');
+  assert.equal(readFileSync(join(source, 'first'), 'utf8'), 'new');
+  assert.equal(readFileSync(join(source, 'second'), 'utf8'), 'old');
+  const completed = lstatSync(join(source, 'first')).ino;
+  const staged = readdirSync(source).find(file => /^\.fwa-export-[a-f0-9-]{36}$/.test(file));
+  assert.ok(staged);
+  const resumed = await open(directory, config, scriptedProvider('anthropic', []).provider);
+  try {
+    await resumed.session.settled();
+    const pending = join(source, staged);
+    const held = join(directory, 'pending');
+    renameSync(pending, held);
+    write(source, staged, 'a different file');
+    const changed = await exportTo(resumed.session.project, source, LIMITS, GUARD);
+    assert.ok(!changed.ok && /left untouched/.test(changed.error));
+    assert.equal(readFileSync(pending, 'utf8'), 'a different file');
+    renameSync(pending, join(directory, 'unrelated'));
+    renameSync(held, pending);
+    const saved = await exportTo(resumed.session.project, source, LIMITS, GUARD);
+    assert.ok(saved.ok, JSON.stringify(saved));
+    assert.equal(existsSync(join(source, staged)), false);
+    assert.equal(lstatSync(join(source, 'first')).ino, completed);
+    assert.equal(readFileSync(join(source, '.fwa-export-unrelated'), 'utf8'), 'user');
+    for (const name of ['first', 'second']) {
+      assert.equal(readFileSync(join(source, name), 'utf8'), 'new');
+      assert.equal(lstatSync(join(source, name)).mode & 0o100, 0o100);
+    }
+  } finally { await resumed.workspace.terminate(); }
+});
+
+test('PJ1: a legacy import without executable flags keeps existing host permissions on export', async () => {
+  const directory = tempDirectory('export-legacy');
+  const source = join(directory, 'repo');
+  write(source, 'build', 'old');
+  chmodSync(join(source, 'build'), 0o600);
+  const opened = await open(directory, config, scriptedProvider('anthropic', []).provider);
+  try {
+    const scan = await importInto(opened, source);
+    const project = opened.session.project;
+    const base = project.importBase();
+    assert.ok(base.ok);
+    const store = openSqliteStore(join(directory, 'session.sqlite'));
+    store.setValue('import-manifest:' + base.value.move.id, JSON.stringify(scan.entries.map(({ path, hash, size }) => ({ path, hash, size }))));
+    chmodSync(join(source, 'build'), 0o700);
+    const result = await opened.workspace.fs({ kind: 'Write', layer: mainState(opened).layer, path: workspacePath('/workspace/build'),
+      mode: 'CreateOrOverwrite', content: textPayload('new'), guard: { kind: 'Unguarded' }, protected: [] });
+    assert.equal(result.kind, 'Written');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const saved = await exportTo(project, source, LIMITS, GUARD);
+      assert.ok(saved.ok, JSON.stringify(saved));
+      assert.equal(readFileSync(join(source, 'build'), 'utf8'), 'new');
+      assert.equal(lstatSync(join(source, 'build')).mode & 0o777, 0o700);
+    }
+  } finally { await opened.workspace.terminate(); }
+});
