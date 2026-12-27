@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { checkLean } from './check-lean.ts';
 import { observeCancellations } from './cancel/observe.ts';
-import { observeImports } from './imports/observe.ts';
+import { observeImports, observePins } from './imports/observe.ts';
 import { observeHalts } from './halt/observe.ts';
 import { observeModels } from './model/observe.ts';
 import { observeReplicas } from './replica/observe.ts';
@@ -27,9 +27,10 @@ const cancellations = await observeCancellations(work, verbose);
 
 function toolsJar() {
   const version = '1.8.0';
-  const expected = 'b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7';
+  // Release asset 949717512, built from 52a6ba2d8259ab43c365cc525d4f36e4da2986c9.
+  const expected = '660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8';
   const cache = resolve(source, '../../.toolchains');
-  const jar = join(cache, `tla2tools-${version}.jar`);
+  const jar = join(cache, `tla2tools-${version}-${expected}.jar`);
   const bytes = existsSync(jar) ? readFileSync(jar) : execFileSync('curl', [
     '-fsSL', '--retry', '3', `https://github.com/tlaplus/tlaplus/releases/download/v${version}/tla2tools.jar`,
   ], { maxBuffer: 8 * 1024 * 1024 });
@@ -144,11 +145,14 @@ function checkReplicas(jar: string) {
 }
 
 function checkImports(jar: string) {
-  const { reject } = tlc(jar, 'imports', imports, 'Visibility Durability', 8);
+  const { reject } = tlc(jar, 'imports', imports, 'Visibility Durability', 22);
   reject('!.last = 1', '!.last = 0', 'Visibility');
   reject('x.other = 1', 'x.other = 2', 'Visibility');
   reject('!.draft = 0', '!.draft = 0, !.other = 0', 'Visibility');
   reject('!.receipt = 1', '!.receipt = 0', 'Durability');
+  reject('!.returned = x.receipt', '!.returned = 0', 'Durability');
+  reject('x.blocked = 1 THEN y', 'x.blocked = 2 THEN y', 'Visibility');
+  reject('!.copied = @ + 1', '!.copied = @', 'Visibility');
   reject('!.pins = @ + 1', '!.pins = @ + 2', 'Durability');
 }
 
@@ -169,7 +173,7 @@ function checkCancellation(jar: string) {
   reject('!.stop = 1, !.result = 2', '!.stop = 1, !.result = 0', 'Completion');
 }
 
-checkLean(work, windows, writes, halts.prefixes, models.charges);
+checkLean(work, windows, writes, halts.prefixes, models.charges, observePins(work));
 const jar = toolsJar();
 checkWrites(jar);
 checkHalts(jar);

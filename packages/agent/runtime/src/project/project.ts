@@ -397,7 +397,10 @@ export class Project {
       // At the depth cap a fork point can prevent the initial snapshot.
       // Its transaction rolled back, so the agent still has its writable layer.
       if (reply.error.kind !== 'LayerHasChildren') throw new Error(`sealing the workspace failed: ${describeFsError(reply.error)}`);
-      this.record({ kind: 'None' });
+      this.host.store.transaction(() => {
+        if (id.startsWith('import-')) this.host.store.setValue(manifestKey(id), manifestCodec.encode([]));
+        this.record({ kind: 'None' });
+      });
       return err(`sealing the workspace failed: ${describeFsError(reply.error)}`);
     }
     if (reply.kind !== 'Snapshotted') throw new Error(`the workspace answered a snapshot with ${reply.kind}`);
@@ -527,9 +530,12 @@ export class Project {
   private async abandon(intent: Extract<MoveIntent, { readonly kind: 'Import' }>, before: LayerId, opened: LayerId, detail: string): Promise<void> {
     let layer = opened;
     if (opened !== intent.layer) {
-      const restored = await this.moveTo(intent.id, opened, intent.layer, before);
-      if (!restored.ok) throw new Error(restored.error);
-      layer = restored.value;
+      // A private draft is the only layer above this snapshot. Remove
+      // its partial files as we restore. A pre-upgrade restart can still
+      // find a Forked receipt under this same key.
+      const restored = await this.ask({ kind: 'Rewind', layer: opened, to: before, key: `${intent.id}:back` }, 'discarding the import');
+      if (restored.kind !== 'Rewound' && restored.kind !== 'Forked') throw new Error('unexpected import rollback reply');
+      layer = restored.opened;
     } else if (intent.step === 'Staging') await this.finishShared(opened, intent.id, 'Discard');
     else {
       // A legacy in-place import has no per-write provenance. A rewind
@@ -542,6 +548,7 @@ export class Project {
   /** The message that tells the agent, and the end of the record, in one transaction. */
   private tell(move: WorkspaceMove): void {
     this.host.store.transaction(() => {
+      if (move.kind === 'ImportAbandoned') this.host.store.setValue(manifestKey(move.id), manifestCodec.encode([]));
       this.host.post({ kind: 'WorkspaceMoved', at: this.host.timers.now(), move });
       this.record({ kind: 'None' });
     });

@@ -407,3 +407,63 @@ test('a rewind of a shared working tree restores it under its own id although an
   write(tree, '/after.txt', 'after');
   assert.ok(exists(tree, '/after.txt'));
 });
+
+test('reopen indexes legacy import pins once, preserves used forks, and frees space for another snapshot', () => {
+  const file = freshDatabase();
+  const store = openNodeBlockStore(file);
+  const settings = options(store);
+  const { fs, root } = WorkspaceFs.create(settings);
+  const pins: LayerId[] = [];
+  let live = root;
+  for (const seq of [2, 9, 10]) {
+    // Reproduce pre-index records. The old implementation accumulated every fork.
+    store.exec("DELETE FROM meta WHERE key LIKE 'import_pin%'");
+    store.commit();
+    const id = `import-${seq}`;
+    const closed = fs.handle({ kind: 'Snapshot', layer: live, label: 'import', key: id + ':close' });
+    assert.ok(closed.kind === 'Snapshotted');
+    const fork = fs.handle({ kind: 'Fork', base: closed.sealed, label: 'kept as the base of fwa diff', key: id + ':keep' });
+    assert.ok(fork.kind === 'Forked');
+    pins.push(fork.opened);
+    live = closed.opened;
+  }
+  store.exec("DELETE FROM meta WHERE key LIKE 'import_pin%'");
+  store.commit();
+  const written = fs.handle({ kind: 'Write', layer: pins[0]!, path: path('/saved'), content: textPayload('keep'),
+    mode: 'Create', protected: [], guard: { kind: 'Unguarded' } });
+  assert.equal(written.kind, 'Written');
+  const smaller = { ...settings, maxLayerDepth: 4 };
+  for (let i = 0; i < 2; i++) {
+    const reopened = WorkspaceFs.open({ ...smaller, store: openNodeBlockStore(file) });
+    assert.deepEqual(new Set(reopened.layers().filter(row => !row.sealed).map(row => row.id)), new Set([pins[0], live, pins[2]]));
+    assert.equal(reopened.handle({ kind: 'Stat', layer: pins[0]!, path: path('/saved') }).kind, 'Statted');
+    const next = reopened.handle({ kind: 'Snapshot', layer: live, label: 'next', key: 'next' + i });
+    assert.ok(next.kind === 'Snapshotted');
+    live = next.opened;
+  }
+});
+
+test('legacy shared pins survive a restart and rotate independently for each member', () => {
+  const file = freshDatabase();
+  const settings = options(openNodeBlockStore(file));
+  const created = WorkspaceFs.create(settings);
+  const tree = created.root;
+  let fs = created.fs;
+  const publish = (id: string) => {
+    const start = fs.handleShared({ kind: 'Snapshot', layer: tree, key: id + ':seal', label: 'before' }).reply;
+    assert.ok(start.kind === 'Snapshotted');
+    const stage = fs.handle({ kind: 'Fork', base: start.sealed, key: id + ':stage', label: 'staging shared import' });
+    assert.ok(stage.kind === 'Forked');
+    const result = fs.finishSharedImport(tree, id, 'Publish');
+    assert.ok(result.kind === 'Some');
+    return result.value;
+  };
+  publish('s1-import-1');
+  const other = publish('s2-import-1');
+  settings.store.exec("DELETE FROM meta WHERE key LIKE 'import_pin%'");
+  settings.store.commit();
+  fs = WorkspaceFs.open({ ...settings, store: openNodeBlockStore(file) });
+  const latest = publish('s1-import-2');
+  const pins = fs.layers().filter(row => !row.sealed && row.id !== tree);
+  assert.deepEqual(pins.map(row => row.parent), [other, latest].map(value => ({ kind: 'Some', value })));
+});

@@ -1,5 +1,5 @@
 -- Required semantics, compiled before any candidate algorithms or proofs.
--- This file cannot call retain or acceptNotice.
+-- This file cannot call the candidate algorithms.
 -- K8. A checkpoint carries the complete replacement state, including the
 -- updated sequence and reset counter. An ordinary event may read any field.
 set_option warningAsError true
@@ -63,3 +63,19 @@ def firstReceipt : List (Option Nat) → Option Nat
 def balance : Option Nat → Bool × Nat
   | none => (true, 0)
   | some cost => (false, cost)
+
+-- 30.1. Successful publication requests, newest first. A repeat of the
+-- same (member, import) has its original position, even after another
+-- successful publication. Search the input history, ignoring any retry.
+abbrev Publication := Nat × Nat
+
+def previously (owner key : Nat) : List Publication → Bool
+  | [] => false
+  | p :: earlier =>
+    if p.1 == owner && p.2 == key then true else previously owner key earlier
+
+def comparisonBase (owner : Nat) : List Publication → Option Nat
+  | [] => none
+  | p :: earlier =>
+    if p.1 == owner && !(previously owner p.2 earlier) then some p.2
+    else comparisonBase owner earlier

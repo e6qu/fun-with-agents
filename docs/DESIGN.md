@@ -4652,8 +4652,10 @@ its own. `run --events jsonl` has `run`'s signals.
   marker determines whether to finish or discard. The message to the agent and
   the end of the move record commit together.
 - **Private imports.** Copy into the newly opened layer. Seal the finished
-  import and keep it with a fork of its own for diff and export. A failed
-  import forks the snapshot from before the copy.
+  import and keep it with a fork of its own for diff and export. On failure,
+  a keyed rewind drops the private draft and opens a clean layer on the
+  previous snapshot. If the reply is lost, the session reuses the recorded
+  layer. Recovery also accepts a recorded fork from an older rollback.
 - **Shared imports.** The broker scopes the keys to the importing member.
   Copy into a separate fork of the snapshot from before the import. The live
   tree must still be the untouched writable child of that snapshot when
@@ -4663,6 +4665,15 @@ its own. `run --events jsonl` has `run`'s signals.
   layer, places the writable tree above it under its original ID, keeps a fork
   for diff and export, and records the result for replay. Replaying a lost
   response reads the original result, preserving later writes.
+- **Comparison bases.** The workspace keeps one empty retention fork per
+  session to hold its latest successful import. Creating a replacement and
+  releasing that session's old empty fork commit together. The old snapshot
+  stays available until normal compaction. A replay returns its recorded
+  answer without changing the current base. On upgrade, paired import
+  receipts identify legacy forks in event sequence order. Ambiguous forks,
+  forks with files or children, and other sessions' current bases stay put.
+  If active forks leave no room at the configured depth, a snapshot can
+  still be refused. An unsuccessful copy cannot advance the comparison base.
 - `fwa diff` shows the changes under the working directory since the latest import as a
   unified diff; `--stat` gives git's summary. Binary files are named, not shown.
 - `fwa export --patch <file>` writes a patch `git apply` accepts: text as unified diffs,

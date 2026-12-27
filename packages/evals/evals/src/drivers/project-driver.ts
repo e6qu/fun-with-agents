@@ -72,7 +72,10 @@ if (action === 'import') {
   const scan = scanDirectory(argument, opened.config.project.import, hiddenPatterns(opened.config.project.protectedPaths));
   if (!scan.ok) throw new Error(scan.error);
   const { root } = scan.value;
-  const imported = await opened.session.project.importFiles({ ...scan.value, source: root, read: async (path) => readListed(root, path) });
+  const imported = await opened.session.project.importFiles({ ...scan.value, source: root, read: async (path) => {
+    if (dieAt === 'after:Rewind:1' && path === scan.value.entries[1]?.path) throw new Error('interrupted copy');
+    return readListed(root, path);
+  } });
   if (!imported.ok) throw new Error(imported.error);
 } else {
   const rewound = await opened.session.project.rewind(Number(argument));

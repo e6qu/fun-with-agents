@@ -480,6 +480,40 @@ const scenarios: { readonly [name: string]: () => Promise<void> } = {
     }
   },
 
+  bases: async () => {
+    const shallow = config.replace(/"maxLayerDepth":\s*16/, '"maxLayerDepth":4');
+    const shared = await namedSandbox('bases', shallow);
+    const openMember = () => openIn(shared.sandbox, join(place('member'), 'session'), scriptedProvider('anthropic', []).provider, shallow);
+    const a = await openMember();
+    const b = await openMember();
+    const source = place('copies');
+    const copy = async (member: NodeSession, value: string) => {
+      writeFileSync(join(source, 'file.txt'), value + '\n');
+      const scan = scanDirectory(source, member.config.project.import, hiddenPatterns(member.config.project.protectedPaths));
+      assert.ok(scan.ok);
+      const result = await member.session.project.importFiles({ ...scan.value, source, read: async path => readListedFile(source, path) });
+      if (!result.ok) throw new Error(result.error);
+      return result.value;
+    };
+    try {
+      const first = await copy(a, 'original');
+      const old = await copy(b, 'other');
+      const tree = first.layer;
+      for (let i = 0; i < 6; i++) {
+        const next = await copy(b, `version ${i}`);
+        // A delayed retry of the old publication must never restore its pin.
+        assert.deepEqual(await b.workspace.finishSharedImport(tree, old.id, 'Publish'), some(old.sealed));
+        const diff = await a.session.project.unified(tree, first.sealed);
+        assert.ok(diff.ok);
+        assert.match(diff.value, new RegExp(`-original\\n\\+version ${i}`));
+        assert.deepEqual(await b.session.project.unified(tree, next.sealed), { ok: true, value: '' });
+      }
+    } finally {
+      await a.workspace.terminate();
+      await b.workspace.terminate();
+    }
+  },
+
   strict: async () => {
     const shared = await namedSandbox('strict');
     const ownDirectory = join(place('strict-own'), 'session');

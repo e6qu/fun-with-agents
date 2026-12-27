@@ -41,3 +41,5 @@ test('PJ1, PJ6: an import into a session in a named sandbox fills the shared tre
 test('a session is allocated once: one made with a sandbox of its own, or in another sandbox, or with other realm settings, is refused by name (section 28)', () => scenario('strict', ['strict', 'missing']));
 
 test('PJ1: a failed shared import never exposes partial files or rolls back another member', () => scenario('isolated', ['isolated']));
+
+test('PJ1: replacing an import base keeps the other session diff available', () => scenario('bases', ['bases']));
