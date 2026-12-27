@@ -11,6 +11,15 @@ specify them. [HARNESS.md](HARNESS.md) says how the parts fit together, and
 alias fwa='node packages/hosts/host-node/src/cli/cli.ts'
 ```
 
+## Choosing a workspace and shell
+
+Use `--workspace NAME --workspaces DIR` to share files. Give each conversation
+a separate `--session` under `--dir`. On Node choose `--environment sandbox`,
+`--environment docker:IMAGE` or a profile file. The
+[workspace walkthrough](SANDBOXES.md#workspaces-and-environments) shows how
+to create, inspect, reopen and stop a workspace and switch toolchains by
+starting another conversation.
+
 ## Setting policy
 
 The agent always works unattended, including in `chat`. There is no approval switch. Each call

@@ -9,7 +9,7 @@
 // the next request starts a fresh realm on the same database.
 
 import { formatTraceparent, none, octetPayload, some } from '@fwa/core';
-import type { ExecRequest, FsReply, FsRequest, HostCallResult, LayerId, Option, TraceContext, WheelUnpackReply, WorkspacePath } from '@fwa/core';
+import type { EntryInfo, ExecRequest, FsReply, FsRequest, HostCallResult, LayerId, Option, TraceContext, WheelUnpackReply, WorkspacePath } from '@fwa/core';
 import { correlation } from '../observability/observer.ts';
 import type { Observer } from '../observability/observer.ts';
 import { parseJson } from '@fwa/codec';
@@ -46,7 +46,14 @@ export interface RealmLink {
 /** Starts a realm, confined as section 11 requires on this host. */
 export type StartRealm = (events: RealmLinkEvents) => RealmLink;
 
+export interface ShellEnvironment {
+  readonly run: (client: RealmClient, request: ExecRequest, watch?: ExecWatch) => Promise<ProcessResult>;
+  readonly cancel: (execution: ExecRequest['execution']) => void;
+  readonly stop: () => void;
+}
+
 export interface RealmClientOptions {
+  readonly shell?: ShellEnvironment;
   readonly start: StartRealm;
   /** Time for a new link to report Ready. Defaults to two minutes, including workspace restore. */
   readonly readyTimeoutMs?: number;
@@ -277,6 +284,12 @@ export class RealmClient implements Workspace {
     throw new Error(reply.kind === 'Fault' ? reply.detail : 'unexpected shared import reply');
   }
 
+  async applyEnvironment(layer: LayerId, root: WorkspacePath, before: readonly EntryInfo[], edits: readonly FsRequest[], executables: readonly WorkspacePath[] = []): Promise<FsReply> {
+    const reply = await this.request({ kind: 'ApplyEnvironment', layer, root, before, edits, executables });
+    if (reply.kind === 'FsDone') return reply.reply;
+    throw new Error(reply.kind === 'Fault' ? reply.detail : 'unexpected environment reply');
+  }
+
   async fs(request: FsRequest): Promise<FsReply> {
     const reply = await this.request({ kind: 'Fs', request });
     if (reply.kind === 'FsDone') return reply.reply;
@@ -284,6 +297,7 @@ export class RealmClient implements Workspace {
   }
 
   async exec(request: ExecRequest, onHostCall: (call: HostCallRequest) => void, watch?: ExecWatch): Promise<ProcessResult> {
+    if (this.options.shell && !watch?.builtinShell && request.program.kind === 'Shell') return this.options.shell.run(this, request, watch);
     const empty = new Uint8Array(0);
     // The hard limit: kill the realm (7.1). It counts from when the program starts to run, not from
     // when it was asked for: programs run one at a time, and one that waits its turn is not running.
@@ -394,6 +408,7 @@ export class RealmClient implements Workspace {
    * as at the hard limit, and programs waiting in it fail as they do then.
    */
   kill(execution: ExecRequest['execution'], mode: KillMode): void {
+    this.options.shell?.cancel(execution);
     const run = this.runs.get(execution);
     if (!run || run.cancelled || run.hardStop) return;
     if (!run.realm) {
@@ -438,6 +453,7 @@ export class RealmClient implements Workspace {
   async terminate(): Promise<void> {
     // Cancel work waiting for the old slot as well as a replacement still
     // loading its files. A later request can explicitly wake the client.
+    this.options.shell?.stop();
     this.stops++;
     const waking = this.waking;
     const realm = this.opening ?? this.realm;

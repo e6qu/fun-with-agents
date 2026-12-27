@@ -21,6 +21,7 @@ import type { FromSandbox, ToSandbox } from './sandbox-protocol.ts';
 
 /** A named sandbox as a command names it: the directory sandboxes are in, and its name there. */
 export interface NamedSandbox {
+  readonly autoStart?: boolean;
   readonly sandboxes: string;
   readonly name: string;
 }

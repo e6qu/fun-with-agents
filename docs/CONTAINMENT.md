@@ -5,7 +5,8 @@ For whoever writes a configuration and runs the agent. The agent never asks befo
 the whole of the protection. [Section 11](DESIGN.md#11-security-model) of the design gives the
 detail; the [security review](SECURITY-REVIEW.md) says how it was attacked and what was found.
 
-Two processes are kept apart:
+An operator can opt into a [Docker shell](#docker-shell) on Node. The
+following table describes the default built-in environment.
 
 | Process | The agent's process | The realm (the sandbox) |
 |---|---|---|
@@ -170,3 +171,29 @@ has its own authenticated channel, scratch directory and SQLite reader. Trust
 the operator with workspace contents and execution integrity. A worker does
 not need model credentials. Use the [deployment guidance](SANDBOXES.md) for
 TLS, key separation, quotas, placement and the remote commit boundary.
+
+## Docker shell
+
+The [optional Docker environment](SANDBOXES.md#workspaces-and-environments)
+extends the trusted computing base to the Docker CLI, its configuration,
+the daemon, Linux container isolation and the chosen image. Use a dedicated
+trusted engine and an image free of secrets. A remote Docker context sends
+commands and readable project data to that daemon. The command appears in
+container arguments. Keep credentials out of commands and image metadata.
+
+The host resolves an installed Linux image once per session open. It starts
+a [disposable container](https://docs.docker.com/reference/cli/docker/container/run/)
+as UID and GID 65534 with a read-only root, dropped capabilities, no new
+privileges, no health check, one CPU, a memory limit and at most 128 processes.
+[Network mode none](https://docs.docker.com/engine/network/drivers/none/)
+leaves loopback. The launcher clears both cases of the
+[Docker proxy variables](https://docs.docker.com/engine/cli/proxy/).
+The agent supplies no bind mount, daemon socket or model key. It uses
+[tmpfs](https://docs.docker.com/engine/storage/tmpfs/) for the working copy
+and scratch space. Container memory may be swapped by the underlying host.
+
+Policy filters the input tree and checks proposed changes before publication.
+The container can read its image and modify temporary copies of read-only
+files. A forbidden change prevents the whole batch from being saved.
+The realm's WebAssembly guarantees and `fwa sandbox verify` cover only the
+built-in executor. Container isolation depends on the operator's engine.

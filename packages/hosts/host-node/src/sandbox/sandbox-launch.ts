@@ -104,3 +104,22 @@ export async function startSandbox(host: RuntimeHost, sandbox: NamedSandbox, how
     await new Promise((done) => setTimeout(done, 100));
   }
 }
+
+/** Two conversations may wake the same workspace at once. The broker's
+ * process lock decides which launch wins. Never create missing data. */
+export async function ensureWorkspace(host: RuntimeHost, sandbox: NamedSandbox): Promise<void> {
+  const paths = namedSandboxPaths(sandbox);
+  const unsafe = sandboxPlaceProblem(resolve(sandbox.sandboxes), paths.directory);
+  if (unsafe.kind === 'Some') throw new Error(unsafe.value);
+  if (!existsSync(paths.records)) throw new Error(`workspace "${sandbox.name}" does not exist, use fwa workspace create`);
+  if (await sandboxStatus(paths, 2000)) return;
+  try {
+    await startSandbox(host, sandbox, 'Detached');
+  } catch (error) {
+    for (let retry = 0; retry < 50 && processLockHeld(paths.lock); retry++) {
+      if (await sandboxStatus(paths, 2000)) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    throw error;
+  }
+}

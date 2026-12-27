@@ -11,6 +11,14 @@ package.
 On Node 26, from source, with a scripted model. "Deno" and "Chromium" mark where a part also runs
 there.
 
+### Workspaces and native tools
+
+[The Docker scenario](../packages/evals/evals/test-docker/environment.test.ts)
+runs two scripted conversations, checks native and built-in commands, shared
+files, separate histories, conflicts, cancellation, restart and export.
+[Workspace limits](SANDBOXES.md#what-the-docker-shell-saves) apply.
+Docker requires a Node host and a compatible Linux image.
+
 ### Private sandbox workers
 
 [The worker guide](SANDBOXES.md) covers Node placement, scaling and the cloud

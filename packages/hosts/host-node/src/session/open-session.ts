@@ -51,6 +51,8 @@ export interface NodeSessionOptions {
   readonly session: string;
   /** The configuration, as JSON text. Parsed once, here (19.2). */
   readonly configText: string;
+  /** Shell runtime chosen by the operator. Other tools keep their regular executors. */
+  readonly executionEnvironment?: { readonly kind: 'Sandbox' } | { readonly kind: 'Docker'; readonly image: string };
   /** Where secret values are read from, by the egress proxy alone (24.4). */
   readonly environment: { readonly [name: string]: string | undefined };
   /** The network transport under the egress proxy. Nothing else in the agent opens a connection (E1). */
@@ -104,6 +106,16 @@ export function openNodeSessionInSandbox(options: NodeSessionOptions, sandbox: N
   return openPlaced(options, { kind: 'Named', sandbox });
 }
 
+export interface NamedWorkspace {
+  readonly name: string;
+  readonly workspaces: string;
+}
+
+/** Start the workspace on demand. Session history stays in options.directory. */
+export function openNodeSessionInWorkspace(options: NodeSessionOptions, workspace: NamedWorkspace): Promise<NodeSession> {
+  return openNodeSessionInSandbox(options, { name: workspace.name, sandboxes: workspace.workspaces, autoStart: true });
+}
+
 /** Whether a session belongs in the sandbox that answered: it was made there, or is new and is made there now. */
 function bindTo(store: Store, sandbox: NamedSandbox, joined: Joined): Option<string> {
   const recorded = store.getValue(SANDBOX_KEY);
@@ -138,6 +150,12 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
   }
   const fleet = address === undefined ? undefined : await import('../sandbox/fleet/client.ts');
   const remote = address === undefined ? undefined : fleet?.transport(address, options.environment['FWA_SANDBOX_TOKEN']);
+  const selected = options.executionEnvironment ?? { kind: 'Sandbox' };
+  if (selected.kind === 'Docker' && (options.host.name !== 'node' || remote)) {
+    throw new Error('Docker environments need a local Node host without FWA_SANDBOX_URL');
+  }
+  const docker = selected.kind === 'Docker' ? await import('../sandbox/environment/docker.ts') : undefined;
+  const image = selected.kind === 'Docker' && docker ? await docker.inspectImage(selected.image) : undefined;
   const database = join(options.directory, 'workspace', 'workspace.sqlite');
   makePrivateDirectory(options.directory);
   holdSessionDirectory(options.directory);
@@ -166,6 +184,16 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
     // Said before the sandbox is asked anything, so a session that does not belong there is not made one of its members.
     throw new Error('this session was made with a sandbox of its own; open it without --sandbox');
   }
+  // Opening may replay a pending command. Bind its executor before any
+  // work resumes. Older sessions always used the built-in shell.
+  const environmentKey = 'shell-environment';
+  const recordedEnvironment = store.getValue(environmentKey);
+  const identity = image ?? 'sandbox';
+  if (recordedEnvironment.kind === 'Some' ? recordedEnvironment.value !== identity : established && image) {
+    throw new Error('session environment changed, reopen with the original --environment or start a new conversation');
+  }
+  const executor = docker && image ? { shell: docker.dockerShell(image, config.workingDirectory, store) } : {};
+  if (recordedEnvironment.kind === 'None') store.setValue(environmentKey, identity);
   // D31: the fact graph lives on the agent side, in its own database, never in the sandbox.
   const factStore = openNodeSqlStore(join(options.directory, 'facts.sqlite'));
   if (!factStore.ok) throw new Error(`the project memory could not be opened: ${factStore.error.kind}`);
@@ -193,7 +221,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
   const notices = named.kind === 'Some' ? some(new named.value.SandboxNotices()) : none;
   const tokens = named.kind === 'Some' ? some(new named.value.SandboxTokens(nodeTimers.now)) : none;
 
-  const openWorkspace = (prelude: () => string, log: Observer): Promise<OpenedRealm> => {
+  const openWorkspace = async (prelude: () => string, log: Observer): Promise<OpenedRealm> => {
     if (placement.kind === 'Own') {
       // Bind both local files and remote replicas to this session before
       // installing mounts. The session store survives a swapped workspace.
@@ -213,6 +241,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
         })).then(pin);
       }
       return NodeWorkspace.open({
+        ...executor,
         idleMs, capacity,
         host: options.host,
         realm: realmOptionsFor(database, {
@@ -229,8 +258,13 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
       }).then(pin);
     }
     const sandbox = placement.sandbox;
+    if (sandbox.autoStart && options.host.name === 'node') {
+      const { ensureWorkspace } = await import('../sandbox/sandbox-launch.ts');
+      await ensureWorkspace(options.host, sandbox);
+    }
     if (named.kind === 'None' || notices.kind === 'None' || tokens.kind === 'None') throw new Error('the sandbox client was not loaded');
     return RealmClient.open({
+      ...executor,
       start: named.value.sandboxRealmStarter({
         sandbox,
         directory: resolve(options.directory),
@@ -262,7 +296,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
       // In a named sandbox the other sessions' tokens are looked for too, and this one's are passed to them (E4.2).
       return tokens.kind === 'Some' ? tokens.value.through(proxy, recovered.handedOut) : proxy;
     },
-    profile: RUN_TIME_PROFILE,
+    profile: image ? { ...RUN_TIME_PROFILE, dockerImage: image } : RUN_TIME_PROFILE,
     programHooks: some((hooks) => processHookThread().runner(hooks, config.processKillGraceMs)),
     pyodideLock: () => readFile(join(pyodide, 'pyodide-lock.json'), 'utf8'),
     openWorkspace,

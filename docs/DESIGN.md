@@ -4077,6 +4077,17 @@ grants included (D15). Built on Node and Deno; the browser and Cloudflare keep o
 sandbox per session (28.9). [USAGE](USAGE.md#named-sandboxes) shows the commands in
 use.
 
+The [workspace CLI](SANDBOXES.md#workspaces-and-environments) gives a shared
+tree a name independently of a session's shell. Each Node session records the
+built-in executor or an immutable image ID before replay. `RealmClient.exec`
+routes native shell calls to the selected executor. A durable dispatch marker
+prevents reissuing a command with an uncertain result. On completion the client
+sends the original directory listing, validated edits and executable paths in
+one `ApplyEnvironment` message. `WorkspaceFs.applyEnvironment` compares the
+listing inside the same transaction that applies the writes. A mismatch or
+failed edit rolls back that transaction. Other clients can continue working
+during execution and cannot observe a prefix of a batch.
+
 ### 28.1 What a sandbox is, and what its sessions share
 
 A sandbox is one workspace realm and its database: the layers of section 6 and the

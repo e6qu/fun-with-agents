@@ -20,7 +20,7 @@ import type { SessionNotice } from '@fwa/runtime';
 import { DECISIONS_USAGE, parseDecisionsCommand, renderDecisions } from './decisions-command.ts';
 import { exitWith } from './exit.ts';
 import { noticeTurnEnd } from './turn-end.ts';
-import { INTERRUPTED, NONCONFORMING_ANSWER, POLICY_USAGE, SANDBOX_USAGE, USAGE, parsedArguments } from './usage.ts';
+import { INTERRUPTED, NONCONFORMING_ANSWER, POLICY_USAGE, SANDBOX_USAGE, USAGE, WORKSPACE_USAGE, parsedArguments } from './usage.ts';
 import { answerProblem, exitCodeOf, promptWithSchema, readAnswerSchema, readGoal } from './run-outcome.ts';
 import type { AnswerSchema } from './run-outcome.ts';
 import { sandboxNameProblem } from '../sandbox/pure/sandbox-rules.ts';
@@ -168,6 +168,7 @@ export async function openForCommandLine(
   notify: (notice: SessionNotice) => void,
   trace: boolean,
   local = false,
+  environment?: string,
 ): Promise<NodeSession> {
   if (local && host.name !== 'node') throw new Error('--local needs the Node host');
   const configText = local ? await (await import('./cli-local.ts')).localSessionConfig(directory) : readFileSync(configFile, 'utf8');
@@ -176,8 +177,10 @@ export async function openForCommandLine(
   const loopback = host.name === 'node' && models.some((model) => isLocalSource(model.provider))
     ? { localModels: (await import('../session/local-models.ts')).localModelTransport(models) }
     : {};
+  if (environment !== undefined && host.name !== 'node' && environment !== 'sandbox') throw new Error('Docker and environment files need the Node host');
   const options: NodeSessionOptions = {
     ...loopback,
+    ...(environment === undefined || environment === 'sandbox' ? {} : { executionEnvironment: (await import('./cli-environment.ts')).environmentOption(environment) }),
     host,
     directory,
     session: 'main',
@@ -195,6 +198,7 @@ export async function openForCommandLine(
 type SessionCommand = 'run' | 'chat' | 'log' | 'record' | 'records' | 'decisions';
 
 interface LineBase {
+  readonly environment?: string;
   readonly local?: boolean;
   readonly config: string;
   /** The session's directory: `--dir`, or with `--session <name>`, the directory of that name in it. */
@@ -338,6 +342,9 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
       options: {
         help: { type: 'boolean', short: 'h' },
         config: { type: 'string' },
+        environment: { type: 'string' },
+        workspace: { type: 'string' },
+        workspaces: { type: 'string' },
         local: { type: 'boolean' },
         dir: { type: 'string' },
         session: { type: 'string' },
@@ -376,26 +383,31 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
     const problem = sessionNameProblem(values.session);
     if (problem.kind === 'Some') return wrong(`--session: ${problem.value}`);
   }
+  const workspace = values.workspace !== undefined || values.workspaces !== undefined;
+  if (workspace && (values.sandbox !== undefined || values.sandboxes !== undefined)) return wrong('choose either workspace or sandbox options');
+  const name = values.workspace ?? values.sandbox;
+  const sandboxes = values.workspaces ?? values.sandboxes;
   // A server of many sessions picks none of them, and finds its workspaces in --sandboxes; it names no one sandbox.
   const home = values.sessions === true;
   if (home) {
     if (command !== 'serve') return wrong('--sessions is an option of `serve` only');
     if (values.session !== undefined) return wrong('--sessions serves every session in --dir: it takes no --session');
-    if (values.sandbox !== undefined) return wrong('--sessions serves every workspace in --sandboxes: it takes no --sandbox');
+    if (name !== undefined) return wrong('--sessions serves every workspace in --sandboxes: it takes no --sandbox');
   }
   // A sandbox is named by both or by neither: one without the other is a mistake, not a default.
-  if (!home && (values.sandbox === undefined) !== (values.sandboxes === undefined)) return wrong('--sandbox <name> and --sandboxes <directory> go together: give both, or neither');
+  if (!home && (name === undefined) !== (sandboxes === undefined)) return wrong(workspace ? 'give both --workspace <name> and --workspaces <directory>' : '--sandbox <name> and --sandboxes <directory> go together: give both, or neither');
   // Checked here, before anything is worked out from it: the Deno launcher grants the sandbox's directory, and
   // a name such as `../x` would name one outside the directory of sandboxes.
-  if (values.sandbox !== undefined) {
-    const problem = sandboxNameProblem(values.sandbox);
+  if (name !== undefined) {
+    const problem = sandboxNameProblem(name);
     if (problem.kind === 'Some') return wrong(problem.value);
   }
   const base: LineBase = {
+    ...(values.environment === undefined ? {} : { environment: values.environment }),
     config: values.config ?? '',
     ...(values.local ? { local: true } : {}),
     directory: values.session === undefined ? values.dir : join(values.dir, values.session),
-    sandbox: !home && values.sandbox !== undefined && values.sandboxes !== undefined ? some({ name: values.sandbox, sandboxes: values.sandboxes }) : none,
+    sandbox: !home && name !== undefined && sandboxes !== undefined ? some({ name, sandboxes, ...(workspace ? { autoStart: true } : {}) }) : none,
     trace: values.trace === true,
     images: values.image ?? [],
   };
@@ -427,7 +439,7 @@ export function parseCommandLine(args: readonly string[]): CommandLineParse {
           port,
           tokenEnv,
           followQueue: Number(followQueue),
-          home: home ? some({ sandboxes: values.sandboxes === undefined ? none : some(values.sandboxes) }) : none,
+          home: home ? some({ sandboxes: sandboxes === undefined ? none : some(sandboxes) }) : none,
         },
       },
     };
@@ -567,6 +579,8 @@ function chatCommand(said: string): Option<ChatCommand> {
 
 async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLauncher): Promise<number> {
   const args = process.argv.slice(2);
+  if (args[0] === 'environment' && host.name === 'node') return (await import('./cli-environment.ts')).environmentCommand(args.slice(1));
+  if (args[0] === 'workspace') return (await import('./cli-sandbox.ts')).sandboxCommand(host, args.slice(1), true);
   if (args[0] === 'sandbox') return (await import('./cli-sandbox.ts')).sandboxCommand(host, args.slice(1));
   if (args[0] === 'logs' || args[0] === 'traces' || args[0] === 'metrics') return (await import('./cli-signals.ts')).signalsCommand(args[0], args.slice(1));
   if (args[0] === 'policy') return (await import('./cli-policy.ts')).policyCommand(args.slice(1));
@@ -576,7 +590,7 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     process.stderr.write(`fwa: \`${args[0] ?? ''}\` runs on the Node host only: ${nodeOnly}\n`);
     return 2;
   }
-  const usage = `${server.kind === 'Serves' ? `${USAGE}\n\n${server.usage}` : USAGE}\n\n${POLICY_USAGE}\n\n${SANDBOX_USAGE}`;
+  const usage = `${server.kind === 'Serves' ? `${USAGE}\n\n${server.usage}` : USAGE}\n\n${POLICY_USAGE}\n\n${WORKSPACE_USAGE}\n\n${SANDBOX_USAGE}`;
   const parsed = parseCommandLine(args);
   if (parsed.kind === 'Help') {
     process.stdout.write(`${usage}\n`);
@@ -662,7 +676,7 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
     }
   };
 
-  const opened = await openForCommandLine(host, harness, line.config, line.directory, line.sandbox, notify, line.trace, line.local);
+  const opened = await openForCommandLine(host, harness, line.config, line.directory, line.sandbox, notify, line.trace, line.local, line.environment);
   const finish = async (code: number): Promise<number> => {
     await opened.workspace.terminate();
     return code;

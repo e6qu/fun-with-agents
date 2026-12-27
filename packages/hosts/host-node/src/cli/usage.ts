@@ -273,6 +273,21 @@ session that is not running a turn into a new one, the conversation and the
 workspace with its turn snapshots, so that each goes on apart. Neither runs on
 Deno.`;
 
+export const WORKSPACE_USAGE = `Workspaces and environments
+  fwa workspace create <name> --workspaces <directory> --config <session.json>
+  fwa workspace list --workspaces <directory>
+  fwa workspace start|stop|status <name> --workspaces <directory>
+  fwa environment create <file> [--image <local Linux image>]
+  fwa environment inspect <file|sandbox|docker:IMAGE>
+
+Use --workspace <name> --workspaces <directory> on a session command.
+Node starts it on demand. On Deno use workspace start first.
+Use a separate --dir or --session for each conversation. Members share
+files, including changes made by rewinding.
+On Node, --environment <file|sandbox|docker:IMAGE> selects the shell for
+that conversation. The default is the built-in sandbox. Docker commands
+run offline in a fresh container and save files under /workspace.`;
+
 // The usage of `fwa sandbox` (section 28).
 export const SANDBOX_USAGE = `named sandboxes (sessions allocated to one share its working tree):
   fwa sandbox create <name> --sandboxes <directory> --config <file>

@@ -585,6 +585,35 @@ with the implementation. Review the user-visible rules separately. Run
 `pnpm run formal`, the two-session scenarios, the [checkout tests](packages/evals/evals/test/checkout.test.ts)
 and the [workspace upgrade tests](packages/sandbox/workspace-host/test/node.test.ts).
 
+### Saving native shell changes
+
+Run `pnpm run test:docker` with `alpine:latest` installed locally or set
+`FWA_TEST_IMAGE` to a compatible local Linux image. CI reuses the worker
+image in `scripts/test-sandbox-image.sh` with a scripted provider. No model
+key is needed. When changing the container protocol, update `bridge` in
+[the launcher](packages/hosts/host-node/src/sandbox/environment/docker.ts),
+[the decoder](packages/hosts/host-node/src/sandbox/environment/tree.ts) and
+the malformed response tests in `test-node/environment.test.ts` together.
+
+`pnpm run formal` checks [the publication model](scripts/formal/environment/Recovery.tla)
+against [SQLite observations](scripts/formal/environment/observe.ts). Start
+with one writable layer and an empty checkout. There are two file writes,
+one optional peer insert and one variant where the second write requires a
+missing file. Kill the writer before the durable commit or after the reply.
+Read the three paths directly from SQLite in the parent. A precommit kill
+must leave the original state unchanged. A retry in this fixture exercises
+the filesystem transaction only. Native command replay is a separate concern.
+
+[Safety.tla](scripts/formal/environment/Safety.tla) derives visibility from
+the requested operations independently of the reply. The harness requires
+complete transition coverage and rejects partial publication, overwriting
+a peer, ignoring the second failure and lying about success. Update the
+schedules and mutations in `scripts/formal/check.ts` when adding transitions.
+This bounded check relies on SQLite transactions and tests file presence.
+The Docker scenario checks bytes, executable status and policy. The model
+does not establish daemon isolation, arbitrary crash timing or durability
+under hardware failure. No new Lean assumptions are needed.
+
 ### Recovering shared rewinds (28.7)
 
 [Recovery.tla](scripts/formal/rewind/Recovery.tla) separates recording a key,

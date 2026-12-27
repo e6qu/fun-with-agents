@@ -98,6 +98,7 @@ interface ServeLine {
   readonly directory: string;
   readonly role: string;
   readonly sandbox: Option<NamedSandbox>;
+  readonly environment?: string;
   /** The host directory imported into the session before it is served. */
   readonly project: Option<string>;
 }
@@ -110,6 +111,9 @@ function parseLine(args: readonly string[]): { readonly kind: 'Help' } | { reado
       options: {
         help: { type: 'boolean', short: 'h' },
         config: { type: 'string' },
+        environment: { type: 'string' },
+        workspace: { type: 'string' },
+        workspaces: { type: 'string' },
         dir: { type: 'string' },
         role: { type: 'string' },
         sandbox: { type: 'string' },
@@ -126,14 +130,18 @@ function parseLine(args: readonly string[]): { readonly kind: 'Help' } | { reado
   if (values.config === undefined) return { kind: 'Wrong', reason: '`mcp serve` needs --config <file>' };
   if (values.dir === undefined) return { kind: 'Wrong', reason: '`mcp serve` needs --dir <session directory>' };
   if (values.role === undefined || values.role === '') return { kind: 'Wrong', reason: '`mcp serve` needs --role <role>' };
-  if ((values.sandbox === undefined) !== (values.sandboxes === undefined)) return { kind: 'Wrong', reason: '--sandbox <name> and --sandboxes <directory> go together: give both, or neither' };
+  const workspace = values.workspace !== undefined || values.workspaces !== undefined;
+  if (workspace && (values.sandbox !== undefined || values.sandboxes !== undefined)) return { kind: 'Wrong', reason: 'choose either workspace or sandbox options' };
+  const name = values.workspace ?? values.sandbox;
+  const sandboxes = values.workspaces ?? values.sandboxes;
+  if ((name === undefined) !== (sandboxes === undefined)) return { kind: 'Wrong', reason: workspace ? 'give both --workspace <name> and --workspaces <directory>' : '--sandbox <name> and --sandboxes <directory> go together: give both, or neither' };
   if (values.project === '') return { kind: 'Wrong', reason: '--project needs a directory' };
-  if (values.sandbox !== undefined) {
-    const problem = sandboxNameProblem(values.sandbox);
+  if (name !== undefined) {
+    const problem = sandboxNameProblem(name);
     if (problem.kind === 'Some') return { kind: 'Wrong', reason: problem.value };
   }
-  const sandbox = values.sandbox !== undefined && values.sandboxes !== undefined ? some({ name: values.sandbox, sandboxes: values.sandboxes }) : none;
-  return { kind: 'Line', line: { config: values.config, directory: values.dir, role: values.role, sandbox, project: values.project === undefined ? none : some(values.project) } };
+  const sandbox = name !== undefined && sandboxes !== undefined ? some({ name, sandboxes, ...(workspace ? { autoStart: true } : {}) }) : none;
+  return { kind: 'Line', line: { ...(values.environment === undefined ? {} : { environment: values.environment }), config: values.config, directory: values.dir, role: values.role, sandbox, project: values.project === undefined ? none : some(values.project) } };
 }
 
 /** Runs `fwa mcp` with the arguments after its name, until the client closes standard input. Returns the exit code. */
@@ -154,6 +162,7 @@ export async function mcpCommand(host: RuntimeHost, harness: HarnessLauncher, ar
 
   const bridge = new McpBridge({ describeStop });
   const options: NodeSessionOptions = {
+    ...(line.environment === undefined ? {} : { executionEnvironment: (await import('./cli-environment.ts')).environmentOption(line.environment) }),
     host,
     directory: line.directory,
     session: 'main',

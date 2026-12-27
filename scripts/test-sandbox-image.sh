@@ -21,3 +21,7 @@ for attempt in {1..30}; do
   sleep 1
 done
 FWA_SANDBOX_URL="ws://$address/realm" node scripts/with-temp.ts node scripts/smoke-sandbox.ts
+
+# Native commands and the built-in shell share a workspace across two
+# conversations. Use the local Linux image this job just built.
+FWA_TEST_IMAGE="$image" pnpm run test:docker

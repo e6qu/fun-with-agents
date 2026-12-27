@@ -49,7 +49,7 @@ export async function serve(runtime: RuntimeHost, harness: HarnessLauncher, line
     line.sandbox,
     // A fault is logged as an error, which standard error shows (31).
     (notice) => fanout.publish(notice),
-    line.trace,
+    line.trace, false, line.environment,
   );
   let server: RunningServer;
   try {
@@ -112,7 +112,7 @@ async function serveHome(runtime: RuntimeHost, harness: HarnessLauncher, line: S
     token,
     followQueue,
     log,
-    openSession: (directory, sandbox, notify) => openForCommandLine(runtime, harness, line.config, directory, sandbox, notify, line.trace),
+    openSession: (directory, sandbox, notify) => openForCommandLine(runtime, harness, line.config, directory, sandbox, notify, line.trace, false, line.environment),
     makeWorkspace: async (sandbox) => {
       // A workspace is made with the realm settings of the configuration its sessions are opened with, so they can join it.
       makeSandbox(sandbox, sandboxSettingsOf(config), config.sandboxIdleStopMs, config.observability);

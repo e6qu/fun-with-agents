@@ -339,6 +339,7 @@ export class Terminals {
       },
       // The shell calls no tools; a call that came anyway is refused, never run for the user.
       (call) => workspace.hostReturn(running.execution, call.index, call.index, { kind: 'Failed', content: textPayload('a terminal command cannot call tools') }),
+      { trace: none, started: () => {}, builtinShell: true },
     );
     const at = lastIndexOf(result.stdout, encoder.encode(`\n${marker} `));
     const stdout = at < 0 ? result.stdout : result.stdout.subarray(0, at);

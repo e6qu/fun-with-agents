@@ -526,14 +526,55 @@ export class WorkspaceFs {
     this.sql('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run([key, pin]);
   }
 
-  private once(request: FsRequest, perform: () => FsResult<FsReply>): FsReply {
+  /** Compare and apply in one transaction. Never drop a directory
+   * recursively, and never let this path perform layer operations. */
+  applyEnvironment(layer: LayerId, root: WorkspacePath, before: readonly EntryInfo[], edits: readonly FsRequest[], executables: readonly WorkspacePath[] = []): FsReply {
+    return this.once(undefined, () => {
+      const chain = this.writableChain(layer);
+      if (!chain.ok) return chain;
+      const directory = this.directoryAt(chain.value, root);
+      if (!directory.ok) return directory;
+      const current: EntryInfo[] = [];
+      this.collect(chain.value, root, Number.MAX_SAFE_INTEGER, current);
+      if (current.length !== before.length || current.some((now, i) => {
+        const old = before[i];
+        return !old || old.path !== now.path || old.kind !== now.kind || old.mode !== now.mode ||
+          old.mtime !== now.mtime || old.size !== now.size || old.content.kind !== now.content.kind ||
+          (now.content.kind === 'FileContent' && old.content.kind === 'FileContent' && now.content.hash !== old.content.hash);
+      })) return err({ kind: 'MergeConflict', paths: [root] });
+      const changes: FileChange[] = [];
+      const runnable = new Set(executables);
+      for (const edit of edits) {
+        if ((edit.kind !== 'Write' && edit.kind !== 'MakeDirectory' && edit.kind !== 'Remove') ||
+            edit.layer !== layer || edit.path === root || !WorkspacePath.within(edit.path, root) ||
+            (edit.kind === 'Remove' && edit.recursive)) {
+          return err({ kind: 'InvalidRange', detail: 'invalid environment edit' });
+        }
+        const done = this.perform(edit);
+        if (!done.ok) return done;
+        const reply = done.value;
+        if (reply.kind === 'Removed') changes.push(...reply.changes);
+        else if (reply.kind === 'Written') {
+          // A write always puts this file in the writable layer. Only
+          // propagate executable status, never ownership or special bits.
+          this.sql('UPDATE entries SET mode = ? WHERE layer_id = ? AND path = ?')
+            .run([runnable.has(edit.path) ? 0o755 : FILE_MODE, chain.value.top, edit.path]);
+          changes.push(reply.change);
+        } else if (reply.kind === 'DirectoryMade') changes.push(reply.change);
+        else throw new Error('unexpected environment edit reply');
+      }
+      return ok({ kind: 'Patched', changes });
+    });
+  }
+
+  private once(request: FsRequest | undefined, perform: () => FsResult<FsReply>): FsReply {
     this.flushPending();
     let reply: FsReply;
     try {
       reply = this.store.transaction<FsReply>(() => {
         // A keyed operation asked again is answered as it was the first time, and not done again (O4).
         const key =
-          request.kind === 'Snapshot' || request.kind === 'SnapshotRetained' || request.kind === 'Rewind' || request.kind === 'Fork'
+          request?.kind === 'Snapshot' || request?.kind === 'SnapshotRetained' || request?.kind === 'Rewind' || request?.kind === 'Fork'
             ? some(request.key)
             : none;
         if (key.kind === 'Some') {
