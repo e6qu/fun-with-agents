@@ -1,4 +1,5 @@
 // Real Docker-compatible engine and native shell. The model stays offline.
+import { programEgress } from '../test/program-egress.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -129,6 +130,41 @@ test('two agent conversations share files across native and sandbox shells, rest
       await resumed.workspace.terminate();
       letGoOfSessionDirectory(join(root, 'author'));
     }
-    await assert.rejects(open('author', false), /environment changed/);
+    // Switch the same conversation twice. The workspace and transcript
+    // survive, and restoring Docker needs no mutable tag or profile.
+    const list = () => fwa('environment', 'list', '--dir', root, '--session', 'author');
+    const before = list();
+    assert.match(before, /"current":"Docker"/);
+    const switchShell = async (native: boolean) => {
+      const provider = scriptedProvider('anthropic', [
+        ...Array.from({ length: native ? 6 : 4 }, () => reply(say('Earlier turn.'))),
+        reply(call(native ? 'native' : 'builtin', 'shell', { command: native ? './demo && cat from-wasm' : 'cat counts; echo switched > from-wasm' })),
+        reply(say('Switched.')),
+      ]);
+      const back = await openNodeSessionInWorkspace({
+        host, directory: join(root, 'author'), session: 'main', configText, environment: {}, fetch: offline,
+        providers: [provider.provider], evaluation: none, telemetry: silentTelemetry, notify: () => {},
+        executionEnvironment: native ? { kind: 'Docker' } : { kind: 'Wasm' },
+      }, place);
+      try {
+        assert.equal(back.sandboxSnapshot.kind, native ? 'Docker' : 'Wasm');
+        assert.ok(JSON.stringify(log(back)).includes('Native task.'));
+        back.session.send(native ? 'Back in Docker.' : 'Use Wasm.', 'Next');
+        await settled(back);
+        const output = toolResults(provider.requests.at(-1)!.items).join('\n');
+        assert.match(output, native ? /runnable\nswitched/ : /1\n2\ndone/);
+        assert.equal(await readFile(back, '/workspace/from-wasm'), 'switched\n');
+      } finally {
+        await back.workspace.terminate();
+        letGoOfSessionDirectory(join(root, 'author'));
+      }
+    };
+    await switchShell(false);
+    assert.match(list(), /"current":"Wasm"/);
+    await switchShell(true);
+    assert.equal(list(), before);
   } finally { fwa('workspace', 'stop', place.name, ...where); }
 });
+
+test('Docker program uses a proxy-bound password without seeing it', () => programEgress(image));
+test('Docker program uses a proxy-bound API key without seeing it', () => programEgress(image, false));

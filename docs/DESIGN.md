@@ -3263,6 +3263,13 @@ clock here that is behind the issuer's); a stored secret never is.
   binding's `requests` narrows where the proxy sends it, not what the service lets it
   do.
 
+A [program request](USAGE.md#authenticated-requests-from-programs) made with
+`tools.web_fetch` in Wasm or `fwa-fetch` in Docker enters the same host call
+journal. Docker requests are serial, bounded JSON inputs. The container gets
+only the proxy-filtered tool result. A trusted host callback may assemble
+the policy before validation and supply values by ID. The resolver is scoped
+to one open.
+
 ### 24.4 Where secrets live
 
 | Host | Secret store | Who can read it |
@@ -4079,7 +4086,9 @@ use.
 
 The [workspace CLI](SANDBOXES.md#workspaces-and-environments) gives a shared
 tree a name independently of a session's shell. Each Node session records the
-built-in executor or an immutable image ID before replay. `RealmClient.exec`
+Wasm executor or an immutable Docker image ID before replay. Switching at
+open requires all agents to be at rest with no pending mail or effects.
+The last Docker ID survives a switch to Wasm. `RealmClient.exec`
 routes native shell calls to the selected executor. A durable dispatch marker
 prevents reissuing a command with an uncertain result. On completion the client
 sends the original directory listing, validated edits and executable paths in

@@ -278,14 +278,16 @@ export const WORKSPACE_USAGE = `Workspaces and environments
   fwa workspace list --workspaces <directory>
   fwa workspace start|stop|status <name> --workspaces <directory>
   fwa environment create <file> [--image <local Linux image>]
-  fwa environment inspect <file|sandbox|docker:IMAGE>
+  fwa environment inspect <file|wasm|docker:IMAGE>
+  fwa environment list --dir <directory> [--session <name>]
 
 Use --workspace <name> --workspaces <directory> on a session command.
 Node starts it on demand. On Deno use workspace start first.
 Use a separate --dir or --session for each conversation. Members share
 files, including changes made by rewinding.
-On Node, --environment <file|sandbox|docker:IMAGE> selects the shell for
-that conversation. The default is the built-in sandbox. Docker commands
+On Node, --environment <file|wasm|docker|docker:IMAGE> selects the shell for
+that conversation. The default is wasm. Switch when idle. The docker
+option restores your saved image. Docker commands
 run offline in a fresh container and save files under /workspace.`;
 
 // The usage of `fwa sandbox` (section 28).

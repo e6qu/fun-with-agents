@@ -11,7 +11,7 @@ proxy. The model provider and worker location are independent choices.
 A **workspace** is a durable file tree. A **session** is one conversation
 with its own history, budget and selected shell. An **environment** specifies
 how the agent runs the `shell` tool. Omit the workspace flags for a private tree.
-Omit `--environment` for the project's built-in sandbox.
+New sessions default to the project's built-in Wasm sandbox.
 
 ### Share project files between two conversations
 
@@ -31,7 +31,7 @@ fwa run --config "$config" --dir ./sessions --session builder \
   --workspace app --workspaces ./projects --environment alpine.json \
   'Use shell to run uname -s > platform.txt'
 fwa run --config "$config" --dir ./sessions --session reader \
-  --workspace app --workspaces ./projects --environment sandbox \
+  --workspace app --workspaces ./projects --environment wasm \
   'Read platform.txt and tell me what it contains.'
 fwa workspace list --workspaces ./projects
 fwa workspace status app --workspaces ./projects
@@ -55,17 +55,36 @@ The agent works on a copy. [Project commands](USAGE.md) describe diff and rewind
 
 ### Select the execution environment
 
-- `--environment sandbox` runs the existing WebAssembly shell. Save a reusable
-  profile with `fwa environment create builtin.json`.
-- `--environment docker:alpine:latest` resolves a locally available image.
-  A Docker profile created with `--image` records its immutable ID. Keep the
-  image installed and repeat the same selection when reopening the session.
-  A moved tag or changed environment is refused before pending work resumes.
-  Use another conversation in the same workspace to change toolchains.
+There are two sandbox snapshot kinds. Both attach to the same durable tree.
+Switch between turns by reopening the same session with an explicit selection.
+The transcript, workspace and spent budget carry over. Switching back uses
+the latest files, including edits by other members.
+
+```bash
+fwa environment list --dir ./sessions --session builder
+fwa run --config "$config" --dir ./sessions --session builder \
+  --workspace app --workspaces ./projects --environment wasm \
+  'Read platform.txt and write a summary to summary.txt'
+fwa run --config "$config" --dir ./sessions --session builder \
+  --workspace app --workspaces ./projects --environment docker \
+  'Use shell to run wc -c summary.txt'
+```
+
+- `--environment wasm` uses the built-in WebAssembly shell. `sandbox` is an
+  alias. Save a reusable profile with `fwa environment create builtin.json`.
+- `--environment docker:alpine:latest` selects a local image. A Docker profile
+  created with `--image` records its immutable ID. Keep that image installed.
+  `--environment docker` restores the last selected ID for that conversation,
+  even if a tag moved. Use a profile to retain additional image selections.
+- A session last used in Docker requires an explicit selection. With a queued
+  message, active turn or pending effect, resume using the original executor
+  and finish the work before switching. Restart a long-running server
+  to pick up a different launch selection.
 - The Node API exposes `openNodeSessionInWorkspace(options, { name, workspaces })`
   from `@fwa/host-node`. Give each conversation a distinct `options.directory`.
   Set `options.executionEnvironment` to `{ kind: 'Docker', image: 'alpine:latest' }`
-  or `{ kind: 'Sandbox' }`. The existing `options.environment` supplies host
+  or `{ kind: 'Wasm' }`. Use `{ kind: 'Docker' }` to restore the saved ID.
+  The result exposes `sandboxSnapshot`. The existing `options.environment` supplies host
   variables for credentials and deployment.
 - The same selection works with `chat`, `mcp serve`, `rpc`, `acp` and `serve`.
   A server operator can use `serve --sessions --workspaces ./projects` to
@@ -79,11 +98,14 @@ Command hooks, the interactive terminal, `run_command`, `run_code` and
 `run_python` keep their built-in executors. Use `shell` to invoke an image's
 compiler or interpreter. Install dependencies in the image ahead of time.
 
+Use [`fwa-fetch`](USAGE.md#authenticated-requests-from-programs) for HTTPS
+requests through the agent's egress proxy. The container has no direct network.
+
 Each call starts a fresh offline container with a policy-filtered copy under
 `/workspace`. This must be the configured working directory. Use a trusted
 Linux image without declared volumes, with `/bin/sh`, `timeout -k`, `base64`,
 `find` supporting `-mindepth` and `-exec … {} +`, `mktemp`, `mkdir`, `chmod`,
-`wc` and `cat`. The Node host uses the configured Docker engine. Keep
+`wc`, `cat`, `rmdir`, `mkfifo` and `base64 -w 0`. The Node host uses the configured Docker engine. Keep
 `FWA_SANDBOX_URL` unset. See the [containment boundary](CONTAINMENT.md#docker-shell).
 
 Regular files, executable status and directories under `/workspace` persist

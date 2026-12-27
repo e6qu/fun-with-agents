@@ -177,10 +177,11 @@ export async function openForCommandLine(
   const loopback = host.name === 'node' && models.some((model) => isLocalSource(model.provider))
     ? { localModels: (await import('../session/local-models.ts')).localModelTransport(models) }
     : {};
-  if (environment !== undefined && host.name !== 'node' && environment !== 'sandbox') throw new Error('Docker and environment files need the Node host');
+  if (environment !== undefined && host.name !== 'node' && environment !== 'sandbox' && environment !== 'wasm') throw new Error('Docker and environment files need the Node host');
   const options: NodeSessionOptions = {
     ...loopback,
-    ...(environment === undefined || environment === 'sandbox' ? {} : { executionEnvironment: (await import('./cli-environment.ts')).environmentOption(environment) }),
+    ...(environment === undefined ? {} : { executionEnvironment: environment === 'wasm' || environment === 'sandbox'
+      ? { kind: 'Wasm' } as const : (await import('./cli-environment.ts')).environmentOption(environment) }),
     host,
     directory,
     session: 'main',

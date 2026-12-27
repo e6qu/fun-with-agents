@@ -89,7 +89,13 @@ export interface NodeSecretStore {
   readonly keep: KeepInput;
 }
 
-export function nodeSecretStore(settings: { readonly names: readonly SecretSource[]; readonly signIns: readonly SignInSource[] }, environment: { readonly [name: string]: string | undefined }): NodeSecretStore {
+export type ResolveSecret = (id: SecretId) => Promise<string | undefined>;
+
+export function nodeSecretStore(settings: { readonly names: readonly SecretSource[]; readonly signIns: readonly SignInSource[] }, environment: { readonly [name: string]: string | undefined }, resolveSecret?: ResolveSecret): NodeSecretStore {
+  // The host resolver replaces environment lookup for declared names.
+  // Cache a single value per open so the proxy and signal redactor agree.
+  // Never expose resolver exceptions or use an ambient fallback.
+  const resolved = new Map<SecretId, ReturnType<Secrets['read']>>();
   const fromEnvironment = environmentSecrets(settings.names, environment);
   const fileOf = (id: SecretId): string | undefined => settings.signIns.find((entry) => entry.id === id)?.file;
   // One write at a time in this process: a renewal reads the record, replaces the token and writes it back.
@@ -98,7 +104,21 @@ export function nodeSecretStore(settings: { readonly names: readonly SecretSourc
     secrets: {
       read: (id) => {
         const file = fileOf(id);
-        if (file === undefined) return fromEnvironment.read(id);
+        if (file === undefined) {
+          if (!resolveSecret || !settings.names.some(entry => entry.id === id)) return fromEnvironment.read(id);
+          const cached = resolved.get(id);
+          if (cached) return cached;
+          const read = async (): ReturnType<Secrets['read']> => {
+            try {
+              const value = await resolveSecret(id);
+              if (typeof value === 'string' && value) return ok(value);
+            } catch { /* Treat unavailable vault entries as missing. */ }
+            return err({ kind: 'SecretMissing', id });
+          };
+          const value = read();
+          resolved.set(id, value);
+          return value;
+        }
         const record = readSignIn(file);
         return Promise.resolve(record.ok ? ok(record.value.refreshToken) : err({ kind: 'SecretMissing', id }));
       },

@@ -195,5 +195,9 @@ and scratch space. Container memory may be swapped by the underlying host.
 Policy filters the input tree and checks proposed changes before publication.
 The container can read its image and modify temporary copies of read-only
 files. A forbidden change prevents the whole batch from being saved.
-The realm's WebAssembly guarantees and `fwa sandbox verify` cover only the
+A Docker command can invoke `fwa-fetch`. Its only host call is the
+session's existing `web_fetch` tool. The host chooses the tool name, execution
+identity and call index. Only the tool result goes back across the pipe.
+[Configure credential bindings](USAGE.md#authenticated-requests-from-programs)
+on the host. The realm's WebAssembly guarantees and `fwa sandbox verify` cover only the
 built-in executor. Container isolation depends on the operator's engine.

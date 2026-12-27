@@ -84,7 +84,7 @@ function sessionRegistry(remote: readonly BuiltinTool<SessionToolHost>[], selfIm
     const index = tools.findIndex(tool => tool.descriptor.name === 'shell');
     const shell = tools[index];
     if (shell) tools[index] = { ...shell, descriptor: { ...shell.descriptor,
-      description: `Run native /bin/sh commands and installed tools in a fresh offline Docker container (${profile.dockerImage}). Files under /workspace persist across runs. Only regular files and directories can be saved. If the tree changes concurrently, review and retry. JavaScript and Python tools outside shell still run in the built-in sandbox.`,
+      description: `Run native /bin/sh commands and installed tools in a fresh offline Docker container (${profile.dockerImage}). For HTTPS use fwa-fetch with a single JSON argument shaped like web_fetch (url, optional method, headers and body) or JSON on stdin. The proxy supplies configured credentials. Never include secret values. Files under /workspace persist across runs. Only regular files and directories can be saved. If the tree changes concurrently, review and retry. JavaScript and Python tools outside shell still run in the built-in sandbox.`,
     } };
   }
   return createRegistry<SessionToolHost>([...tools, toolSearch(tools.map((tool) => tool.descriptor), compact)]);
@@ -151,6 +151,8 @@ export interface SelfSources {
 }
 
 export interface AssembleOptions {
+  /** Commit the selected environment after mounts succeed and before replay. */
+  readonly beforeStart?: () => void;
   readonly session: string;
   /** The configuration, already parsed with `parseSessionConfig` (19.2). */
   readonly config: Config;
@@ -453,6 +455,7 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
       initialLayer: opened.root,
       notify: options.notify,
     });
+    options.beforeStart?.();
     running.start();
     return { session: running, workspace: opened.workspace, config };
   } catch (cause) {

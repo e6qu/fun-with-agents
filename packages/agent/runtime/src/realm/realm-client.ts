@@ -47,7 +47,8 @@ export interface RealmLink {
 export type StartRealm = (events: RealmLinkEvents) => RealmLink;
 
 export interface ShellEnvironment {
-  readonly run: (client: RealmClient, request: ExecRequest, watch?: ExecWatch) => Promise<ProcessResult>;
+  readonly run: (client: RealmClient, request: ExecRequest, onHostCall: (call: HostCallRequest) => void, watch?: ExecWatch) => Promise<ProcessResult>;
+  readonly answer: (execution: ExecRequest['execution'], index: number, result: HostCallResult) => boolean;
   readonly cancel: (execution: ExecRequest['execution']) => void;
   readonly stop: () => void;
 }
@@ -297,7 +298,7 @@ export class RealmClient implements Workspace {
   }
 
   async exec(request: ExecRequest, onHostCall: (call: HostCallRequest) => void, watch?: ExecWatch): Promise<ProcessResult> {
-    if (this.options.shell && !watch?.builtinShell && request.program.kind === 'Shell') return this.options.shell.run(this, request, watch);
+    if (this.options.shell && !watch?.builtinShell && request.program.kind === 'Shell') return this.options.shell.run(this, request, onHostCall, watch);
     const empty = new Uint8Array(0);
     // The hard limit: kill the realm (7.1). It counts from when the program starts to run, not from
     // when it was asked for: programs run one at a time, and one that waits its turn is not running.
@@ -396,6 +397,7 @@ export class RealmClient implements Workspace {
   }
 
   hostReturn(execution: ExecRequest['execution'], index: number, order: number, result: HostCallResult): void {
+    if (this.options.shell?.answer(execution, index, result)) return;
     this.tellRunning({ kind: 'HostReturn', execution, index, order, result });
   }
 

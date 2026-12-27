@@ -17,7 +17,9 @@ or a scripted demo agent with no key.
   a future run.
 - **Shared workspaces and selectable environments.** Give conversations a shared
   project and separate histories. Run native tools in a local Docker image or
-  use the built-in sandbox. [Try two sessions](docs/SANDBOXES.md#workspaces-and-environments).
+  use the built-in sandbox. Switch between them without losing history.
+  [Use credentials through the proxy](docs/USAGE.md#authenticated-requests-from-programs).
+  [Try two sessions](docs/SANDBOXES.md#workspaces-and-environments).
 - **A sandbox with one way out.** By default tools and programs run in the workspace realm, a WebAssembly
   sandbox on a copy-on-write SQLite filesystem. Its only way to the network is the egress proxy,
   which applies per-role rules and budgets and is the only place secrets are attached. See [the

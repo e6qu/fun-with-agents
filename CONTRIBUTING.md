@@ -594,6 +594,11 @@ key is needed. When changing the container protocol, update `bridge` in
 [the launcher](packages/hosts/host-node/src/sandbox/environment/docker.ts),
 [the decoder](packages/hosts/host-node/src/sandbox/environment/tree.ts) and
 the malformed response tests in `test-node/environment.test.ts` together.
+The same [authenticated program test](packages/evals/evals/test/program-egress.ts)
+drives the Wasm and Docker routes. The scripted HTTPS service reflects both
+raw and encoded test credentials. Check what it received separately from the
+program response, model inputs and event log. The Docker suite also reopens
+one conversation under both executors and restores the original image by ID.
 
 `pnpm run formal` checks [the publication model](scripts/formal/environment/Recovery.tla)
 against [SQLite observations](scripts/formal/environment/observe.ts). Start

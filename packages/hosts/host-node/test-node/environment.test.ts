@@ -6,6 +6,11 @@ import { WorkspacePath } from '@fwa/core';
 import { environmentOption } from '../src/cli/cli-environment.ts';
 import { parseCommandLine } from '../src/cli/cli-main.ts';
 import { unpack } from '../src/sandbox/environment/tree.ts';
+import { MAIN_AGENT } from '@fwa/runtime';
+import { openSqliteStore } from '../src/session/sqlite-store.ts';
+import { saveSnapshot, snapshots } from '../src/sandbox/environment/snapshots.ts';
+import { nodeSecretStore } from '../src/sign-in/sign-in-store.ts';
+import { SecretId } from '@fwa/core';
 import { tempDirectory } from '../test/support.ts';
 
 test('workspace selection requires a name and a directory, independently of the session and shell', () => {
@@ -24,11 +29,11 @@ test('workspace selection requires a name and a directory, independently of the 
 });
 
 test('environment profiles parse explicitly and never fall back on a typo', () => {
-  assert.deepEqual(environmentOption('sandbox'), { kind: 'Sandbox' });
+  assert.deepEqual(environmentOption('sandbox'), { kind: 'Wasm' });
   assert.deepEqual(environmentOption('docker:example:2'), { kind: 'Docker', image: 'example:2' });
   const file = join(tempDirectory('profiles'), 'profile.json');
-  writeFileSync(file, '{"kind":"Sandbox"}');
-  assert.deepEqual(environmentOption(file), { kind: 'Sandbox' });
+  writeFileSync(file, '{"kind":"Wasm"}');
+  assert.deepEqual(environmentOption(file), { kind: 'Wasm' });
   for (const bad of ['{"kind":"Docker"}', '{"kind":"Doker"}', 'not JSON']) {
     writeFileSync(file, bad);
     assert.throws(() => environmentOption(file), /invalid environment/);
@@ -48,4 +53,36 @@ test('a Docker response must contain one complete tree of distinct normalized pa
   assert.throws(() => read('F', 'file', '4', 'hi'), /incomplete/);
   assert.throws(() => read('D', 'dir'), /malformed/);
   assert.throws(() => read('END', 'more'), /trailing/);
+});
+
+test('a session cannot switch executors during recovery, including between effects', () => {
+  const store = openSqliteStore(join(tempDirectory('swap'), 'session.sqlite'));
+  const docker = { kind: 'Docker', image: 'sha256:' + '1'.repeat(64) } as const;
+  const wasm = { kind: 'Wasm' } as const;
+  store.putActor({ id: MAIN_AGENT, kind: 'Agent', spec: '{}', createdAt: 0 });
+  saveSnapshot(store, docker);
+  store.putEffect(MAIN_AGENT, { id: 'run', mode: 'Awaited', deadlineAt: 0, body: '{}' });
+  assert.throws(() => saveSnapshot(store, wasm), /unfinished/);
+  saveSnapshot(store, docker);
+  store.settleEffect(MAIN_AGENT, 'run');
+  store.appendEvents(MAIN_AGENT, [{ seq: 1, at: 1, kind: 'user_message', version: 1, body: '{}' }]);
+  assert.throws(() => saveSnapshot(store, wasm), /unfinished/);
+  assert.equal(snapshots(store).current, 'Docker');
+  store.appendEvents(MAIN_AGENT, [{ seq: 2, at: 2, kind: 'stopped', version: 1, body: '{}' }]);
+  saveSnapshot(store, wasm);
+  assert.equal(snapshots(store).current, 'Wasm');
+  assert.equal(snapshots(store).image, docker.image);
+});
+
+test('host secret resolution is scoped, fails closed and never passes through exception text', async () => {
+  const id = 'account';
+  const unknown = 'other';
+  assert.ok(SecretId.is(id) && SecretId.is(unknown));
+  let reads = 0;
+  const store = nodeSecretStore({ names: [{ id, variable: 'ACCOUNT' }], signIns: [] }, { ACCOUNT: 'unwanted-fallback' },
+    async () => { reads++; throw new Error('confidential vault details'); });
+  for (const name of [id, id, unknown]) {
+    assert.deepEqual(await store.secrets.read(name), { ok: false, error: { kind: 'SecretMissing', id: name } });
+  }
+  assert.equal(reads, 1);
 });

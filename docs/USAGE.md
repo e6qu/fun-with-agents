@@ -14,11 +14,10 @@ alias fwa='node packages/hosts/host-node/src/cli/cli.ts'
 ## Choosing a workspace and shell
 
 Use `--workspace NAME --workspaces DIR` to share files. Give each conversation
-a separate `--session` under `--dir`. On Node choose `--environment sandbox`,
+a separate `--session` under `--dir`. On Node choose `--environment wasm`,
 `--environment docker:IMAGE` or a profile file. The
 [workspace walkthrough](SANDBOXES.md#workspaces-and-environments) shows how
-to create, inspect, reopen and stop a workspace and switch toolchains by
-starting another conversation.
+to create, inspect, reopen and stop a workspace and switch toolchains while retaining the same conversation.
 
 ## Setting policy
 
@@ -438,6 +437,100 @@ deno run --no-prompt --allow-read=$HOME/.fwa-sandboxes --allow-run="$(command -v
 `sandbox verify` starts a realm as a session with the configuration would, with a probe in it, and
 exits 0 only when the permission model refused every attempt: network, a process, a file outside its
 directory, the environment, a secret, code made from text, and a start when not confined.
+
+## Authenticated requests from programs
+
+A program supplies the operation and URL. The host checks the calling role,
+tool policy, hooks, budgets and egress rules. For a matching binding the
+proxy attaches the credential just before the HTTPS request. It scans
+responses before returning them. Never paste secrets into a prompt, command
+or project file.
+
+Add these entries to your existing config arrays. Use an actual trusted
+endpoint in place of `service.example`. Keep the existing model rules and
+secret names. Grant the calling role `web_fetch`.
+
+```json
+{
+  "secrets": {
+    "names": [{ "id": "account", "variable": "SERVICE_API_KEY" }]
+  },
+  "egress": {
+    "rules": [{
+      "id": "read-account", "roles": ["lead"], "host": "service.example",
+      "methods": ["GET"], "pathExact": "/account"
+    }],
+    "bindings": [{
+      "secret": "account", "hosts": ["service.example"], "roles": ["lead"],
+      "requests": { "kind": "Only", "methods": ["GET"], "paths": [{ "pathExact": "/account" }] },
+      "attach": { "kind": "Header", "header": "X-Api-Key", "prefix": "" }
+    }]
+  }
+}
+```
+
+Supply `SERVICE_API_KEY` to the host. For a bearer token use
+`{"kind":"Header","header":"Authorization","prefix":"Bearer "}`. For a
+password use `{"kind":"Basic","username":"reader"}` and map the secret ID
+to a password source. [HTTP Basic](https://www.rfc-editor.org/rfc/rfc7617)
+needs TLS. The proxy accepts HTTPS. Keep hosts, paths and roles narrow
+following [OWASP guidance](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html).
+Only authorize services you trust with the credential and their response data.
+Redaction cannot anticipate arbitrary transformations by a remote service.
+For minted credentials use `handOut: { kind: "Never" }` to keep tokens out
+of model context. Explicit token handout is a separate capability.
+
+In Wasm, JavaScript submitted to `run_code` can call the tool directly.
+
+```js
+return await tools.web_fetch({ url: "https://service.example/account" })
+```
+
+In Docker the host supplies `fwa-fetch` on the shell PATH. It accepts a
+single JSON argument or JSON on standard input, with the same `url` and
+optional `method`, `headers` and string `body` as `web_fetch`.
+
+```bash
+fwa-fetch '{"url":"https://service.example/account"}'
+```
+
+The helper sends one request at a time through the tool channel. A tool
+failure or policy denial yields a nonzero exit. Inspect the returned HTTP
+status for application errors. Direct networking and transparent forwarding
+of arbitrary SDK traffic are unavailable. A failed workspace publication
+cannot undo an external request. Check the service before retrying a mutation.
+
+### Programmatic policy and secret stores
+
+A trusted Node application may supply `configureEgress` and `resolveSecret`
+when opening a session or calling `startEgressServe` from `@fwa/host-node/egress`.
+The first runs
+once per open on decoded policy. The result goes through normal config
+validation before use. The second replaces environment lookup for all declared
+names, including model keys. The following example assumes `options` contains
+the config above, `vault` is your secret manager and `allowed` is an operator
+setting. No workspace code or model prompt selects these callbacks.
+
+```ts
+import { openNodeSession } from '@fwa/host-node'
+
+const opened = await openNodeSession({
+  ...options,
+  configureEgress({ egress, secrets }) {
+    const rules = egress.rules.filter(rule => rule.id !== 'read-account' || allowed)
+    const bindings = egress.bindings.filter(binding => binding.secret !== 'account' || allowed)
+    return { secrets, egress: { ...egress, rules, bindings } }
+  },
+  async resolveSecret(id) {
+    return vault.read(id)
+  }
+})
+```
+
+Resolver values stay in host memory for that open so signal and proxy
+redaction use the same bytes. Reopen after rotation. A missing value or
+resolver error is treated as unavailable, with no environment fallback or
+exception text returned. Sign-in records retain their separate file store.
 
 ## Secrets and tokens
 
