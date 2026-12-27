@@ -318,8 +318,10 @@ async function agentSide(options: AssembleOptions, identity: Identity, programHo
     ],
     // The mounted build is shared. Shell selection and image identity
     // belong to this conversation's tool description, not its peers.
-    tools: tools.descriptors.map(descriptor => {
-      if (!options.profile.dockerImage || descriptor.name !== 'shell') return descriptor;
+    // Keep options out of the callback scope shared with readLock.
+    // Capturing it there retains the full source tree for the session.
+    tools: !options.profile.dockerImage ? tools.descriptors : tools.descriptors.map(descriptor => {
+      if (descriptor.name !== 'shell') return descriptor;
       const original = execTools.find(tool => tool.descriptor.name === 'shell');
       return original ? { ...descriptor, description: original.descriptor.description } : descriptor;
     }),
