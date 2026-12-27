@@ -17,6 +17,7 @@ import type { SandboxCapacity } from '../sandbox/fleet/capacity.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 
 export interface NodeWorkspaceOptions {
+  readonly shell?: import('@fwa/runtime').ShellEnvironment;
   /** The runtime the agent runs on. It says how a realm is started confined. */
   readonly host: RuntimeHost;
   readonly idleMs?: number;
@@ -91,6 +92,7 @@ export const NodeWorkspace = {
     };
     const opened = await RealmClient.open({
       prelude: options.prelude,
+      ...(options.shell ? { shell: options.shell } : {}),
       ...(options.idleMs === undefined ? {} : { idleMs: options.idleMs }),
       hardKillGraceMs: options.hardKillGraceMs,
       log: options.log,

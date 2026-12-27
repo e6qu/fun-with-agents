@@ -36,6 +36,9 @@ import { INTEROP_USAGE, parsedArguments } from './usage.ts';
 export interface EgressServeStart {
   /** The configuration, as JSON text: the same file a session is run with. */
   readonly configText: string;
+  /** Trusted host settings only. Neither callback is loaded from a workspace. */
+  readonly configureEgress?: import('../session/node-config.ts').ConfigureEgress;
+  readonly resolveSecret?: import('../sign-in/sign-in-store.ts').ResolveSecret;
   readonly role: string;
   /** Where the ledger is kept. */
   readonly directory: string;
@@ -85,7 +88,7 @@ function egressHooks(config: Config): { readonly hooks: Hooks; readonly definiti
 /** Starts the proxy. A configuration it cannot serve the role from is refused before anything listens. */
 export async function startEgressServe(options: EgressServeStart): Promise<RunningServer> {
   if (!isLoopback(options.host)) throw new Error(`--listen: ${options.host} is not a loopback address; fwa egress serve listens on this machine alone (127.0.0.1, ::1 or localhost)`);
-  const config = parseNodeSessionConfig(options.configText);
+  const config = parseNodeSessionConfig(options.configText, options.configureEgress);
   const role = config.roles.find((candidate) => candidate.name === options.role)?.name;
   if (role === undefined) throw new Error(`--role: the configuration has no role "${options.role}"; it has ${config.roles.map((candidate) => `"${candidate.name}"`).join(', ')}`);
   // The configuration is refused when it reads unless every role has one (`checkOutputLimits`).
@@ -95,7 +98,7 @@ export async function startEgressServe(options: EgressServeStart): Promise<Runni
 
   const opened = openLedger(options.directory, role, options.now);
   if (opened.stopped.kind === 'Some') throw new Error(`the ledger in ${options.directory} says this proxy was stopped: ${opened.stopped.value}`);
-  const secretStore = nodeSecretStore(config.secrets, options.environment);
+  const secretStore = nodeSecretStore(config.secrets, options.environment, options.resolveSecret);
   checkSignIns(config.egress.credentials, config.secrets.signIns, [options.directory]);
   const secrets = secretStore.secrets;
   // The proxy holds the keys: its signals pass the same redaction as a session's (OB5).

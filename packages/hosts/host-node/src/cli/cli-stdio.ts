@@ -21,6 +21,7 @@ const COUNT = /^[1-9][0-9]{0,8}$/;
 
 /** The options every stdio interface takes, checked. */
 export interface StdioOptions {
+  readonly environment?: string;
   readonly config: string;
   readonly directory: string;
   readonly sandbox: Option<NamedSandbox>;
@@ -31,15 +32,19 @@ export interface StdioOptions {
 /** The values `parseArgs` gave for the options in `stdioOptionSpecs`, checked; `session` joins `--dir` when given. */
 export function stdioOptions(
   command: string,
-  values: { readonly config?: string | undefined; readonly dir?: string | undefined; readonly session?: string | undefined; readonly sandbox?: string | undefined; readonly sandboxes?: string | undefined; readonly 'follow-queue'?: string | undefined; readonly trace?: boolean | undefined },
+  values: { readonly workspace?: string | undefined; readonly workspaces?: string | undefined; readonly environment?: string | undefined; readonly config?: string | undefined; readonly dir?: string | undefined; readonly session?: string | undefined; readonly sandbox?: string | undefined; readonly sandboxes?: string | undefined; readonly 'follow-queue'?: string | undefined; readonly trace?: boolean | undefined },
 ): { readonly ok: true; readonly value: StdioOptions } | { readonly ok: false; readonly error: string } {
   if (values.config === undefined) return { ok: false, error: `\`${command}\` needs --config <file>` };
   if (values.dir === undefined) return { ok: false, error: `\`${command}\` needs --dir <directory>` };
   const followQueue = values['follow-queue'];
   if (followQueue === undefined || !COUNT.test(followQueue)) return { ok: false, error: `\`${command}\` needs --follow-queue <frames>, a whole number of at least 1` };
-  if ((values.sandbox === undefined) !== (values.sandboxes === undefined)) return { ok: false, error: '--sandbox <name> and --sandboxes <directory> go together: give both, or neither' };
-  if (values.sandbox !== undefined) {
-    const problem = sandboxNameProblem(values.sandbox);
+  const workspace = values.workspace !== undefined || values.workspaces !== undefined;
+  if (workspace && (values.sandbox !== undefined || values.sandboxes !== undefined)) return { ok: false, error: 'choose either workspace or sandbox options' };
+  const name = values.workspace ?? values.sandbox;
+  const sandboxes = values.workspaces ?? values.sandboxes;
+  if ((name === undefined) !== (sandboxes === undefined)) return { ok: false, error: workspace ? 'give both --workspace <name> and --workspaces <directory>' : '--sandbox <name> and --sandboxes <directory> go together: give both, or neither' };
+  if (name !== undefined) {
+    const problem = sandboxNameProblem(name);
     if (problem.kind === 'Some') return { ok: false, error: problem.value };
   }
   if (values.session !== undefined) {
@@ -49,9 +54,10 @@ export function stdioOptions(
   return {
     ok: true,
     value: {
+      ...(values.environment === undefined ? {} : { environment: values.environment }),
       config: values.config,
       directory: values.session === undefined ? values.dir : join(values.dir, values.session),
-      sandbox: values.sandbox !== undefined && values.sandboxes !== undefined ? some({ name: values.sandbox, sandboxes: values.sandboxes }) : none,
+      sandbox: name !== undefined && sandboxes !== undefined ? some({ name, sandboxes, ...(workspace ? { autoStart: true } : {}) }) : none,
       followQueue: Number(followQueue),
       trace: values.trace === true,
     },
@@ -66,7 +72,7 @@ export interface StdioSession {
 
 export async function openStdioSession(host: RuntimeHost, harness: HarnessLauncher, options: StdioOptions, directory: string): Promise<StdioSession> {
   const fanout = new NoticeFanout();
-  const opened = await openForCommandLine(host, harness, options.config, directory, options.sandbox, (notice) => fanout.publish(notice), options.trace);
+  const opened = await openForCommandLine(host, harness, options.config, directory, options.sandbox, (notice) => fanout.publish(notice), options.trace, false, options.environment);
   return { opened, service: new ClientService(opened.session, fanout, { followQueueLimit: options.followQueue, sandbox: opened.sandbox, signals: { kind: 'Files' } }) };
 }
 

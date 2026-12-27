@@ -34,6 +34,7 @@ function ownTools(): readonly BuiltinTool<SessionToolHost>[] {
 
 /** What a host can run of this build, beyond what every host runs (P7). */
 export interface HostProfile {
+  readonly dockerImage?: string;
   /** Whether the host runs WASI tools (D5). Without them, `run_command` is not one of its tools. */
   readonly wasiTools: 'Run' | 'NotOnThisHost';
   readonly compiledPython: CompiledPackages;
@@ -79,6 +80,13 @@ function sessionRegistry(remote: readonly BuiltinTool<SessionToolHost>[], selfIm
   const builtins = compact ? own.map((tool): BuiltinTool<SessionToolHost> =>
     upfront.includes(tool.descriptor.name) ? tool : { ...tool, descriptor: { ...tool.descriptor, loading: 'Deferred' } }) : own;
   const tools: BuiltinTool<SessionToolHost>[] = [...builtins, ...remote];
+  if (profile.dockerImage) {
+    const index = tools.findIndex(tool => tool.descriptor.name === 'shell');
+    const shell = tools[index];
+    if (shell) tools[index] = { ...shell, descriptor: { ...shell.descriptor,
+      description: `Run native /bin/sh commands and installed tools in a fresh offline Docker container (${profile.dockerImage}). For HTTPS use fwa-fetch with a single JSON argument shaped like web_fetch (url, optional method, headers and body) or JSON on stdin. The proxy supplies configured credentials. Never include secret values. Files under /workspace persist across runs. Only regular files and directories can be saved. If the tree changes concurrently, review and retry. JavaScript and Python tools outside shell still run in the built-in sandbox.`,
+    } };
+  }
   return createRegistry<SessionToolHost>([...tools, toolSearch(tools.map((tool) => tool.descriptor), compact)]);
 }
 
@@ -143,6 +151,8 @@ export interface SelfSources {
 }
 
 export interface AssembleOptions {
+  /** Commit the selected environment after mounts succeed and before replay. */
+  readonly beforeStart?: () => void;
   readonly session: string;
   /** The configuration, already parsed with `parseSessionConfig` (19.2). */
   readonly config: Config;
@@ -306,7 +316,15 @@ async function agentSide(options: AssembleOptions, identity: Identity, programHo
       // The WASI tools (D5): each binary is part of what this build runs, so each is in its identity.
       ...(options.profile.wasiTools === 'Run' ? wasiToolPins.map((tool) => ({ name: tool.name, version: tool.version, sha256: tool.sha256 })) : []),
     ],
-    tools: tools.descriptors,
+    // The mounted build is shared. Shell selection and image identity
+    // belong to this conversation's tool description, not its peers.
+    // Keep options out of the callback scope shared with readLock.
+    // Capturing it there retains the full source tree for the session.
+    tools: !options.profile.dockerImage ? tools.descriptors : tools.descriptors.map(descriptor => {
+      if (descriptor.name !== 'shell') return descriptor;
+      const original = execTools.find(tool => tool.descriptor.name === 'shell');
+      return original ? { ...descriptor, description: original.descriptor.description } : descriptor;
+    }),
     // The compiled packages a deployment was built with are part of it (7.2); elsewhere they are installed at run time.
     pythonPackages: options.profile.compiledPython.kind === 'Bundled' ? options.profile.compiledPython.wheels.map((wheel) => `${wheel.name} ${wheel.version}`) : [],
     configShape: configCodec.shape,
@@ -439,6 +457,7 @@ export async function assembleSession(options: AssembleOptions): Promise<Assembl
       initialLayer: opened.root,
       notify: options.notify,
     });
+    options.beforeStart?.();
     running.start();
     return { session: running, workspace: opened.workspace, config };
   } catch (cause) {

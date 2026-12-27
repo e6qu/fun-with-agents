@@ -36,6 +36,9 @@ import { holdSessionDirectory } from './session-lock.ts';
 import { makePrivateDirectory } from './private-directory.ts';
 import { buildVersion, openProcessSignals, sampleMemory, sessionAttributes } from '../observability/process-signals.ts';
 import type { ProcessSignals } from '../observability/process-signals.ts';
+import { checkSwitch, saveSnapshot, snapshots } from '../sandbox/environment/snapshots.ts';
+import type { SandboxSnapshot, EnvironmentSelection } from '../sandbox/environment/snapshots.ts';
+export type { SandboxSnapshot, EnvironmentSelection } from '../sandbox/environment/snapshots.ts';
 import { openSqliteStore } from './sqlite-store.ts';
 
 /** The Node host's manifest (P7): every tool this build can run by itself. */
@@ -51,6 +54,11 @@ export interface NodeSessionOptions {
   readonly session: string;
   /** The configuration, as JSON text. Parsed once, here (19.2). */
   readonly configText: string;
+  /** Trusted host settings only. Neither callback is loaded from a workspace. */
+  readonly configureEgress?: import('../session/node-config.ts').ConfigureEgress;
+  readonly resolveSecret?: import('../sign-in/sign-in-store.ts').ResolveSecret;
+  /** Shell runtime chosen by the operator. Other tools keep their regular executors. */
+  readonly executionEnvironment?: EnvironmentSelection;
   /** Where secret values are read from, by the egress proxy alone (24.4). */
   readonly environment: { readonly [name: string]: string | undefined };
   /** The network transport under the egress proxy. Nothing else in the agent opens a connection (E1). */
@@ -73,6 +81,7 @@ export interface NodeSessionOptions {
 }
 
 export interface NodeSession {
+  readonly sandboxSnapshot: SandboxSnapshot;
   readonly session: Session;
   readonly workspace: NodeWorkspace;
   readonly config: Config;
@@ -104,6 +113,16 @@ export function openNodeSessionInSandbox(options: NodeSessionOptions, sandbox: N
   return openPlaced(options, { kind: 'Named', sandbox });
 }
 
+export interface NamedWorkspace {
+  readonly name: string;
+  readonly workspaces: string;
+}
+
+/** Start the workspace on demand. Session history stays in options.directory. */
+export function openNodeSessionInWorkspace(options: NodeSessionOptions, workspace: NamedWorkspace): Promise<NodeSession> {
+  return openNodeSessionInSandbox(options, { name: workspace.name, sandboxes: workspace.workspaces, autoStart: true });
+}
+
 /** Whether a session belongs in the sandbox that answered: it was made there, or is new and is made there now. */
 function bindTo(store: Store, sandbox: NamedSandbox, joined: Joined): Option<string> {
   const recorded = store.getValue(SANDBOX_KEY);
@@ -122,7 +141,7 @@ function bindTo(store: Store, sandbox: NamedSandbox, joined: Joined): Option<str
 }
 
 async function openPlaced(options: NodeSessionOptions, placement: Placement): Promise<NodeSession> {
-  const config = parseNodeSessionConfig(options.configText);
+  const config = parseNodeSessionConfig(options.configText, options.configureEgress);
   // A browser's configuration names two origins and where its keys are; neither means anything here.
   if (config.browser.kind !== 'NoBrowser') throw new Error('this configuration is for the browser host (browser.kind is "Browser"); on this host it must be "NoBrowser"');
 
@@ -138,6 +157,11 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
   }
   const fleet = address === undefined ? undefined : await import('../sandbox/fleet/client.ts');
   const remote = address === undefined ? undefined : fleet?.transport(address, options.environment['FWA_SANDBOX_TOKEN']);
+  const selected = options.executionEnvironment ?? { kind: 'Wasm' };
+  if (selected.kind === 'Docker' && (options.host.name !== 'node' || remote)) {
+    throw new Error('Docker environments need a local Node host without FWA_SANDBOX_URL');
+  }
+  const docker = selected.kind === 'Docker' ? await import('../sandbox/environment/docker.ts') : undefined;
   const database = join(options.directory, 'workspace', 'workspace.sqlite');
   makePrivateDirectory(options.directory);
   holdSessionDirectory(options.directory);
@@ -166,12 +190,22 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
     // Said before the sandbox is asked anything, so a session that does not belong there is not made one of its members.
     throw new Error('this session was made with a sandbox of its own; open it without --sandbox');
   }
+  const savedEnvironment = snapshots(store);
+  if (!options.executionEnvironment && savedEnvironment.current === 'Docker') {
+    throw new Error('choose --environment docker to resume or --environment wasm to switch');
+  }
+  const requested = selected.kind === 'Docker' ? selected.image ?? savedEnvironment.image : undefined;
+  if (docker && !requested) throw new Error('choose an image first with --environment docker:IMAGE');
+  const image = docker && requested ? await docker.inspectImage(requested) : undefined;
+  const snapshot: SandboxSnapshot = image ? { kind: 'Docker', image } : { kind: 'Wasm' };
+  checkSwitch(store, snapshot);
+  const executor = docker && image ? { shell: docker.dockerShell(image, config.workingDirectory, store) } : {};
   // D31: the fact graph lives on the agent side, in its own database, never in the sandbox.
   const factStore = openNodeSqlStore(join(options.directory, 'facts.sqlite'));
   if (!factStore.ok) throw new Error(`the project memory could not be opened: ${factStore.error.kind}`);
 
   // The same secrets the proxy holds: their values are redacted from every signal before it is written (OB5).
-  const secretStore = nodeSecretStore(config.secrets, options.environment);
+  const secretStore = nodeSecretStore(config.secrets, options.environment, options.resolveSecret);
   // A sign-in is outside the session's directory, so that nothing of the session holds it.
   checkSignIns(config.egress.credentials, config.secrets.signIns, [options.directory]);
   const secrets = secretStore.secrets;
@@ -193,7 +227,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
   const notices = named.kind === 'Some' ? some(new named.value.SandboxNotices()) : none;
   const tokens = named.kind === 'Some' ? some(new named.value.SandboxTokens(nodeTimers.now)) : none;
 
-  const openWorkspace = (prelude: () => string, log: Observer): Promise<OpenedRealm> => {
+  const openWorkspace = async (prelude: () => string, log: Observer): Promise<OpenedRealm> => {
     if (placement.kind === 'Own') {
       // Bind both local files and remote replicas to this session before
       // installing mounts. The session store survives a swapped workspace.
@@ -213,6 +247,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
         })).then(pin);
       }
       return NodeWorkspace.open({
+        ...executor,
         idleMs, capacity,
         host: options.host,
         realm: realmOptionsFor(database, {
@@ -229,8 +264,13 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
       }).then(pin);
     }
     const sandbox = placement.sandbox;
+    if (sandbox.autoStart && options.host.name === 'node') {
+      const { ensureWorkspace } = await import('../sandbox/sandbox-launch.ts');
+      await ensureWorkspace(options.host, sandbox);
+    }
     if (named.kind === 'None' || notices.kind === 'None' || tokens.kind === 'None') throw new Error('the sandbox client was not loaded');
     return RealmClient.open({
+      ...executor,
       start: named.value.sandboxRealmStarter({
         sandbox,
         directory: resolve(options.directory),
@@ -249,6 +289,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
   const transport = fetchTransport(options.fetch);
   const mint = createCredentialMint({ transport, now: nodeTimers.now, keep: secretStore.keep });
   const assembled = await assembleSession({
+    beforeStart: () => saveSnapshot(store, snapshot),
     session: options.session,
     config,
     self: readSelfSources(options.host.name, options.host.commit),
@@ -262,7 +303,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
       // In a named sandbox the other sessions' tokens are looked for too, and this one's are passed to them (E4.2).
       return tokens.kind === 'Some' ? tokens.value.through(proxy, recovered.handedOut) : proxy;
     },
-    profile: RUN_TIME_PROFILE,
+    profile: image ? { ...RUN_TIME_PROFILE, dockerImage: image } : RUN_TIME_PROFILE,
     programHooks: some((hooks) => processHookThread().runner(hooks, config.processKillGraceMs)),
     pyodideLock: () => readFile(join(pyodide, 'pyodide-lock.json'), 'utf8'),
     openWorkspace,
@@ -274,5 +315,5 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
   });
   // What the sandbox had for this session waited for its main agent; from now on each goes to its log as it comes.
   if (notices.kind === 'Some') notices.value.attach((text) => assembled.session.noteSandbox(text));
-  return { ...assembled, sandbox: placement.kind === 'Own' ? { kind: 'Own' } : { kind: 'Named', name: placement.sandbox.name }, signals };
+  return { ...assembled, sandboxSnapshot: snapshot, sandbox: placement.kind === 'Own' ? { kind: 'Own' } : { kind: 'Named', name: placement.sandbox.name }, signals };
 }

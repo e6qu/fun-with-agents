@@ -138,6 +138,9 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
       case 'Fs':
         send(request.id, { kind: 'FsDone', reply: fs.handle(body.request) });
         return;
+      case 'ApplyEnvironment':
+        send(request.id, { kind: 'FsDone', reply: fs.applyEnvironment(body.layer, body.root, body.before, body.edits, body.executables) });
+        return;
       case 'FinishSharedImport':
         send(request.id, { kind: 'SharedImportDone', sealed: fs.finishSharedImport(body.tree, body.id, body.action) });
         return;

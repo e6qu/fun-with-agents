@@ -1,3 +1,4 @@
+import { programEgress } from './program-egress.ts';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -224,3 +225,6 @@ test('retry a transient failure only before publishing text and ignore callbacks
     await opened.workspace.terminate();
   }
 });
+
+test('Wasm program uses a proxy-bound password without seeing it', () => programEgress());
+test('Wasm program uses a proxy-bound API key without seeing it', () => programEgress(undefined, false));

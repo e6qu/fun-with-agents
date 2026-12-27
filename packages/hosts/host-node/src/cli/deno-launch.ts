@@ -52,19 +52,20 @@ const NOTHING: readonly string[] = ['--no-prompt'];
  */
 function sandboxPermissions(): readonly string[] {
   const parsed = parsedArguments(() =>
-    parseArgs({ args: process.argv.slice(3), allowPositionals: true, options: { help: { type: 'boolean', short: 'h' }, sandboxes: { type: 'string' }, config: { type: 'string' } } }),
+    parseArgs({ args: process.argv.slice(3), allowPositionals: true, options: { help: { type: 'boolean', short: 'h' }, sandboxes: { type: 'string' }, workspaces: { type: 'string' }, config: { type: 'string' } } }),
   );
   // The command line itself says what is wrong with arguments it does not take, and prints its usage; it needs nothing to do so.
   if (!parsed.ok) return NOTHING;
   const { values, positionals } = parsed.value;
-  if (values.help === true || values.sandboxes === undefined) return NOTHING;
+  const directory = process.argv[2] === 'workspace' ? values.workspaces : values.sandboxes;
+  if (values.help === true || directory === undefined) return NOTHING;
   const [command, name] = positionals;
-  const sandboxes = resolve(values.sandboxes);
+  const sandboxes = resolve(directory);
   const names = command === 'list' ? (existsSync(sandboxes) ? readdirSync(sandboxes) : []) : name === undefined ? [] : [name];
   // Only names of sandboxes: anything else in the directory, or a name that would reach out of it, is granted nothing.
   const sockets = names.filter((entry) => sandboxNameProblem(entry).kind === 'None').map((entry) => sandboxPaths(sandboxes, entry).socket);
   const permissions = denoSandboxCommandPermissions(resolve(here, '../../../../..'), sandboxes, values.config === undefined ? none : some(resolve(values.config)), sockets);
-  return command === 'verify' && values.config !== undefined ? withHostPaths(permissions, hookFiles(readPolicyConfig(values.config)), []) : permissions;
+  return (command === 'verify' || (process.argv[2] === 'workspace' && command === 'create')) && values.config !== undefined ? withHostPaths(permissions, hookFiles(readPolicyConfig(values.config)), []) : permissions;
 }
 
 /** The permissions of `fwa logs`, `traces` or `metrics`: reading the directory of signal files given. */
@@ -116,7 +117,7 @@ function sessionPermissions(): readonly string[] {
 async function launch(): Promise<number> {
   const command = process.argv[2];
   const permissions =
-    command === 'sandbox'
+    command === 'sandbox' || command === 'workspace'
       ? sandboxPermissions()
       : command === 'policy'
         ? policyPermissions()

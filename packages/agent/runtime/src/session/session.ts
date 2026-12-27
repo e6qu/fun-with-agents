@@ -1395,7 +1395,7 @@ export class Session {
               // The realm's shell calls no tools; a call that came anyway is refused, never run as the hook.
               workspace.hostReturn(request.execution, call.index, call.index, { kind: 'Failed', content: textPayload('a command hook cannot call tools') });
             },
-            { trace: some(span.context), started: () => runner.workStarted(effect.id) },
+            { trace: some(span.context), started: () => runner.workStarted(effect.id), builtinShell: true },
           ),
         );
         const answer: HookAnswer = { kind: 'Ran', end: result.end, stdout: octetPayload(result.stdout), stderr: octetPayload(result.stderr), changes: result.changes };

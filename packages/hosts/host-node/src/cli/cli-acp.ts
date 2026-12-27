@@ -35,6 +35,9 @@ export async function acpCommand(host: RuntimeHost, harness: HarnessLauncher, ar
       options: {
         help: { type: 'boolean', short: 'h' },
         config: { type: 'string' },
+        environment: { type: 'string' },
+        workspace: { type: 'string' },
+        workspaces: { type: 'string' },
         dir: { type: 'string' },
         'follow-queue': { type: 'string' },
         trace: { type: 'boolean' },

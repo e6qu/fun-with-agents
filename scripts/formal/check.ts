@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { checkLean } from './check-lean.ts';
 import { observeCancellations } from './cancel/observe.ts';
+import { observeEnvironment } from './environment/observe.ts';
 import { observeImports, observePins } from './imports/observe.ts';
 import { observeHalts } from './halt/observe.ts';
 import { observeModels } from './model/observe.ts';
@@ -181,4 +182,11 @@ checkModels(jar);
 checkReplicas(jar);
 checkRewinds(jar);
 checkImports(jar);
+{
+  const { reject } = tlc(jar, 'environment', observeEnvironment(work, verbose), 'Atomicity Response', 5);
+  reject('!.last = 1', '!.last = 0', 'Atomicity');
+  reject('x.other = 1', 'x.other = 2', 'Atomicity');
+  reject('op = 2 THEN', 'op = 3 THEN', 'Atomicity');
+  reject('!.accepted = 1', '!.accepted = 0', 'Response');
+}
 checkCancellation(jar);

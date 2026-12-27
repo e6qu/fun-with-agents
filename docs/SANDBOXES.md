@@ -6,6 +6,118 @@ A worker can serve successive conversations without sharing a working tree.
 The agent retains its log, workspace replica, policy, model credentials and egress
 proxy. The model provider and worker location are independent choices.
 
+## Workspaces and environments
+
+A **workspace** is a durable file tree. A **session** is one conversation
+with its own history, budget and selected shell. An **environment** specifies
+how the agent runs the `shell` tool. Omit the workspace flags for a private tree.
+New sessions default to the project's built-in Wasm sandbox.
+
+### Share project files between two conversations
+
+On macOS or Linux, use Node 26 and a Docker engine running Linux containers.
+Run from the checkout after `pnpm install`. Set `ANTHROPIC_API_KEY` for these
+two prompts or use another [configured model](USAGE.md#model-sources).
+
+```bash
+alias fwa='node packages/hosts/host-node/src/cli/cli.ts'
+config=examples/config.claude.json
+fwa workspace create app --workspaces ./projects --config "$config"
+docker pull alpine:latest
+fwa environment create alpine.json --image alpine:latest
+fwa environment inspect alpine.json
+
+fwa run --config "$config" --dir ./sessions --session builder \
+  --workspace app --workspaces ./projects --environment alpine.json \
+  'Use shell to run uname -s > platform.txt'
+fwa run --config "$config" --dir ./sessions --session reader \
+  --workspace app --workspaces ./projects --environment wasm \
+  'Read platform.txt and tell me what it contains.'
+fwa workspace list --workspaces ./projects
+fwa workspace status app --workspaces ./projects
+fwa workspace stop app --workspaces ./projects
+```
+
+The reader sees `platform.txt`. Each session has its own transcript in
+`./sessions`. Files, imports and tree rewinds affect everyone in `app`.
+Use a private tree for work that other members should never see. A workspace
+uses the same storage and membership rules as a named sandbox. Create it with
+a full session config and use compatible realm settings for all members.
+Keep the session directories and workspace store separate. Stop disconnects
+active clients and retains the data. Node starts a stopped workspace on demand.
+On Deno run `fwa workspace start app --workspaces ./projects` before joining
+and use the built-in environment.
+
+To work on a checkout, use `fwa import ./repo` before the first prompt and
+`fwa export --to ./repo` to take changes back. Pass the same configuration,
+session, workspace and environment options as the builder to both commands.
+The agent works on a copy. [Project commands](USAGE.md) describe diff and rewind.
+
+### Select the execution environment
+
+There are two sandbox snapshot kinds. Both attach to the same durable tree.
+Switch between turns by reopening the same session with an explicit selection.
+The transcript, workspace and spent budget carry over. Switching back uses
+the latest files, including edits by other members.
+
+```bash
+fwa environment list --dir ./sessions --session builder
+fwa run --config "$config" --dir ./sessions --session builder \
+  --workspace app --workspaces ./projects --environment wasm \
+  'Read platform.txt and write a summary to summary.txt'
+fwa run --config "$config" --dir ./sessions --session builder \
+  --workspace app --workspaces ./projects --environment docker \
+  'Use shell to run wc -c summary.txt'
+```
+
+- `--environment wasm` uses the built-in WebAssembly shell. `sandbox` is an
+  alias. Save a reusable profile with `fwa environment create builtin.json`.
+- `--environment docker:alpine:latest` selects a local image. A Docker profile
+  created with `--image` records its immutable ID. Keep that image installed.
+  `--environment docker` restores the last selected ID for that conversation,
+  even if a tag moved. Use a profile to retain additional image selections.
+- A session last used in Docker requires an explicit selection. With a queued
+  message, active turn or pending effect, resume using the original executor
+  and finish the work before switching. Restart a long-running server
+  to pick up a different launch selection.
+- The Node API exposes `openNodeSessionInWorkspace(options, { name, workspaces })`
+  from `@fwa/host-node`. Give each conversation a distinct `options.directory`.
+  Set `options.executionEnvironment` to `{ kind: 'Docker', image: 'alpine:latest' }`
+  or `{ kind: 'Wasm' }`. Use `{ kind: 'Docker' }` to restore the saved ID.
+  The result exposes `sandboxSnapshot`. The existing `options.environment` supplies host
+  variables for credentials and deployment.
+- The same selection works with `chat`, `mcp serve`, `rpc`, `acp` and `serve`.
+  A server operator can use `serve --sessions --workspaces ./projects` to
+  expose workspaces. The launch option sets the environment for all sessions
+  opened by that server. Clients cannot choose arbitrary host images.
+
+### What the Docker shell saves
+
+Only the agent's `shell` uses native commands. File tools use the same tree.
+Command hooks, the interactive terminal, `run_command`, `run_code` and
+`run_python` keep their built-in executors. Use `shell` to invoke an image's
+compiler or interpreter. Install dependencies in the image ahead of time.
+
+Use [`fwa-fetch`](USAGE.md#authenticated-requests-from-programs) for HTTPS
+requests through the agent's egress proxy. The container has no direct network.
+
+Each call starts a fresh offline container with a policy-filtered copy under
+`/workspace`. This must be the configured working directory. Use a trusted
+Linux image without declared volumes, with `/bin/sh`, `timeout -k`, `base64`,
+`find` supporting `-mindepth` and `-exec … {} +`, `mktemp`, `mkdir`, `chmod`,
+`wc`, `cat`, `rmdir`, `mkfifo` and `base64 -w 0`. The Node host uses the configured Docker engine. Keep
+`FWA_SANDBOX_URL` unset. See the [containment boundary](CONTAINMENT.md#docker-shell).
+
+Regular files, executable status and directories under `/workspace` persist
+even for a nonzero shell exit. Other permissions, environment variables,
+processes and `/tmp` are ephemeral. Remove symbolic links and special files
+before returning. The bridge limits a tree to 10,000 entries, 16 MiB of
+file contents and 32 MiB of transfer per direction. Session limits also apply.
+An invalid result, timeout before publication, policy denial or concurrent
+tree change discards the batch. Inspect the current files before retrying.
+After a lost response the files may already be saved. The host refuses
+automatic replay of a dispatched native command.
+
 ## Rollout plan
 
 1. Start locally with two disposable sessions. Set the agent limit from the memory
@@ -71,8 +183,8 @@ depends on the executor and the configured grace period (design 7.1).
 
 ### Restarting a named sandbox
 
-Restart the broker and reconnect clients on the same build. Protocol 5
-requires isolated staging for shared imports. If another member changes the
+Restart the broker and reconnect clients on the same build. Protocol 6 adds atomic
+publication of Docker changes and retains isolated staging for shared imports. If another member changes the
 tree while a copy runs, the import is dropped. Retry when the tree is idle.
 A pre-upgrade import interrupted during an in-place copy may have left some
 files in the shared tree. The recovery message flags these for inspection.

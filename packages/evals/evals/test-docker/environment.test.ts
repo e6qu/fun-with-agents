@@ -1,0 +1,170 @@
+// Real Docker-compatible engine and native shell. The model stays offline.
+import { programEgress } from '../test/program-egress.ts';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import process from 'node:process';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Count, ExecutionId, Millis, WorkspacePath, none, textPayload } from '@fwa/core';
+import { openNodeSessionInWorkspace, silentTelemetry } from '@fwa/host-node';
+import { letGoOfSessionDirectory } from '@fwa/host-node/testing';
+import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
+import { host, log, mainState, offline, readFile, settled, tempDirectory, toolResults } from '../test/support.ts';
+
+const image = process.env['FWA_TEST_IMAGE'] ?? 'alpine:latest';
+const cli = fileURLToPath(new URL('../../../hosts/host-node/src/cli/cli.ts', import.meta.url));
+const fwa = (...args: string[]) => execFileSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
+const configText = exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory' });
+
+test('two agent conversations share files across native and sandbox shells, restart and export', async () => {
+  const root = tempDirectory('env');
+  const profile = join(root, 'linux.json');
+  const config = join(root, 'agent.json');
+  writeFileSync(config, configText);
+  const place = { name: 'project', workspaces: join(root, 'w') };
+  const where = ['--workspaces', place.workspaces];
+  const pinned = fwa('environment', 'create', profile, '--image', image);
+  assert.match(pinned, /sha256:/);
+  assert.equal(fwa('environment', 'inspect', profile), pinned);
+  fwa('workspace', 'create', place.name, ...where, '--config', config);
+  assert.match(fwa('workspace', 'list', ...where), /project/);
+  const docker = scriptedProvider('anthropic', [
+    reply(call('a', 'shell', { command: 'for i in 1 2; do echo "$i" >> counts; done; mkdir sub; printf "#!/bin/sh\\necho runnable\\n" > demo; chmod +x demo; printf hello > "sub/a b"; uname -s' })),
+    reply(call('b', 'shell', { command: './demo; cat "sub/a b"; printf "\\000\\001" > binary; echo done >> counts; rm "sub/a b"' })),
+    reply(call('c', 'shell', { command: 'echo bad > CODEOWNERS; echo bad > counts' })),
+    reply(say('Done.')),
+  ]);
+  const wasm = scriptedProvider('anthropic', [
+    reply(call('d', 'shell', { command: 'cat counts; echo peer > peer.txt' })), reply(say('Read.')),
+  ]);
+  const open = (name: string, native: boolean) => openNodeSessionInWorkspace({
+    host, directory: join(root, name), session: 'main', configText, environment: {}, fetch: offline,
+    providers: [native ? docker.provider : wasm.provider], evaluation: none, telemetry: silentTelemetry, notify: () => {},
+    ...(native ? { executionEnvironment: { kind: 'Docker', image } as const } : {}),
+  }, place);
+  const author = ['--dir', root, '--session', 'author', '--workspace', place.name, ...where, '--config', config];
+  const repo = join(root, 'repo');
+  mkdirSync(repo);
+  writeFileSync(join(repo, 'seed.txt'), 'seed');
+  fwa('import', repo, ...author, '--environment', profile);
+  const first = await open('author', true);
+  try {
+    first.session.send('Native task.', 'Next');
+    await settled(first);
+    const results = toolResults(docker.requests.at(-1)!.items);
+    assert.match(results.join('\n'), /Linux/);
+    assert.match(results.join('\n'), /runnable/);
+    assert.match(results.join('\n'), /hello/);
+    assert.match(results.join('\n'), /CODEOWNERS/);
+    assert.equal(await readFile(first, '/workspace/counts'), '1\n2\ndone\n');
+    assert.equal(await readFile(first, '/workspace/binary'), '\0\u0001');
+    await assert.rejects(readFile(first, '/workspace/sub/a b'), /NotFound/);
+    const peer = await open('peer', false);
+    try {
+      peer.session.send('Read it.', 'Next');
+      await settled(peer);
+      assert.match(toolResults(wasm.requests.at(-1)!.items).join('\n'), /1\n2\ndone/);
+      assert.equal(await readFile(first, '/workspace/peer.txt'), 'peer\n');
+      assert.ok(!JSON.stringify(log(peer)).includes('Native task.'));
+      assert.ok(!JSON.stringify(log(first)).includes('Read it.'));
+
+      const cwd = '/workspace';
+      const time = 0;
+      const memoryBytes = 134217728;
+      const hostCalls = 0;
+      assert.ok(WorkspacePath.is(cwd) && Millis.is(time) && Count.is(memoryBytes) && Count.is(hostCalls));
+      const layer = mainState(first).layer;
+      const run = (execution: string, command: string, wallMs = 30000, outputBytes = 20000) => {
+        assert.ok(ExecutionId.is(execution) && Count.is(wallMs) && Count.is(outputBytes));
+        return first.workspace.exec({
+          layer, execution, cwd, program: { kind: 'Shell', command }, seed: { time, random: 1 },
+          limits: { wallMs, outputBytes, memoryBytes, hostCalls }, access: { readable: [cwd], writable: [cwd], protected: [] },
+        }, () => assert.fail('unexpected host call'));
+      };
+      // Force the peer edit precisely between checkout and publication.
+      const apply = first.workspace.applyEnvironment.bind(first.workspace);
+      first.workspace.applyEnvironment = async (...args) => {
+        const path = '/workspace/peer.txt';
+        assert.ok(WorkspacePath.is(path));
+        assert.equal((await peer.workspace.fs({ kind: 'Write', path, layer, content: textPayload('concurrent\n'),
+          protected: [], guard: { kind: 'Unguarded' }, mode: 'Overwrite' })).kind, 'Written');
+        first.workspace.applyEnvironment = apply;
+        return apply(...args);
+      };
+      const conflict = await run('conflict', 'echo stale > counts; echo stale > peer.txt');
+      assert.ok(conflict.end.kind === 'Killed' && /workspace changed/.test(conflict.end.detail), JSON.stringify(conflict.end));
+      assert.equal(await readFile(first, '/workspace/counts'), '1\n2\ndone\n');
+      assert.equal(await readFile(first, '/workspace/peer.txt'), 'concurrent\n');
+      const duplicate = await run('conflict', 'echo duplicate >> counts');
+      assert.ok(duplicate.end.kind === 'Killed' && /unknown/.test(duplicate.end.detail));
+      const link = await run('symlink', 'echo nope > counts; ln -s counts link');
+      assert.equal(link.end.kind, 'Killed');
+      const output = await run('output', 'echo nope > counts; echo too-much', 30000, 4);
+      assert.deepEqual(output.end, { kind: 'LimitExceeded', limit: 'Output' });
+      const timeout = await run('timeout', 'echo nope > counts; sleep 6', 1000);
+      assert.deepEqual(timeout.end, { kind: 'LimitExceeded', limit: 'Time' });
+      const id = 'cancel';
+      assert.ok(ExecutionId.is(id));
+      const stopped = run(id, 'echo nope > counts; sleep 6');
+      setTimeout(() => first.workspace.kill(id, 'EndRealm'), 800);
+      assert.equal((await stopped).end.kind, 'Killed');
+      assert.equal(await readFile(first, '/workspace/counts'), '1\n2\ndone\n');
+    } finally { await peer.workspace.terminate(); }
+  } finally {
+    await first.workspace.terminate();
+    letGoOfSessionDirectory(join(root, 'author'));
+    fwa('workspace', 'stop', place.name, ...where);
+  }
+  try {
+    fwa('export', '--to', repo, ...author, '--environment', profile);
+    assert.equal(readFileSync(join(repo, 'counts'), 'utf8'), '1\n2\ndone\n');
+    assert.equal(readFileSync(join(repo, 'peer.txt'), 'utf8'), 'concurrent\n');
+    assert.match(fwa('turns', ...author, '--environment', profile), /1/);
+    const resumed = await open('author', true);
+    try {
+      assert.equal(await readFile(resumed, '/workspace/counts'), '1\n2\ndone\n');
+      assert.equal(await readFile(resumed, '/workspace/peer.txt'), 'concurrent\n');
+    } finally {
+      await resumed.workspace.terminate();
+      letGoOfSessionDirectory(join(root, 'author'));
+    }
+    // Switch the same conversation twice. The workspace and transcript
+    // survive, and restoring Docker needs no mutable tag or profile.
+    const list = () => fwa('environment', 'list', '--dir', root, '--session', 'author');
+    const before = list();
+    assert.match(before, /"current":"Docker"/);
+    const switchShell = async (native: boolean) => {
+      const provider = scriptedProvider('anthropic', [
+        ...Array.from({ length: native ? 6 : 4 }, () => reply(say('Earlier turn.'))),
+        reply(call(native ? 'native' : 'builtin', 'shell', { command: native ? './demo && cat from-wasm' : 'cat counts; echo switched > from-wasm' })),
+        reply(say('Switched.')),
+      ]);
+      const back = await openNodeSessionInWorkspace({
+        host, directory: join(root, 'author'), session: 'main', configText, environment: {}, fetch: offline,
+        providers: [provider.provider], evaluation: none, telemetry: silentTelemetry, notify: () => {},
+        executionEnvironment: native ? { kind: 'Docker' } : { kind: 'Wasm' },
+      }, place);
+      try {
+        assert.equal(back.sandboxSnapshot.kind, native ? 'Docker' : 'Wasm');
+        assert.ok(JSON.stringify(log(back)).includes('Native task.'));
+        back.session.send(native ? 'Back in Docker.' : 'Use Wasm.', 'Next');
+        await settled(back);
+        const output = toolResults(provider.requests.at(-1)!.items).join('\n');
+        assert.match(output, native ? /runnable\nswitched/ : /1\n2\ndone/);
+        assert.equal(await readFile(back, '/workspace/from-wasm'), 'switched\n');
+      } finally {
+        await back.workspace.terminate();
+        letGoOfSessionDirectory(join(root, 'author'));
+      }
+    };
+    await switchShell(false);
+    assert.match(list(), /"current":"Wasm"/);
+    await switchShell(true);
+    assert.equal(list(), before);
+  } finally { fwa('workspace', 'stop', place.name, ...where); }
+});
+
+test('Docker program uses a proxy-bound password without seeing it', () => programEgress(image));
+test('Docker program uses a proxy-bound API key without seeing it', () => programEgress(image, false));

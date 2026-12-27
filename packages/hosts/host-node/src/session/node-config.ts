@@ -5,7 +5,8 @@
 
 import { readFileSync } from 'node:fs';
 import { err, ok } from '@fwa/core';
-import { describeConfigError, parseConfigWith } from '@fwa/runtime';
+import { parseJson } from '@fwa/codec';
+import { configCodec, describeConfigError, parseConfigWith } from '@fwa/runtime';
 import type { Config, HooksFileReader } from '@fwa/runtime';
 import { RUN_TIME_PROFILE, hostToolRegistry } from './assemble-session.ts';
 
@@ -19,7 +20,18 @@ export const readHooksFile: HooksFileReader = (path) => {
 };
 
 /** As `parseSessionConfig`, with the hooks file read from this host's disk. */
-export function parseNodeSessionConfig(configText: string): Config {
+export type EgressConfiguration = Pick<Config, 'egress' | 'secrets'>;
+export type ConfigureEgress = (settings: EgressConfiguration) => EgressConfiguration;
+
+export function parseNodeSessionConfig(configText: string, configure?: ConfigureEgress): Config {
+  if (configure) {
+    // Only host code supplies the callback. Decode its result again and
+    // run every cross-check, including role and binding overlap checks.
+    const decoded = parseJson(configCodec, configText);
+    if (!decoded.ok) throw new Error(describeConfigError({ kind: 'Parse', error: decoded.error }));
+    const { egress, secrets } = configure({ egress: decoded.value.egress, secrets: decoded.value.secrets });
+    configText = configCodec.encode({ ...decoded.value, egress, secrets });
+  }
   const parsed = parseConfigWith(configText, hostToolRegistry(RUN_TIME_PROFILE).descriptors, readHooksFile);
   if (!parsed.ok) throw new Error(describeConfigError(parsed.error));
   return parsed.value;

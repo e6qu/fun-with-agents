@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The command line's entry on Node: `node packages/hosts/host-node/src/cli/cli.ts run|chat|log|serve|record|records|decisions|sandbox|relay|mcp|egress|rpc|acp|sessions|login|logout ...`.
+// The command line's entry on Node: `node packages/hosts/host-node/src/cli/cli.ts run|chat|log|serve|record|records|decisions|workspace|environment|sandbox|relay|mcp|egress|rpc|acp|sessions|login|logout ...`.
 
 // First: before any vendor SDK makes a client.
 import './vendor-environment.ts';

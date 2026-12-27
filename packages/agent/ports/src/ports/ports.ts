@@ -177,6 +177,8 @@ export type KillMode = 'Ask' | 'EndRealm';
 
 /** What the caller of a run is told of it besides its tool calls and its end. */
 export interface ExecWatch {
+  /** Internal hooks and terminal state scripts use the built-in shell grammar. */
+  readonly builtinShell?: boolean;
   /** The span the run is asked for in, carried to the realm with the request (OB2). */
   readonly trace: Option<TraceContext>;
   /**
