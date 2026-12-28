@@ -36,9 +36,16 @@ function step(file: string, action: string) {
       protected: [], guard: { kind: 'Unguarded' },
     } as const);
     if (action === 'E') assert.equal(fs.handle(write('peer')).kind, 'Written');
+    else if (action === 'R') cut('after');
     else {
+      assert.equal(fs.stageEnvironment('command', 'Begin', ['a', 'b'].map(name => ({
+        path: path('/' + name), offset: 0, bytes: textPayload(name).bytes, end: action === 'U' && name === 'b' ? 'More' : 'Last',
+      }))).kind, 'Patched');
+      if (action === 'U') cut('after');
       armed = action === 'K';
-      const reply = fs.applyEnvironment(layerId, path('/'), [], [write('a'), write('b', action === 'B' ? 'Overwrite' : 'Create')], [path('/a')]);
+      const reply = fs.applyEnvironment(layerId, path('/'), [], [write('a'), write('b', action === 'B' ? 'Overwrite' : 'Create')].map(edit => ({
+        ...edit, content: textPayload(''),
+      })), [path('/a')], 'command');
       cut(reply.kind);
     }
   }
@@ -46,22 +53,27 @@ function step(file: string, action: string) {
 }
 
 export function observeEnvironment(work: string, verbose: boolean) {
-  return ['0KP', '0B', '0EP'].map(schedule => {
+  return ['0KRP', '0URP', '0P', '0B', '0EP'].map(schedule => {
     const file = join(work, 'environment-' + schedule + '.sqlite');
     let peer = 0;
     const trace = [...schedule].map(action => {
       const child = spawnSync(process.execPath, [import.meta.filename, file, action], { encoding: 'utf8', timeout: 10000 });
       if (child.error) throw child.error;
       assert.equal(child.signal, 'SIGKILL', child.stderr);
-      const op = action === 'P' ? 1 : action === 'B' ? 2 : 0;
-      if (op) assert.ok(child.stdout === 'FsFailed' || child.stdout === 'Patched', child.stdout);
+      const op = action === 'P' ? 1 : action === 'B' ? 2 : action === 'U' ? 3 : action === 'K' ? 4 : action === 'R' ? 5 : 0;
+      if (op === 1 || op === 2) assert.ok(child.stdout === 'FsFailed' || child.stdout === 'Patched', child.stdout);
       else assert.equal(child.stdout, action === 'K' ? 'before commit' : 'after');
       if (action === 'E') peer = 1;
       const db = new DatabaseSync(file, { readOnly: true });
       try {
-        const exists = (name: string) => Number(db.prepare('SELECT COUNT(*) AS n FROM entries WHERE path = ? AND deleted = 0').get('/' + name)?.['n']);
-        const runnable = Number(db.prepare('SELECT COUNT(*) AS n FROM entries WHERE path = ? AND deleted = 0 AND (mode & 73) = 73').get('/a')?.['n']);
-        return { peer, op, runnable, other: exists('peer'), first: exists('a'), last: exists('b'), accepted: Number(child.stdout === 'Patched') };
+        const exists = (name: string) => Number(db.prepare('SELECT COUNT(*) AS n FROM entries WHERE layer_id > 0 AND path = ? AND deleted = 0').get('/' + name)?.['n']);
+        const runnable = Number(db.prepare('SELECT COUNT(*) AS n FROM entries WHERE layer_id > 0 AND path = ? AND deleted = 0 AND (mode & 73) = 73').get('/a')?.['n']);
+        const staged = Number(db.prepare('SELECT COUNT(*) AS n FROM entries WHERE layer_id < 0').get()?.['n']);
+        if (action === 'R' || child.stdout === 'Patched') {
+          assert.equal(db.prepare('SELECT 1 FROM file_chunks WHERE layer_id < 0').get(), undefined);
+          assert.equal(db.prepare('SELECT 1 FROM chunks c WHERE refcount != (SELECT COUNT(*) FROM file_chunks WHERE hash = c.hash)').get(), undefined);
+        }
+        return { staged, peer, op, runnable, other: exists('peer'), first: exists('a'), last: exists('b'), accepted: Number(child.stdout === 'Patched') };
       } finally { db.close(); }
     });
     if (verbose) console.table(trace);

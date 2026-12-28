@@ -89,7 +89,9 @@ function syntax(detail: string, at: number): never {
 }
 
 interface Cursor {
-  text: string;
+  readonly text: string;
+  /** Contiguous bodies already parsed after this logical command line. */
+  bodies?: { start: number; end: number };
   at: number;
   /** How many command substitutions the cursor is inside. */
   depth: number;
@@ -104,12 +106,7 @@ interface Cursor {
  */
 export const MAX_SUBSTITUTION_DEPTH = 64;
 
-/**
- * How many here-documents a command line may hold. Each is taken out of the
- * text, which is copied, so their number multiplies the time the line takes:
- * twenty thousand on one line took seconds. A script writing a file with each
- * needs far fewer.
- */
+/** Bound the number of redirections and bodies built for one script. */
 export const MAX_HERE_DOCUMENTS = 1000;
 
 function peek(cursor: Cursor, offset = 0): string {
@@ -118,6 +115,10 @@ function peek(cursor: Cursor, offset = 0): string {
 
 function skipBlanks(cursor: Cursor): void {
   for (;;) {
+    if (cursor.bodies && cursor.at === cursor.bodies.start) {
+      cursor.at = cursor.bodies.end;
+      delete cursor.bodies;
+    }
     const c = peek(cursor);
     if (c === ' ' || c === '\t') cursor.at += 1;
     else if (c === '\\' && peek(cursor, 1) === '\n') cursor.at += 2;
@@ -287,8 +288,9 @@ function endOfLine(cursor: Cursor): number {
 
 /**
  * Reads a here-document: its lines follow the current line, up to a line that
- * is the delimiter alone. The lines are taken out of the text, so the rest of
- * the current line parses as if they were not there.
+ * is the delimiter alone. Locate the line end only once and advance a
+ * separate offset for each body. Keeping the input intact also preserves
+ * source positions for diagnostics in later commands.
  */
 function readHereDocument(cursor: Cursor, at: number): Word {
   if (cursor.line.hereDocuments >= MAX_HERE_DOCUMENTS) unsupported(`more than ${MAX_HERE_DOCUMENTS} here-documents in one command line`, at);
@@ -307,9 +309,9 @@ function readHereDocument(cursor: Cursor, at: number): Word {
       expands = false;
     } else syntax('a here-document delimiter is a plain word', at);
   }
-  const bodyStart = endOfLine(cursor);
+  const bodyStart = cursor.bodies?.start ?? endOfLine(cursor);
   const lines: string[] = [];
-  let scan = bodyStart;
+  let scan = cursor.bodies?.end ?? bodyStart;
   let closed = false;
   while (scan < cursor.text.length) {
     const lineEnd = cursor.text.indexOf('\n', scan);
@@ -324,7 +326,7 @@ function readHereDocument(cursor: Cursor, at: number): Word {
   }
   if (!closed) syntax(`the here-document is never closed by a line saying ${name}`, at);
   const body = lines.map((line) => `${line}\n`).join('');
-  cursor.text = `${cursor.text.slice(0, bodyStart)}${cursor.text.slice(scan)}`;
+  cursor.bodies = { start: bodyStart, end: scan };
   if (!expands) return { parts: [{ kind: 'Literal', text: body }] };
   // An unquoted delimiter: variables and substitutions in the body are expanded, as inside double quotes.
   return { parts: readDoubleQuoted({ text: body, at: 0, depth: cursor.depth, line: cursor.line }, 'HereDocument') };

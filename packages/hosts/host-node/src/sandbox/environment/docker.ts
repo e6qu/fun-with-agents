@@ -1,5 +1,5 @@
 // Operator-selected Linux image. Docker only receives an image ID, fixed
-// resource settings, the shell command and an in-memory project copy.
+// resource settings, the shell command and a streamed project copy.
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import process from 'node:process';
@@ -8,7 +8,7 @@ import { WorkspacePath, describeFsError, jsonPayload, none } from '@fwa/core';
 import type { ExecRequest, HostCallResult, ProcessEnd } from '@fwa/core';
 import type { ProcessResult, Store } from '@fwa/ports';
 import type { ShellEnvironment } from '@fwa/runtime';
-import { checkout, editsFor, MAX_TRANSFER, unpack } from './tree.ts';
+import { checkout, editsFor, MAX_TRANSFER, OutputLimit, publish, resultSpool, unpack } from './tree.ts';
 
 function clientEnv() {
   const { PATH, HOME, DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG, XDG_RUNTIME_DIR } = process.env;
@@ -34,13 +34,31 @@ export async function inspectImage(image: string): Promise<string> {
 // Refuse links and special files. No output is extracted onto the host.
 const bridge = String.raw`set -eu
 cd /workspace
+if [ ! -w . ]; then
+  printf 'INIT\n'
+  IFS= read -r setup
+  [ "$setup" = CHECK ] && [ -w . ] || exit 74
+fi
+printf 'READY\n'
 while IFS=' ' read -r kind encoded data; do
   [ "$kind" != END ] || break
   name=$(printf '%s' "$encoded" | base64 -d && printf .)
   name="./${'$'}{name%.}"
   case "$kind" in
     D) mkdir "$name" ;;
-    F|X) printf '%s' "$data" | base64 -d > "$name"
+    F|X) # BusyBox head can consume the next header when reading a pipe.
+         blocks=$((data / 65536))
+         tail=$((data % 65536))
+         {
+           # Drain dirty pages periodically, even under a small memory limit.
+           while [ "$blocks" -ge 64 ]; do
+             dd bs=65536 count=64 iflag=fullblock conv=fsync status=none
+             blocks=$((blocks - 64))
+           done
+           if [ "$blocks" -gt 0 ]; then dd bs=65536 count="$blocks" iflag=fullblock status=none; fi
+           if [ "$tail" -gt 0 ]; then dd bs="$tail" count=1 iflag=fullblock status=none; fi
+         } > "$name"
+         [ "$(wc -c < "$name")" -eq "$data" ]
          if [ "$kind" = X ]; then chmod +x "$name"; fi ;;
     *) exit 70 ;;
   esac
@@ -110,8 +128,17 @@ find . -mindepth 1 -exec /bin/sh -ec '
 ' sh {} +
 printf 'END\0'`;
 
-function launch(image: string, request: ExecRequest, command: string, input: string, signal: AbortSignal,
-  fetchTool: (args: string, done: (reply: HostCallResult) => void) => void): Promise<Buffer> {
+// On Linux the new volume can be owned by root. Only its owner can
+// change the mode with all capabilities dropped. Run this fixed command
+// before sending any files, while the unprivileged bridge waits for CHECK.
+async function initializeVolume(name: string, signal: AbortSignal): Promise<void> {
+  await promisify(execFile)('docker', ['exec', '--user=0:0', name, 'chmod', '1777', '/workspace'],
+    { signal, timeout: 5000, env: clientEnv() });
+}
+
+function launch(image: string, request: ExecRequest, command: string, snapshot: Awaited<ReturnType<typeof checkout>>,
+  spool: ReturnType<typeof resultSpool>, signal: AbortSignal,
+  fetchTool: (args: string, done: (reply: HostCallResult) => void) => void): Promise<void> {
   const name = 'fwa-' + randomUUID();
   const { wallMs, memoryBytes } = request.limits;
   if (memoryBytes < 6 * 1024 * 1024) throw new Error('Docker requires at least 6 MiB of program memory');
@@ -122,13 +149,15 @@ function launch(image: string, request: ExecRequest, command: string, input: str
   const args = ['run', '--name', name, '--rm', '-i', '--pull=never', '--network=none', '--no-healthcheck', '--read-only',
     '--user=65534:65534', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pids-limit=128',
     '--memory=' + memoryBytes, '--memory-swap=' + memoryBytes, '--cpus=1', '--env=HOME=/tmp', ...proxy,
-    '--tmpfs=/workspace:rw,nosuid,nodev,exec,size=128m,mode=1777', '--tmpfs=/tmp:rw,nosuid,nodev,exec,size=64m,mode=1777',
+    '--mount=type=volume,destination=/workspace,volume-nocopy', '--log-driver=none', '--ulimit=fsize=268435456:268435456',
+    '--tmpfs=/tmp:rw,nosuid,nodev,exec,size=64m,mode=1777',
     '--workdir=/workspace', '--entrypoint=timeout', image, '-k', '2', String(Math.ceil(wallMs / 1000) + 2),
     '/bin/sh', '-c', bridge, 'fwa', request.cwd, command];
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn('docker', args, { env: clientEnv(), stdio: 'pipe' });
-    const data: Buffer[] = [];
+    let initializing = false;
+    let ready = false;
     let size = 0;
     let diagnostic = '';
     let failure: Error | undefined;
@@ -136,29 +165,52 @@ function launch(image: string, request: ExecRequest, command: string, input: str
       child.kill('SIGKILL');
       // Stop only this run. The independent timeout inside the container
       // bounds its lifetime even if the agent or the Docker client dies.
-      execFile('docker', ['rm', '-f', name], { env: clientEnv(), timeout: 5000 }, () => {});
+      execFile('docker', ['rm', '-fv', name], { env: clientEnv(), timeout: 5000 }, () => {});
     };
     signal.addEventListener('abort', stop, { once: true });
     child.on('error', error => { failure = error; });
-    child.stdin.on('error', error => { failure = error; });
     let header = '';
     let finished = false;
     let pending = false;
+    const fail = (error: unknown) => {
+      if (failure || signal.aborted) return;
+      failure = error instanceof Error ? error : new Error('invalid Docker request');
+      stop();
+    };
+    child.stdin.on('error', fail);
+    const write = (chunk: string | Uint8Array) => new Promise<void>((done, failed) => {
+      child.stdin.write(chunk, error => error ? failed(error) : done());
+    });
     child.stdout.on('data', (chunk: Buffer) => {
       if (failure || signal.aborted) return;
       try {
         size += chunk.length;
         if (size > MAX_TRANSFER) throw new Error('Docker response exceeds transfer limit');
-        if (finished) { data.push(chunk); return; }
+        if (finished) { spool.append(chunk); return; }
         const end = chunk.indexOf(10);
         header += chunk.subarray(0, end < 0 ? chunk.length : end).toString('latin1');
         if (header.length > 1024 * 1024) throw new Error('Docker request exceeds transfer limit');
         if (end < 0) return;
         if (pending) throw new Error('overlapping Docker requests');
+        if (!ready) {
+          if (end + 1 !== chunk.length) throw new Error('invalid Docker volume setup reply');
+          if (header === 'INIT' && !initializing) {
+            initializing = true;
+            header = '';
+            void initializeVolume(name, signal).then(() => write('CHECK\n')).catch(fail);
+            return;
+          }
+          if (header !== 'READY') throw new Error('Docker volume setup failed');
+          header = '';
+          pending = true;
+          ready = true;
+          void snapshot.send(write).then(() => { pending = false; }, fail);
+          return;
+        }
         if (header === 'RESULT') {
           finished = true;
           child.stdin.end();
-          data.push(chunk.subarray(end + 1));
+          spool.append(chunk.subarray(end + 1));
           return;
         }
         if (end + 1 !== chunk.length || !/^CALL [A-Za-z0-9+/]*={0,2}$/.test(header)) throw new Error('invalid Docker request');
@@ -173,8 +225,7 @@ function launch(image: string, request: ExecRequest, command: string, input: str
           child.stdin.write((ok ? '0 ' : '1 ') + Buffer.from(bytes).toString('base64') + '\n');
         });
       } catch (error) {
-        failure = error instanceof Error ? error : new Error('invalid Docker request');
-        stop();
+        fail(error);
       }
     });
     child.stderr.on('data', (chunk: Buffer) => {
@@ -184,9 +235,9 @@ function launch(image: string, request: ExecRequest, command: string, input: str
       signal.removeEventListener('abort', stop);
       if (signal.aborted) reject(new Error('Docker command stopped'));
       else if (code !== 0 || failure) reject(new Error(`Docker environment failed (${code}): ${diagnostic || failure?.message || 'check image tools, limits and unsupported files'}`));
-      else resolve(Buffer.concat(data));
+      else if (!finished) reject(new Error('missing Docker response'));
+      else resolve();
     });
-    child.stdin.write(input);
   });
 }
 
@@ -194,7 +245,7 @@ function ended(end: ProcessEnd): ProcessResult {
   return { end, stdout: new Uint8Array(), stderr: new Uint8Array(), value: none, changes: [] };
 }
 
-export function dockerShell(image: string, root: WorkspacePath, store: Store): ShellEnvironment {
+export function dockerShell(image: string, root: WorkspacePath, store: Store, directory: string): ShellEnvironment {
   if (root !== '/workspace') throw new Error('Docker environments require workingDirectory /workspace');
   const runs = new Map<string, AbortController>();
   const calls = new Map<string, { index: number; reply: (result: HostCallResult) => void }>();
@@ -212,7 +263,7 @@ export function dockerShell(image: string, root: WorkspacePath, store: Store): S
     cancel: id => runs.get(id)?.abort(),
     stop: () => { for (const controller of runs.values()) controller.abort(); },
     async run(client, request, onHostCall, watch) {
-      const { execution, program, limits, layer } = request;
+      const { execution, program, limits } = request;
       const key = 'docker-run:' + execution;
       if (store.getValue(key).kind === 'Some' || runs.has(execution)) {
         return ended({ kind: 'Killed', detail: 'previous Docker result unknown after restart, inspect the workspace before retrying' });
@@ -223,6 +274,7 @@ export function dockerShell(image: string, root: WorkspacePath, store: Store): S
       const previous = queue;
       let release = () => {};
       queue = new Promise<void>(resolve => { release = resolve; });
+      let spool: ReturnType<typeof resultSpool> | undefined;
       let timedOut = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -238,23 +290,25 @@ export function dockerShell(image: string, root: WorkspacePath, store: Store): S
         // compute nondeterministic results. Never launch them twice.
         store.setValue(key, 'dispatched');
         let next = 0;
-        const result = unpack(await launch(image, request, program.command, snapshot.input, signal, (args, reply) => {
+        spool = resultSpool(directory);
+        await launch(image, request, program.command, snapshot, spool, signal, (args, reply) => {
           if (next >= limits.hostCalls) throw new Error('Docker host call limit exceeded');
           const index = next++;
           calls.set(execution, { index, reply });
           onHostCall({ index, tool: 'web_fetch', args: jsonPayload(args) });
-        }), root);
-        if (result.stdout.length + result.stderr.length > limits.outputBytes) return ended({ kind: 'LimitExceeded', limit: 'Output' });
+        });
+        const result = unpack(spool, root, limits.outputBytes);
         const edits = editsFor(request, snapshot.visible, result.files, result.executables);
         signal.throwIfAborted();
         if (performance.now() - start >= limits.wallMs) return ended({ kind: 'LimitExceeded', limit: 'Time' });
-        const reply = await client.applyEnvironment(layer, root, snapshot.before, edits, [...result.executables]);
+        const reply = await publish(client, request, root, snapshot.before, spool, result, edits, signal);
         if (reply.kind === 'FsFailed') throw new Error(reply.error.kind === 'MergeConflict'
           ? 'workspace changed during Docker command, changes discarded, review the files before retrying'
           : describeFsError(reply.error));
         if (reply.kind !== 'Patched') throw new Error('unexpected Docker commit reply');
         return { end: { kind: 'Exited', code: result.code }, stdout: result.stdout, stderr: result.stderr, value: none, changes: reply.changes };
       } catch (error) {
+        if (error instanceof OutputLimit) return ended({ kind: 'LimitExceeded', limit: 'Output' });
         return ended(timedOut ? { kind: 'LimitExceeded', limit: 'Time' } : { kind: 'Killed', detail:
           signal.aborted ? 'Docker command stopped' : error instanceof Error ? error.message : 'Docker command failed' });
       } finally {
@@ -262,6 +316,7 @@ export function dockerShell(image: string, root: WorkspacePath, store: Store): S
         calls.delete(execution);
         runs.delete(execution);
         release();
+        spool?.close();
       }
     },
   };

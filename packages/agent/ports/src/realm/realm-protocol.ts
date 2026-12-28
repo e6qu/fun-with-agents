@@ -32,7 +32,8 @@ export interface MountPiece {
 export type RealmRequestBody =
   | { readonly kind: 'Fs'; readonly request: FsRequest }
   /** Publish a native shell's file changes only against the exact tree it saw. */
-  | { readonly kind: 'ApplyEnvironment'; readonly layer: LayerId; readonly root: WorkspacePath; readonly before: readonly EntryInfo[]; readonly edits: readonly FsRequest[]; readonly executables: readonly WorkspacePath[] }
+  | { readonly kind: 'StageEnvironment'; readonly batch: string; readonly action: 'Begin' | 'Append' | 'Discard'; readonly pieces: readonly MountPiece[] }
+  | { readonly kind: 'ApplyEnvironment'; readonly batch: string; readonly layer: LayerId; readonly root: WorkspacePath; readonly before: readonly EntryInfo[]; readonly edits: readonly FsRequest[]; readonly executables: readonly WorkspacePath[] }
   /**
    * A `Snapshot` or `Rewind` of the working tree the sessions of a named
    * sandbox share (section 28), done so the tree keeps its layer id. Sent by
@@ -120,7 +121,8 @@ export const realmRequest: Codec<RealmRequest> = fields<RealmRequest>({
   id: integer,
   body: tagged<RealmRequestBody, 'kind'>('kind', {
     Fs: { request: wire.fsRequest },
-    ApplyEnvironment: { layer: wire.layerId, root: wire.workspacePath, before: list(wire.entryInfo), edits: list(wire.fsRequest), executables: list(wire.workspacePath) },
+    StageEnvironment: { batch: string, action: oneOf(['Begin', 'Append', 'Discard']), pieces: list(fields<MountPiece>({ path: wire.workspacePath, offset: integer, content: payload, end: oneOf(['More', 'Last']) })) },
+    ApplyEnvironment: { batch: string, layer: wire.layerId, root: wire.workspacePath, before: list(wire.entryInfo), edits: list(wire.fsRequest), executables: list(wire.workspacePath) },
     FinishSharedImport: { tree: wire.layerId, id: string, action: oneOf(['Publish', 'Discard']) },
     LookupSharedRewind: { key: wire.effectId },
     SharedTree: { request: wire.fsRequest },
@@ -171,7 +173,7 @@ export type ReplyPhase = RealmRequestBody['kind'] | 'Running';
 const expected: Record<RealmRequestBody['kind'], RealmMessageBody['kind']> = {
   FinishSharedImport: 'SharedImportDone',
   LookupSharedRewind: 'SharedRewindStatus',
-  ApplyEnvironment: 'FsDone', Fs: 'FsDone', SharedTree: 'SharedTreeDone', Exec: 'ProcessDone', HostReturn: 'Done', Kill: 'Done',
+  StageEnvironment: 'FsDone', ApplyEnvironment: 'FsDone', Fs: 'FsDone', SharedTree: 'SharedTreeDone', Exec: 'ProcessDone', HostReturn: 'Done', Kill: 'Done',
   InstallWheel: 'WheelDone', Git: 'GitDone', Npm: 'NpmDone', StageMounts: 'Done', StageFiles: 'Done',
   CommitMounts: 'Done', MountOverlays: 'Overlays',
 };

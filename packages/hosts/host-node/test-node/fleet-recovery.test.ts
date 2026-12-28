@@ -233,7 +233,8 @@ test('disconnecting during upload releases the database even if the transport ca
   assert.deepEqual(f.stored(), frames(old));
 });
 
-test('worker stops sending the snapshot when the link closes during a block', { timeout: 15_000 }, async () => {
+test('worker streams a disk snapshot and stops when the link closes during a block', { timeout: 15_000 }, async t => {
+  t.mock.method(DatabaseSync.prototype, 'serialize', () => assert.fail('serialized the entire workspace'));
   const f = await fixture();
   const sent: string[] = [];
   let stopped: () => void = () => assert.fail();

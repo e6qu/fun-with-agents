@@ -43,10 +43,13 @@ test('environment profiles parse explicitly and never fall back on a typo', () =
 test('a Docker response must contain one complete tree of distinct normalized paths', () => {
   const root = '/workspace';
   assert.ok(WorkspacePath.is(root));
-  const read = (...fields: string[]) => unpack(Buffer.from(['0', '0', '0', ...fields, ''].join('\0')), root);
+  const read = (...fields: string[]) => {
+    const data = Buffer.from(['0', '0', '0', ...fields, ''].join('\0'));
+    return unpack({ length: data.length, read: (offset, length) => data.subarray(offset, offset + length) }, root, 1024);
+  };
   const tree = read('D', 'sub', 'X', 'sub/a\nb', '2', 'hiEND');
   assert.equal(tree.executables.size, 1);
-  assert.equal([...tree.files.values()][1]?.toString(), 'hi');
+  assert.equal([...tree.files.values()][1]?.size, 2);
   assert.throws(() => read('D', '../outside', 'END'), /invalid/);
   assert.throws(() => read('D', 'sub', 'D', 'sub', 'END'), /duplicate/);
   assert.throws(() => read('D', 'sub/missing', 'END'), /parent/);

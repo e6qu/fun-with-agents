@@ -91,6 +91,24 @@ fwa run --config "$config" --dir ./sessions --session builder \
   expose workspaces. The launch option sets the environment for all sessions
   opened by that server. Clients cannot choose arbitrary host images.
 
+### Where workspace files live
+
+Use a disk-backed directory for `--workspaces` and `--dir`. The Node sandbox
+stores files as content-addressed chunks in SQLite. A snapshot seals a layer
+and opens a writable child. Both can read the original chunks. Changing a
+file adds references to the pieces that stayed the same and stores new
+chunks for the changed regions. The built-in shell reads through a bounded
+page cache. Configure its size with `filesystem.pageCacheBytes`. Leave
+room for at least four maximum-size chunks. The cache limit covers workspace
+pages. Process memory, file metadata, tool output and SQLite have their own
+costs.
+
+The Docker shell streams the readable tree to a new disk volume per command.
+It uses the same durable copy-on-write store as Wasm. Switching images or
+reopening a session requires no conversion. A command still copies the
+visible files over the Docker connection in both directions. Use the built-in
+shell for frequent small operations on a large tree.
+
 ### What the Docker shell saves
 
 Only the agent's `shell` uses native commands. File tools use the same tree.
@@ -105,14 +123,20 @@ Each call starts a fresh offline container with a policy-filtered copy under
 `/workspace`. This must be the configured working directory. Use a trusted
 Linux image without declared volumes, with `/bin/sh`, `timeout -k`, `base64`,
 `find` supporting `-mindepth` and `-exec … {} +`, `mktemp`, `mkdir`, `chmod`,
-`wc`, `cat`, `rmdir`, `mkfifo` and `base64 -w 0`. The Node host uses the configured Docker engine. Keep
+`wc`, `cat`, `rmdir`, `mkfifo`, `base64 -w 0` and `dd` with
+`iflag=fullblock`, `conv=fsync` and `status=none`. The Node host uses the configured Docker engine. Keep
 `FWA_SANDBOX_URL` unset. See the [containment boundary](CONTAINMENT.md#docker-shell).
 
 Regular files, executable status and directories under `/workspace` persist
 even for a nonzero shell exit. Other permissions, environment variables,
 processes and `/tmp` are ephemeral. Remove symbolic links and special files
-before returning. The bridge limits a tree to 10,000 entries, 16 MiB of
-file contents and 32 MiB of transfer per direction. Session limits also apply.
+before returning. The bridge limits a tree to 10,000 entries, 256 MiB of
+file contents and 288 MiB of transfer per direction. Session limits also apply.
+Budget for the checkout and build products on the daemon and one temporary
+response file in the session directory. The host checks complete file records
+and sends changes to the workspace in batches of at most 256 KiB. Only one
+upload can publish at a time. A new upload can supersede an unfinished one.
+Review the tree before rerunning a command whose upload was superseded.
 An invalid result, timeout before publication, policy denial or concurrent
 tree change discards the batch. Inspect the current files before retrying.
 After a lost response the files may already be saved. The host refuses
@@ -183,9 +207,9 @@ depends on the executor and the configured grace period (design 7.1).
 
 ### Restarting a named sandbox
 
-Restart the broker and reconnect clients on the same build. Protocol 7 carries
-the executable flag on imported files. It retains atomic publication of Docker
-changes and isolated staging for shared imports. If another member changes the
+Restart the broker and reconnect clients on the same build. Protocol 8 stages
+Docker uploads in chunks before atomic publication. It retains the imported
+executable flag and isolated staging for shared imports. If another member changes the
 tree while a copy runs, the import is dropped. Retry when the tree is idle.
 A pre-upgrade import interrupted during an in-place copy may have left some
 files in the shared tree. The recovery message flags these for inspection.
@@ -237,7 +261,7 @@ Run `bash scripts/test-sandbox-image.sh` to exercise two real connections locall
 ```sh
 docker build -f scripts/sandbox.Dockerfile -t fwa-worker .
 export FWA_SANDBOX_TOKEN="$(openssl rand -hex 32)"
-docker run --rm --read-only --tmpfs /tmp:rw,nosuid,nodev,size=1g --cap-drop ALL \
+docker run --rm --read-only --mount type=volume,dst=/tmp --cap-drop ALL \
   -p 127.0.0.1:8181:8080 -e FWA_SANDBOX_TOKEN fwa-worker
 ```
 
@@ -383,8 +407,9 @@ server's tokens. Keep the model key, worker token and client server token distin
   metadata, adoption requires a recorded depth merge of that exact ID.
 - The worker restores into a fresh private directory and starts the same Node
   permission-confined realm as a local session, with an empty child environment.
-  The supervisor observes committed SQLite changes, serializes a consistent image
-  and transmits changed 64 KiB blocks. The agent checks ordered indices, lengths
+  The supervisor uses [SQLite backup](https://nodejs.org/api/sqlite.html#sqlitebackupsourcedb-path-options)
+  in a read transaction to copy a consistent image to disk. It releases the
+  transaction before streaming changed 64 KiB blocks. The agent checks ordered indices, lengths
   and a SHA-256 manifest. The delta stays uncommitted until the agent validates
   the next reply. A disconnect even after the checksum rolls back that delta.
 - On startup the agent requires a sealed image and a `Ready` reply reporting
@@ -402,7 +427,10 @@ server's tokens. Keep the model key, worker token and client server token distin
   retrying. The next workspace request restores from the last local commit.
   A worker can lose unreplicated writes. There is no guarantee of exactly-once
   external effects. Budget for a full image upload on each wake and a full
-  in-memory scan after changes. Remote limits are 256 MiB per workspace image
+  disk copy and scan after changes. Set the worker's `TMPDIR` to disk-backed
+  scratch with room for the live database, its WAL and a snapshot per active
+  workspace. Memory-backed scratch counts against the worker's RAM limit.
+  Remote limits are 256 MiB per workspace image
   and 64 MiB per frame. Use local compute for larger workspaces.
 - The worker removes scratch space on disconnect and kills abandoned realms
   after 90 seconds without traffic. The agent sends a heartbeat every 20 seconds.

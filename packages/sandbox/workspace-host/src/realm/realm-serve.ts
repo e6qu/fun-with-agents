@@ -138,8 +138,13 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
       case 'Fs':
         send(request.id, { kind: 'FsDone', reply: fs.handle(body.request) });
         return;
+      case 'StageEnvironment':
+        send(request.id, { kind: 'FsDone', reply: fs.stageEnvironment(body.batch, body.action, body.pieces.map(piece => ({
+          path: piece.path, offset: piece.offset, bytes: piece.content.bytes, end: piece.end,
+        }))) });
+        return;
       case 'ApplyEnvironment':
-        send(request.id, { kind: 'FsDone', reply: fs.applyEnvironment(body.layer, body.root, body.before, body.edits, body.executables) });
+        send(request.id, { kind: 'FsDone', reply: fs.applyEnvironment(body.layer, body.root, body.before, body.edits, body.executables, body.batch) });
         return;
       case 'FinishSharedImport':
         send(request.id, { kind: 'SharedImportDone', sealed: fs.finishSharedImport(body.tree, body.id, body.action) });

@@ -628,24 +628,41 @@ raw and encoded test credentials. Check what it received separately from the
 program response, model inputs and event log. The Docker suite also reopens
 one conversation under both executors and restores the original image by ID.
 
+The large-file Docker test writes 18 MiB plus a short suffix in a container
+limited to 16 MiB. It compares binary checksums across two containers,
+instruments range reads and uploads, and checks that an unchanged file
+adds no bytes to the second publication. Both directions use 256 KiB
+workspace requests. Docker itself still receives a full filtered tree.
+[Workspace tests](packages/sandbox/workspace-host/test/node.test.ts)
+check deduplication across a sealed snapshot, cache high water, incomplete
+uploads, interrupted cleanup and superseded batch IDs. The worker tests
+exercise [replication](packages/hosts/host-node/src/sandbox/fleet/worker.ts)
+with a disk backup and also close the link during transfer.
+
 `pnpm run formal` checks [the publication model](scripts/formal/environment/Recovery.tla)
 against [SQLite observations](scripts/formal/environment/observe.ts). Start
-with one writable layer and an empty checkout. There are two file writes,
-one optional peer insert and one variant where the second write requires a
-missing file. Kill the writer before the durable commit or after the reply.
-Read the three paths and the first file’s execute bits directly from SQLite in the parent. A precommit kill
-must leave the original state unchanged. A retry in this fixture exercises
-the filesystem transaction only. Native command replay is a separate concern.
+with one writable layer and an empty checkout. The fixture writes two files.
+An optional peer can insert a file. One variant requires the second file
+to exist. Other schedules kill the writer during staging, before the durable
+commit or after the reply. A separate process opens the database and discards
+unpublished chunks before a new upload. The fixture repeats a filesystem
+operation. It never automatically replays the native command.
 
-[Safety.tla](scripts/formal/environment/Safety.tla) derives visibility from
-the requested operations independently of the reply. The harness requires
+The parent reads visible entries, execute bits and staging rows separately.
+Positive layer keys identify workspace files. Key zero belongs to mount
+staging and minus one to native uploads. Check chunk reference counts after
+cleanup. [Safety.tla](scripts/formal/environment/Safety.tla) derives visibility
+from the requested operations independently of the reply. The harness requires
 complete transition coverage and rejects partial publication, overwriting
-a peer, dropping the executable flag, ignoring the second failure and lying about success. Update the
-schedules and mutations in `scripts/formal/check.ts` when adding transitions.
-This bounded check relies on SQLite transactions and tests presence and executable status.
-The Docker scenario checks bytes, executable status and policy. The model
-does not establish daemon isolation, arbitrary crash timing or durability
-under hardware failure. No new Lean assumptions are needed.
+a peer, retaining staging on restart, dropping executable status, ignoring
+the second failure and lying about success. Update the schedules and mutations
+in `scripts/formal/check.ts` together with changes to the protocol.
+
+This bounded model assumes SQLite transactions and a single native upload
+with one optional peer edit. It checks visibility and cleanup. The implementation
+tests separately exercise competing uploads, byte integrity and memory bounds.
+The model does not establish daemon isolation, arbitrary crash timing or
+durability under hardware failure. No new Lean assumptions are needed.
 
 ### Recovering shared rewinds (28.7)
 

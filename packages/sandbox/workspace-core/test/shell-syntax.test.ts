@@ -152,3 +152,16 @@ test('T8: a command line of more here-documents than the limit is refused, befor
   assert.deepEqual(refusal(documents(20_000)), { kind: 'Unsupported', feature: `more than ${MAX_HERE_DOCUMENTS} here-documents in one command line`, at: 3 + 4 * MAX_HERE_DOCUMENTS + 1 });
   assert.ok(performance.now() - started < 2000);
 });
+
+test('multiple here-documents keep their order and original source positions across lines', () => {
+  const input = "cat <<A <<-'B' | cat # quote '\none\nA\n\ttwo\n\tB\ncat <<C\nthree\nC\n";
+  const parsed = script(input);
+  assert.equal(parsed.steps.length, 2);
+  const redirects = parsed.steps.flatMap(step => step.pipeline.commands.flatMap(command => command.redirects));
+  assert.deepEqual(redirects, ['one\n', 'two\n', 'three\n'].map(text => ({
+    kind: 'Text', text: { parts: [{ kind: 'Literal', text }] },
+  })));
+  assert.equal(refusal(input + ')').at, input.length);
+  assert.equal(script('cat <<A |\nfoo\nA\ncat\necho end').steps.length, 2);
+  assert.equal(script('echo "$(cat <<A\nbody\nA\n)"\necho end').steps.length, 2);
+});

@@ -195,6 +195,10 @@ export interface MountPiece {
  * assigned by SQLite from 1, so no layer has this one and no chain names it.
  */
 const STAGING = 0;
+// A second non-layer key keeps native changes independent of mount imports.
+const ENVIRONMENT = -1;
+type Scratch = typeof STAGING | typeof ENVIRONMENT;
+class InvalidPiece extends Error {}
 
 const FILE_MODE = 0o644;
 const DIRECTORY_MODE = 0o755;
@@ -300,6 +304,7 @@ export class WorkspaceFs {
   private readonly pending = new PendingWrites();
   /** How many bytes of what waits are counted against the page cache. */
   private pinned = 0;
+  private environmentBatch: string | undefined;
   /** The mounts being replaced, while a replacement is under way. */
   private staged: Option<readonly WorkspacePath[]> = none;
 
@@ -366,6 +371,7 @@ export class WorkspaceFs {
     // A replacement of the mounts that was cut short left rows no layer shows. They are of no use to anyone now.
     fs.store.transaction<true>(() => {
       fs.clearStaging();
+      fs.clearStaging(ENVIRONMENT);
       fs.indexLegacyPins();
       return { kind: 'Commit', value: true };
     });
@@ -526,10 +532,51 @@ export class WorkspaceFs {
     this.sql('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run([key, pin]);
   }
 
+  /** Only one native upload is live per realm. A new one supersedes a
+   * disconnected writer. A late piece, commit or discard cannot affect it.
+   * The token lives only in this process, so restart cannot publish a prefix. */
+  stageEnvironment(batch: string, action: 'Begin' | 'Append' | 'Discard', pieces: readonly MountPiece[]): FsReply {
+    const invalid = (detail: string): FsReply => ({ kind: 'FsFailed', error: { kind: 'InvalidRange', detail } });
+    if (!batch) return invalid('missing environment batch');
+    if (action !== 'Begin' && this.environmentBatch !== batch) {
+      return action === 'Discard' ? { kind: 'Patched', changes: [] } : invalid('environment upload superseded');
+    }
+    const answer = this.once(undefined, () => {
+      if (action !== 'Append') this.clearStaging(ENVIRONMENT);
+      if (action !== 'Discard') {
+        if (pieces.reduce((n, p) => n + p.bytes.length, 0) > MOUNT_PIECE_BYTES) {
+          return err({ kind: 'InvalidRange', detail: 'environment upload exceeds piece limit' });
+        }
+        try {
+          for (const piece of pieces) this.stagePiece([], piece, ENVIRONMENT);
+        } catch (error) {
+          if (!(error instanceof InvalidPiece)) throw error;
+          return err({ kind: 'InvalidRange', detail: error.message });
+        }
+      }
+      return ok({ kind: 'Patched', changes: [] });
+    });
+    if (answer.kind === 'Patched') {
+      this.environmentBatch = action === 'Discard' ? undefined : batch;
+    } else if (this.environmentBatch === batch) {
+      // A malformed suffix must invalidate the entire upload.
+      this.environmentBatch = undefined;
+      this.once(undefined, () => {
+        this.clearStaging(ENVIRONMENT);
+        return ok({ kind: 'Patched', changes: [] });
+      });
+    }
+    return answer;
+  }
+
   /** Compare and apply in one transaction. Never drop a directory
    * recursively, and never let this path perform layer operations. */
-  applyEnvironment(layer: LayerId, root: WorkspacePath, before: readonly EntryInfo[], edits: readonly FsRequest[], executables: readonly WorkspacePath[] = []): FsReply {
-    return this.once(undefined, () => {
+  applyEnvironment(layer: LayerId, root: WorkspacePath, before: readonly EntryInfo[], edits: readonly FsRequest[], executables: readonly WorkspacePath[], batch: string): FsReply {
+    const writes = edits.some(edit => edit.kind === 'Write');
+    if (writes && (!batch || this.environmentBatch !== batch)) {
+      return { kind: 'FsFailed', error: { kind: 'InvalidRange', detail: 'environment upload superseded' } };
+    }
+    const result = this.once(undefined, () => {
       const chain = this.writableChain(layer);
       if (!chain.ok) return chain;
       const directory = this.directoryAt(chain.value, root);
@@ -550,7 +597,7 @@ export class WorkspaceFs {
             (edit.kind === 'Remove' && edit.recursive)) {
           return err({ kind: 'InvalidRange', detail: 'invalid environment edit' });
         }
-        const done = this.perform(edit);
+        const done = this.perform(edit, true);
         if (!done.ok) return done;
         const reply = done.value;
         if (reply.kind === 'Removed') changes.push(...reply.changes);
@@ -563,8 +610,11 @@ export class WorkspaceFs {
         } else if (reply.kind === 'DirectoryMade') changes.push(reply.change);
         else throw new Error('unexpected environment edit reply');
       }
+      if (writes) this.clearStaging(ENVIRONMENT);
       return ok({ kind: 'Patched', changes });
     });
+    if (writes && result.kind === 'Patched') this.environmentBatch = undefined;
+    return result;
   }
 
   private once(request: FsRequest | undefined, perform: () => FsResult<FsReply>): FsReply {
@@ -810,20 +860,20 @@ export class WorkspaceFs {
   }
 
   /** Drops everything staged, releasing its chunks. */
-  private clearStaging(): void {
+  private clearStaging(target: Scratch = STAGING): void {
     for (;;) {
-      const rows = this.sql('SELECT path, start, hash FROM file_chunks WHERE layer_id = ? ORDER BY path, start LIMIT ?').all([STAGING, PAGE_ROWS]);
+      const rows = this.sql('SELECT path, start, hash FROM file_chunks WHERE layer_id = ? ORDER BY path, start LIMIT ?').all([target, PAGE_ROWS]);
       for (const row of rows) {
         this.chunks.release(hashAt(row, 2));
-        this.sql('DELETE FROM file_chunks WHERE layer_id = ? AND path = ? AND start = ?').run([STAGING, textAt(row, 0), intAt(row, 1)]);
+        this.sql('DELETE FROM file_chunks WHERE layer_id = ? AND path = ? AND start = ?').run([target, textAt(row, 0), intAt(row, 1)]);
       }
       if (rows.length < PAGE_ROWS) break;
     }
-    this.sql('DELETE FROM entries WHERE layer_id = ?').run([STAGING]);
+    this.sql('DELETE FROM entries WHERE layer_id = ?').run([target]);
   }
 
-  private stagedKind(path: WorkspacePath): Option<'File' | 'Directory'> {
-    const row = this.sql('SELECT kind FROM entries WHERE layer_id = ? AND path = ?').get([STAGING, path]);
+  private stagedKind(path: WorkspacePath, target: Scratch = STAGING): Option<'File' | 'Directory'> {
+    const row = this.sql('SELECT kind FROM entries WHERE layer_id = ? AND path = ?').get([target, path]);
     if (row.kind === 'None') return none;
     return some(textAt(row.value, 0) === 'Directory' ? 'Directory' : 'File');
   }
@@ -840,33 +890,33 @@ export class WorkspaceFs {
     this.putEntry(STAGING, directory, { kind: 'Directory', mode: DIRECTORY_MODE, mtime: this.now() });
   }
 
-  private stagePiece(roots: readonly WorkspacePath[], piece: MountPiece): void {
+  private stagePiece(roots: readonly WorkspacePath[], piece: MountPiece, target: Scratch = STAGING): void {
     const { path, offset, bytes } = piece;
-    if (!roots.some((root) => WorkspacePath.within(path, root))) throw new Error(`${path} is not inside a mount that is being replaced`);
-    if (this.stagedKind(path).kind === 'Some') throw new Error(`${path} is given twice, or is also a directory`);
-    const last = this.lastChunkRow(STAGING, path);
+    if (target === STAGING && !roots.some((root) => WorkspacePath.within(path, root))) throw new InvalidPiece(`${path} is not inside a mount that is being replaced`);
+    if (this.stagedKind(path, target).kind === 'Some') throw new InvalidPiece(`${path} is given twice, or is also a directory`);
+    const last = this.lastChunkRow(target, path);
     const given = last.kind === 'Some' ? last.value.start + last.value.length : 0;
-    if (offset !== given) throw new Error(`a piece of ${path} starts at ${offset}, and ${given} bytes of it were given`);
-    if (piece.end === 'More' && bytes.length === 0) throw new Error(`a piece of ${path} that is not its last holds no bytes`);
+    if (offset !== given) throw new InvalidPiece(`a piece of ${path} starts at ${offset}, and ${given} bytes of it were given`);
+    if (piece.end === 'More' && bytes.length === 0) throw new InvalidPiece(`a piece of ${path} that is not its last holds no bytes`);
     const size = offset + bytes.length;
-    if (size > this.maxFileBytes) throw new Error(`${path} holds at least ${size} bytes; a file may hold ${this.maxFileBytes}`);
-    if (last.kind === 'None') this.stageDirectory(roots, WorkspacePath.parent(path));
+    if (size > this.maxFileBytes) throw new InvalidPiece(`${path} holds at least ${size} bytes; a file may hold ${this.maxFileBytes}`);
+    if (target === STAGING && last.kind === 'None') this.stageDirectory(roots, WorkspacePath.parent(path));
     // Every chunk but the last was cut by its content; the last was cut where the piece ended, so it is cut again with what follows.
     let start = 0;
     let content = bytes;
     if (last.kind === 'Some') {
       start = last.value.start;
       content = concatBytes([this.chunks.load(last.value.hash), bytes]);
-      this.dropChunkRow(STAGING, path, last.value);
+      this.dropChunkRow(target, path, last.value);
     }
     for (const length of chunkLengths(this.chunking, content)) {
-      this.insertChunk(STAGING, path, start, content.subarray(0, length));
+      this.insertChunk(target, path, start, content.subarray(0, length));
       content = content.subarray(length);
       start += length;
     }
     if (piece.end === 'Last') {
-      const hash = contentHash(this.chunkHashes(STAGING, path));
-      this.putEntry(STAGING, path, { kind: 'File', mode: FILE_MODE, size, mtime: this.now(), hash: some(hash) });
+      const hash = contentHash(this.chunkHashes(target, path));
+      this.putEntry(target, path, { kind: 'File', mode: FILE_MODE, size, mtime: this.now(), hash: some(hash) });
     }
   }
 
@@ -936,7 +986,7 @@ export class WorkspaceFs {
     }
   }
 
-  private perform(request: FsRequest): FsResult<FsReply> {
+  private perform(request: FsRequest, stagedWrite = false): FsResult<FsReply> {
     switch (request.kind) {
       case 'Read':
         return this.read(request.layer, request.path, request.range);
@@ -961,6 +1011,21 @@ export class WorkspaceFs {
           if (mode === 'Overwrite') return err({ kind: 'NotFound', path });
           const parent = this.parentDirectory(chain.value, path);
           if (!parent.ok) return parent;
+        }
+        if (stagedWrite) {
+          const file = this.sql('SELECT size, hash FROM entries WHERE layer_id = ? AND path = ?').get([ENVIRONMENT, path]);
+          if (bytes.length || file.kind === 'None') return err({ kind: 'InvalidRange', detail: 'missing or incomplete environment file' });
+          const size = intAt(file.value, 0);
+          const hash = hashAt(file.value, 1);
+          const top = chain.value.top;
+          if (previous.kind === 'Some' && previous.value.layer === top) this.releaseFileChunks(top, path);
+          // Move references without reloading the bytes or touching their refcounts.
+          this.sql('UPDATE file_chunks SET layer_id = ? WHERE layer_id = ? AND path = ?').run([top, ENVIRONMENT, path]);
+          this.sql('DELETE FROM entries WHERE layer_id = ? AND path = ?').run([ENVIRONMENT, path]);
+          this.putEntry(top, path, { kind: 'File', mode: FILE_MODE, size, mtime: this.now(), hash: some(hash) });
+          return ok({ kind: 'Written', change: previous.kind === 'Some'
+            ? { kind: 'Modified', path, before: previous.value.hash, after: hash }
+            : { kind: 'Added', path, hash } });
         }
         if (bytes.length > this.maxFileBytes) {
           return err({ kind: 'TooLarge', path, size: bytes.length, limit: this.maxFileBytes });
@@ -1287,7 +1352,7 @@ export class WorkspaceFs {
           kind: 'ReadDone',
           info,
           content: { mediaType: OCTET_STREAM, bytes },
-          coverage: whole ? { kind: 'Whole' } : { kind: 'Partial', totalLines: this.countLines(layer, path, node.size) },
+          coverage: whole ? { kind: 'Whole' } : { kind: 'Partial', totalLines: this.counted?.hash === node.hash ? this.counted.lines : this.countLines(layer, path, node.size, node.hash) },
         });
       }
       case 'Lines': {
@@ -1742,7 +1807,7 @@ export class WorkspaceFs {
     if (rows.some((row) => row.layer === top && row.state.kind === 'File')) this.releaseFileChunks(top, path);
   }
 
-  private putEntry(layer: LayerKey | typeof STAGING, path: WorkspacePath, state: StoredState<StoredHash>): void {
+  private putEntry(layer: LayerKey | Scratch, path: WorkspacePath, state: StoredState<StoredHash>): void {
     const parent = path === '/' ? '' : WorkspacePath.parent(path);
     const kind = state.kind === 'Directory' ? 'Directory' : 'File';
     const mode = state.kind === 'Tombstone' ? 0 : state.mode;
@@ -1905,29 +1970,29 @@ export class WorkspaceFs {
   }
 
   /** A file's chunk rows, in order. */
-  private chunkRows(layer: LayerKey | typeof STAGING, path: WorkspacePath): readonly ChunkRow[] {
+  private chunkRows(layer: LayerKey | Scratch, path: WorkspacePath): readonly ChunkRow[] {
     return this.sql(`SELECT ${CHUNK_ROW_COLUMNS} FROM file_chunks WHERE layer_id = ? AND path = ? ORDER BY start`)
       .all([layer, path])
       .map((row) => chunkRowAt(row, 0));
   }
 
-  private chunkHashes(layer: LayerKey | typeof STAGING, path: WorkspacePath): readonly Sha256[] {
+  private chunkHashes(layer: LayerKey | Scratch, path: WorkspacePath): readonly Sha256[] {
     return this.chunkRows(layer, path).map((row) => row.hash);
   }
 
   /** The row that holds byte `position`, or the last before it when no row does. */
-  private chunkRowBefore(layer: LayerKey | typeof STAGING, path: WorkspacePath, position: number): Option<ChunkRow> {
+  private chunkRowBefore(layer: LayerKey | Scratch, path: WorkspacePath, position: number): Option<ChunkRow> {
     const row = this.sql(
       `SELECT ${CHUNK_ROW_COLUMNS} FROM file_chunks WHERE layer_id = ? AND path = ? AND start <= ? ORDER BY start DESC LIMIT 1`,
     ).get([layer, path, position]);
     return row.kind === 'Some' ? some(chunkRowAt(row.value, 0)) : none;
   }
 
-  private lastChunkRow(layer: LayerKey | typeof STAGING, path: WorkspacePath): Option<ChunkRow> {
+  private lastChunkRow(layer: LayerKey | Scratch, path: WorkspacePath): Option<ChunkRow> {
     return this.chunkRowBefore(layer, path, Number.MAX_SAFE_INTEGER);
   }
 
-  private insertChunkRow(layer: LayerKey | typeof STAGING, path: WorkspacePath, row: ChunkRow): void {
+  private insertChunkRow(layer: LayerKey | Scratch, path: WorkspacePath, row: ChunkRow): void {
     this.sql('INSERT INTO file_chunks (layer_id, path, start, length, hash) VALUES (?, ?, ?, ?, ?)').run([
       layer,
       path,
@@ -1938,19 +2003,19 @@ export class WorkspaceFs {
   }
 
   /** Stores `data` as the chunk of a file that starts at `start`, where no row is. */
-  private insertChunk(layer: LayerKey | typeof STAGING, path: WorkspacePath, start: number, data: Uint8Array): void {
+  private insertChunk(layer: LayerKey | Scratch, path: WorkspacePath, start: number, data: Uint8Array): void {
     const hash = hashBytes(data);
     this.chunks.put(hash, data);
     this.insertChunkRow(layer, path, { start, length: data.length, hash });
   }
 
-  private dropChunkRow(layer: LayerKey | typeof STAGING, path: WorkspacePath, row: ChunkRow): void {
+  private dropChunkRow(layer: LayerKey | Scratch, path: WorkspacePath, row: ChunkRow): void {
     this.chunks.release(row.hash);
     this.sql('DELETE FROM file_chunks WHERE layer_id = ? AND path = ? AND start = ?').run([layer, path, row.start]);
   }
 
   /** Releases and deletes the rows of a file that start in `[from, to)`, a page at a time. */
-  private dropChunkRows(layer: LayerKey | typeof STAGING, path: WorkspacePath, from: number, to: number): void {
+  private dropChunkRows(layer: LayerKey | Scratch, path: WorkspacePath, from: number, to: number): void {
     for (;;) {
       const rows = this.sql(
         `SELECT ${CHUNK_ROW_COLUMNS} FROM file_chunks WHERE layer_id = ? AND path = ? AND start >= ? AND start < ? ORDER BY start LIMIT ?`,
@@ -2029,13 +2094,17 @@ export class WorkspaceFs {
     if (expected !== size) throw corrupt(`${path} has chunks for ${expected} bytes and holds ${size}`);
   }
 
-  private countLines(layer: LayerKey, path: WorkspacePath, size: number): number {
+  // Sequential byte-range reads of the same version share one line scan.
+  private counted: { hash: string; lines: number } | undefined;
+
+  private countLines(layer: LayerKey, path: WorkspacePath, size: number, hash: string): number {
     let scan = lineScanStart;
     this.eachChunk(layer, path, size, (chunk) => {
       scan = scanLines(scan, chunk, 1, 0);
       return 'Continue';
     });
-    return lineTotal(scan);
+    this.counted = { hash, lines: lineTotal(scan) };
+    return this.counted.lines;
   }
 
   /**
