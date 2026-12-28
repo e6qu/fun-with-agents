@@ -220,8 +220,8 @@ test('Docker round trips a workspace larger than container memory using bounded 
       for (const edit of args[3]) if (edit.kind === 'Write') assert.equal(edit.content.bytes.length, 0);
       return apply(...args);
     };
-    const created = await run('large-create', 'set -e; for i in 1 2 3 4 5 6; do dd if=/dev/urandom bs=65536 count=48 conv=fsync status=none >> data; done; printf END >> data; : > empty; sha256sum data');
-    assert.deepEqual(created.end, { kind: 'Exited', code: 0 });
+    const created = await run('large-create', 'set -e; test "$(id -u)" = 65534; test "$(id -g)" = 65534; for i in 1 2 3 4 5 6; do dd if=/dev/urandom bs=65536 count=48 conv=fsync status=none >> data; done; printf END >> data; : > empty; sha256sum data');
+    assert.deepEqual(created.end, { kind: 'Exited', code: 0 }, JSON.stringify([created.end, new TextDecoder().decode(created.stderr)]));
     const size = 18 * 1024 * 1024 + 3;
     assert.equal(stats.uploaded, size);
     const verify = await run('large-check', 'set -e; test -f empty; sha256sum data; printf ok > result');

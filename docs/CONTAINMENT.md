@@ -190,9 +190,11 @@ leaves loopback. The launcher clears both cases of the
 [Docker proxy variables](https://docs.docker.com/engine/cli/proxy/).
 The agent supplies no bind mount, daemon socket or model key. It uses a fresh
 [anonymous volume](https://docs.docker.com/engine/storage/volumes/#named-and-anonymous-volumes)
-with `volume-nocopy` for `/workspace`. When needed, the host initializes
-just the volume root via [docker cp](https://docs.docker.com/reference/cli/docker/container/cp/)
-with a fixed empty-directory header before transferring files. Docker removes
+with `volume-nocopy` for `/workspace`. On engines that create a root-owned
+volume, the host runs one fixed `chmod 1777 /workspace` as container UID 0
+with all capabilities dropped. This uses the trusted image before any
+workspace files arrive. The bridge checks writability as UID 65534 before
+checkout. All agent commands run as UID and GID 65534. Docker removes
 the volume with the disposable container. Only `/tmp` uses
 [tmpfs](https://docs.docker.com/engine/storage/tmpfs/) for program scratch.
 

@@ -34,7 +34,12 @@ export async function inspectImage(image: string): Promise<string> {
 // Refuse links and special files. No output is extracted onto the host.
 const bridge = String.raw`set -eu
 cd /workspace
-if [ -w . ]; then printf 'READY\n'; else printf 'INIT\n'; fi
+if [ ! -w . ]; then
+  printf 'INIT\n'
+  IFS= read -r setup
+  [ "$setup" = CHECK ] && [ -w . ] || exit 74
+fi
+printf 'READY\n'
 while IFS=' ' read -r kind encoded data; do
   [ "$kind" != END ] || break
   name=$(printf '%s' "$encoded" | base64 -d && printf .)
@@ -123,27 +128,12 @@ find . -mindepth 1 -exec /bin/sh -ec '
 ' sh {} +
 printf 'END\0'`;
 
-// Some engines create an anonymous volume owned by root. Initialize
-// just its root directory via docker cp -a before sending any project bytes.
-// No image code runs as root. The fixed tar header contains no user data.
-function initializeVolume(name: string, signal: AbortSignal): Promise<void> {
-  const tar = Buffer.alloc(1536);
-  tar.write('./');
-  tar.write('0000700', 100);
-  tar.write('0177776', 108);
-  tar.write('0177776', 116);
-  tar.write('00000000000', 124);
-  tar.write('00000000000', 136);
-  tar.fill(32, 148, 156);
-  tar.write('5', 156);
-  tar.write('ustar\0' + '00', 257);
-  tar.write(tar.reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, '0') + '\0 ', 148);
-  return new Promise((resolve, reject) => {
-    const child = execFile('docker', ['cp', '-a', '-', name + ':/workspace'], { signal, timeout: 5000, env: clientEnv() },
-      error => error ? reject(error) : resolve());
-    child.stdin?.on('error', reject);
-    child.stdin?.end(tar);
-  });
+// On Linux the new volume can be owned by root. Only its owner can
+// change the mode with all capabilities dropped. Run this fixed command
+// before sending any files, while the unprivileged bridge waits for CHECK.
+async function initializeVolume(name: string, signal: AbortSignal): Promise<void> {
+  await promisify(execFile)('docker', ['exec', '--user=0:0', name, 'chmod', '1777', '/workspace'],
+    { signal, timeout: 5000, env: clientEnv() });
 }
 
 function launch(image: string, request: ExecRequest, command: string, snapshot: Awaited<ReturnType<typeof checkout>>,
@@ -166,6 +156,7 @@ function launch(image: string, request: ExecRequest, command: string, snapshot: 
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn('docker', args, { env: clientEnv(), stdio: 'pipe' });
+    let initializing = false;
     let ready = false;
     let size = 0;
     let diagnostic = '';
@@ -174,7 +165,7 @@ function launch(image: string, request: ExecRequest, command: string, snapshot: 
       child.kill('SIGKILL');
       // Stop only this run. The independent timeout inside the container
       // bounds its lifetime even if the agent or the Docker client dies.
-      execFile('docker', ['rm', '-f', name], { env: clientEnv(), timeout: 5000 }, () => {});
+      execFile('docker', ['rm', '-fv', name], { env: clientEnv(), timeout: 5000 }, () => {});
     };
     signal.addEventListener('abort', stop, { once: true });
     child.on('error', error => { failure = error; });
@@ -202,12 +193,18 @@ function launch(image: string, request: ExecRequest, command: string, snapshot: 
         if (end < 0) return;
         if (pending) throw new Error('overlapping Docker requests');
         if (!ready) {
-          if ((header !== 'READY' && header !== 'INIT') || end + 1 !== chunk.length) throw new Error('Docker volume setup failed');
-          const setup = header === 'INIT' ? initializeVolume(name, signal) : Promise.resolve();
+          if (end + 1 !== chunk.length) throw new Error('invalid Docker volume setup reply');
+          if (header === 'INIT' && !initializing) {
+            initializing = true;
+            header = '';
+            void initializeVolume(name, signal).then(() => write('CHECK\n')).catch(fail);
+            return;
+          }
+          if (header !== 'READY') throw new Error('Docker volume setup failed');
           header = '';
           pending = true;
           ready = true;
-          void setup.then(() => snapshot.send(write)).then(() => { pending = false; }, fail);
+          void snapshot.send(write).then(() => { pending = false; }, fail);
           return;
         }
         if (header === 'RESULT') {
