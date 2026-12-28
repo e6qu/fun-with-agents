@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { WorkspacePath } from '@fwa/core';
+import { WorkspacePath, hashBytes } from '@fwa/core';
+import { millis } from '../../../agent/core/test/support.ts';
 import { environmentOption } from '../src/cli/cli-environment.ts';
 import { parseCommandLine } from '../src/cli/cli-main.ts';
 import { unpack } from '../src/sandbox/environment/tree.ts';
@@ -56,6 +57,28 @@ test('a Docker response must contain one complete tree of distinct normalized pa
   assert.throws(() => read('F', 'file', '4', 'hi'), /incomplete/);
   assert.throws(() => read('D', 'dir'), /malformed/);
   assert.throws(() => read('END', 'more'), /trailing/);
+  assert.throws(() => read('R', 'F', 'absent', 'abc', 'END'), /reference/);
+  assert.throws(() => read('R', 'D', 'dir', 'abc', 'END'), /reference/);
+});
+
+test('references are limited to the exact visible checkout and count toward the tree budget', () => {
+  const root = '/workspace';
+  const file = '/workspace/data';
+  assert.ok(WorkspacePath.is(root) && WorkspacePath.is(file));
+  const read = (name: string, digest: string, size: number, extra: string[] = ['END']) => {
+    const data = Buffer.from(['0', '0', '0', 'R', 'X', name, digest, ...extra, ''].join('\0'));
+    return unpack({ length: data.length, read: (offset, length) => data.subarray(offset, offset + length) }, root, 1024, new Map([
+      [file, { kind: 'File', mode: 0o644, path: file, size, mtime: millis(0), digest: 'abc',
+        content: { kind: 'FileContent', hash: hashBytes(data) } }],
+    ]));
+  };
+  const max = 256 * 1024 * 1024;
+  assert.equal(read('data', 'abc', max).files.get(file)?.kind, 'Reuse');
+  assert.throws(() => read('other', 'abc', max), /reference/);
+  assert.throws(() => read('data', 'wrong', max), /reference/);
+  assert.throws(() => read('data', 'abc', 1), /reference/);
+  assert.throws(() => read('data', 'abc', max, ['F', 'more', '1', 'xEND']), /exceeds/);
+  assert.throws(() => read('data', 'abc', max, ['R', 'F', 'data', 'abc', 'END']), /duplicate/);
 });
 
 test('a session cannot switch executors during recovery, including between effects', () => {

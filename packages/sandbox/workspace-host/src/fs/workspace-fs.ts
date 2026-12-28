@@ -571,8 +571,19 @@ export class WorkspaceFs {
 
   /** Compare and apply in one transaction. Never drop a directory
    * recursively, and never let this path perform layer operations. */
-  applyEnvironment(layer: LayerId, root: WorkspacePath, before: readonly EntryInfo[], edits: readonly FsRequest[], executables: readonly WorkspacePath[], batch: string): FsReply {
-    const writes = edits.some(edit => edit.kind === 'Write');
+  applyEnvironment(layer: LayerId, root: WorkspacePath, before: readonly EntryInfo[], edits: readonly FsRequest[], executables: readonly WorkspacePath[], batch: string,
+    reuse: readonly WorkspacePath[] = []): FsReply {
+    const retained = new Set(reuse);
+    const targets = new Set<WorkspacePath>();
+    for (const edit of edits) {
+      if (edit.kind !== 'Write') continue;
+      if (targets.has(edit.path)) return { kind: 'FsFailed', error: { kind: 'InvalidRange', detail: 'duplicate environment write' } };
+      targets.add(edit.path);
+    }
+    if (retained.size !== reuse.length || reuse.some(path => !targets.has(path))) {
+      return { kind: 'FsFailed', error: { kind: 'InvalidRange', detail: 'invalid environment file references' } };
+    }
+    const writes = targets.size > retained.size;
     if (writes && (!batch || this.environmentBatch !== batch)) {
       return { kind: 'FsFailed', error: { kind: 'InvalidRange', detail: 'environment upload superseded' } };
     }
@@ -597,7 +608,8 @@ export class WorkspaceFs {
             (edit.kind === 'Remove' && edit.recursive)) {
           return err({ kind: 'InvalidRange', detail: 'invalid environment edit' });
         }
-        const done = this.perform(edit, true);
+        const retain = edit.kind === 'Write' && retained.has(edit.path);
+        const done = this.perform(edit, retain ? 'Reuse' : 'Staged');
         if (!done.ok) return done;
         const reply = done.value;
         if (reply.kind === 'Removed') changes.push(...reply.changes);
@@ -986,7 +998,7 @@ export class WorkspaceFs {
     }
   }
 
-  private perform(request: FsRequest, stagedWrite = false): FsResult<FsReply> {
+  private perform(request: FsRequest, source: 'Inline' | 'Staged' | 'Reuse' = 'Inline'): FsResult<FsReply> {
     switch (request.kind) {
       case 'Read':
         return this.read(request.layer, request.path, request.range);
@@ -1012,7 +1024,20 @@ export class WorkspaceFs {
           const parent = this.parentDirectory(chain.value, path);
           if (!parent.ok) return parent;
         }
-        if (stagedWrite) {
+        if (source === 'Reuse') {
+          // A permission change may only retain this path's existing bytes.
+          // An inherited file needs its own references before updating mode.
+          if (bytes.length || mode !== 'Overwrite' || request.guard.kind !== 'ReadAs' ||
+              found.kind !== 'Present' || found.node.kind !== 'File' || previous.kind !== 'Some') {
+            return err({ kind: 'InvalidRange', detail: 'invalid environment file reference' });
+          }
+          const hash = previous.value.hash;
+          const node = { ...found.node, mtime: this.now(), hash: some(hash) };
+          if (found.layer === chain.value.top) this.putEntry(chain.value.top, path, node);
+          else this.placeFile(chain.value, path, this.rowsAt(chain.value, path), found.layer, path, node);
+          return ok({ kind: 'Written', change: { kind: 'Modified', path, before: hash, after: hash } });
+        }
+        if (source === 'Staged') {
           const file = this.sql('SELECT size, hash FROM entries WHERE layer_id = ? AND path = ?').get([ENVIRONMENT, path]);
           if (bytes.length || file.kind === 'None') return err({ kind: 'InvalidRange', detail: 'missing or incomplete environment file' });
           const size = intAt(file.value, 0);

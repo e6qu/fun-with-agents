@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { checkLean } from './check-lean.ts';
 import { observeCancellations } from './cancel/observe.ts';
 import { observeExports } from './environment/exports.ts';
+import { observeReuse } from './reuse/observe.ts';
 import { observeEnvironment } from './environment/observe.ts';
 import { observeImports, observePins } from './imports/observe.ts';
 import { observeHalts } from './halt/observe.ts';
@@ -190,6 +191,15 @@ checkImports(jar);
   reject('op = 2 THEN', 'op = 3 THEN', 'Atomicity');
   reject('!.op = 5, !.staged = 0', '!.op = 5, !.staged = 1', 'Cleanup');
   reject('!.runnable = 1', '!.runnable = 0', 'Atomicity');
+  reject('!.accepted = 1', '!.accepted = 0', 'Response');
+}
+{
+  const { reject } = tlc(jar, 'reuse', observeReuse(work, verbose), 'Isolation Sharing Response', 8);
+  reject('!.mode = 1', '!.mode = 1, !.baseMode = 1', 'Isolation');
+  reject('x.live # 1', 'x.live = 3', 'Isolation');
+  reject('op # 1', 'op = 2', 'Isolation');
+  reject('!.refs = @ + 1', '!.refs = @', 'Sharing');
+  reject('!.refs = @ - 1', '!.refs = @', 'Sharing');
   reject('!.accepted = 1', '!.accepted = 0', 'Response');
 }
 checkCancellation(jar);

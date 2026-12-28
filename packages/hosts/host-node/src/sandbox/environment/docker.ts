@@ -1,6 +1,7 @@
 // Operator-selected Linux image. Docker only receives an image ID, fixed
 // resource settings, the shell command and a streamed project copy.
 import { execFile, spawn } from 'node:child_process';
+import { channel } from 'node:diagnostics_channel';
 import { randomUUID } from 'node:crypto';
 import process from 'node:process';
 import { promisify } from 'node:util';
@@ -8,7 +9,9 @@ import { WorkspacePath, describeFsError, jsonPayload, none } from '@fwa/core';
 import type { ExecRequest, HostCallResult, ProcessEnd } from '@fwa/core';
 import type { ProcessResult, Store } from '@fwa/ports';
 import type { ShellEnvironment } from '@fwa/runtime';
-import { checkout, editsFor, MAX_TRANSFER, OutputLimit, publish, resultSpool, unpack } from './tree.ts';
+import { checkout, editsFor, MAX_TRANSFER, OutputLimit, PIECE, publish, resultSpool, unpack } from './tree.ts';
+
+const transfer = channel('fwa.docker.transfer');
 
 function clientEnv() {
   const { PATH, HOME, DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG, XDG_RUNTIME_DIR } = process.env;
@@ -39,6 +42,8 @@ if [ ! -w . ]; then
   IFS= read -r setup
   [ "$setup" = CHECK ] && [ -w . ] || exit 74
 fi
+logs=$(mktemp -d /tmp/fwa.XXXXXXXX)
+export FWA_PIPE="$logs"
 printf 'READY\n'
 while IFS=' ' read -r kind encoded data; do
   [ "$kind" != END ] || break
@@ -59,13 +64,15 @@ while IFS=' ' read -r kind encoded data; do
            if [ "$tail" -gt 0 ]; then dd bs="$tail" count=1 iflag=fullblock status=none; fi
          } > "$name"
          [ "$(wc -c < "$name")" -eq "$data" ]
+         if [ "$data" -ge ${PIECE} ]; then
+           IFS= read -r digest
+           : > "$logs/seen-$digest"
+         fi
          if [ "$kind" = X ]; then chmod +x "$name"; fi ;;
     *) exit 70 ;;
   esac
 done
 [ "$kind" = END ]
-logs=$(mktemp -d /tmp/fwa.XXXXXXXX)
-export FWA_PIPE="$logs"
 export PATH="$logs:$PATH"
 mkfifo "$logs/request" "$logs/reply"
 cat > "$logs/fwa-fetch" <<'FETCH'
@@ -120,6 +127,14 @@ find . -mindepth 1 -exec /bin/sh -ec '
       n=$(wc -c < "$file")
       kind=F
       if [ -x "$file" ]; then kind=X; fi
+      if [ "$n" -ge ${PIECE} ] && command -v sha256sum >/dev/null; then
+        sum=$({ printf "%s\000" "$name"; cat "$file"; } | sha256sum)
+        digest=${'$'}{sum%% *}
+        if [ -f "$FWA_PIPE/seen-$digest" ]; then
+          printf "R\000%s\000%s\000%s\000" "$kind" "$name" "$digest"
+          continue
+        fi
+      fi
       printf "%s\000%s\000%s\000" "$kind" "$name" "$n"
       cat "$file"
     else exit 72
@@ -297,11 +312,16 @@ export function dockerShell(image: string, root: WorkspacePath, store: Store, di
           calls.set(execution, { index, reply });
           onHostCall({ index, tool: 'web_fetch', args: jsonPayload(args) });
         });
-        const result = unpack(spool, root, limits.outputBytes);
+        const result = unpack(spool, root, limits.outputBytes, snapshot.visible);
+        if (transfer.hasSubscribers) {
+          let reusedBytes = 0;
+          for (const file of result.files.values()) if (file?.kind === 'Reuse') reusedBytes += file.size;
+          transfer.publish({ responseBytes: spool.length, reusedBytes });
+        }
         const edits = editsFor(request, snapshot.visible, result.files, result.executables);
         signal.throwIfAborted();
         if (performance.now() - start >= limits.wallMs) return ended({ kind: 'LimitExceeded', limit: 'Time' });
-        const reply = await publish(client, request, root, snapshot.before, spool, result, edits, signal);
+        const reply = await publish(client, request, root, snapshot, spool, result, edits, signal);
         if (reply.kind === 'FsFailed') throw new Error(reply.error.kind === 'MergeConflict'
           ? 'workspace changed during Docker command, changes discarded, review the files before retrying'
           : describeFsError(reply.error));
