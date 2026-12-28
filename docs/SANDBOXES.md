@@ -183,8 +183,9 @@ depends on the executor and the configured grace period (design 7.1).
 
 ### Restarting a named sandbox
 
-Restart the broker and reconnect clients on the same build. Protocol 6 adds atomic
-publication of Docker changes and retains isolated staging for shared imports. If another member changes the
+Restart the broker and reconnect clients on the same build. Protocol 7 carries
+the executable flag on imported files. It retains atomic publication of Docker
+changes and isolated staging for shared imports. If another member changes the
 tree while a copy runs, the import is dropped. Retry when the tree is idle.
 A pre-upgrade import interrupted during an in-place copy may have left some
 files in the shared tree. The recovery message flags these for inspection.

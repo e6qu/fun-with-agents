@@ -4661,13 +4661,14 @@ its own. `run --events jsonl` has `run`'s signals.
     pipes. Every file is opened without following links.
   - `project.import.maxFiles`, `maxFileBytes` and `maxTotalBytes` are required; going
     over one refuses the import and names the setting.
-  - Executable bits are not carried.
-- **The record.** The scan lists each file with size and sha256; the list is stored, and
+  - The owner execute bit selects 0755 or 0644 inside the workspace. The file
+    and its mode are written in one operation.
+- **The record.** The scan stores each file's size, SHA-256 and executable flag, and
   its sha256 is the import's hash summary. The import is a `workspace_moved` event
   (`Imported`) on the main agent with the source directory, summary, counts and layers,
   delivered as a message, so the agent's next context says what came from where.
 - **Steps.** Record the move before sealing the current layer. Check each file
-  against its scanned size and hash as it is copied. A read error abandons the
+  against its scanned size, hash and executable flag as it is copied. A read error abandons the
   copy. The session records when every file is in. On recovery that durable
   marker determines whether to finish or discard. The message to the agent and
   the end of the move record commit together.
@@ -4696,15 +4697,24 @@ its own. `run --events jsonl` has `run`'s signals.
   still be refused. An unsuccessful copy cannot advance the comparison base.
 - `fwa diff` shows the changes under the working directory since the latest import as a
   unified diff; `--stat` gives git's summary. Binary files are named, not shown.
-- `fwa export --patch <file>` writes a patch `git apply` accepts: text as unified diffs,
-  binary files as git's binary patch (a deflated literal with full blob ids), new and
-  deleted files with modes, unusual paths quoted as git does. It is written a file at a
-  time, never held whole.
-- `fwa export --to <dir>` scans the named directory with the same rules and compares it
-  with what was imported; if any file changed, was added or removed since, it writes
-  nothing and lists them. A file already holding what would be written is no change, so
-  an interrupted export can run again. Each file is written to a temporary name and
-  renamed into place.
+- Both export commands check the ordered paths, content hashes and executable
+  flags a second time while staging the output. A mismatch aborts publication.
+- `fwa export --patch <file>` writes a patch that `git apply` accepts. It uses
+  unified diffs for text, deflated literals and full blob IDs for binary data
+  and Git mode headers even when only the executable flag changed.
+- `fwa export --to <dir>` compares the destination with the import. Each
+  changed file must match its original or intended version. Completed files
+  are skipped. Existing files retain their read and write permissions. When
+  adding execute permission, grant it to the owner and to classes that have
+  read access. Removing it clears all three execute bits. Older manifests
+  compare bytes only and leave permissions in place.
+- An unlinked staging file holds the proposed bytes. Check destinations again
+  after staging, then replace one file at a time by rename. The session records
+  the temporary sibling's path, device, inode and creation time before writing
+  data to it. On retry remove only the recorded single-link file with matching
+  identity. An unrecorded file is treated as an ordinary checkout entry.
+  These checks assume an idle destination during the final filesystem operations.
+  There is no transaction spanning the directory.
 - Only the CLI touches the host, on the user's command, and only the paths it names:
   under Deno the import gets read access to its directory, `--patch` write access to
   the patch's directory, `--to` both on its directory. The agent never reads or writes

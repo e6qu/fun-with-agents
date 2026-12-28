@@ -26,7 +26,7 @@ import type {
   TurnRecord,
   WorkspaceMove,
 } from '@fwa/core';
-import { fields, integer, list, oneOf, parseJson, string, tagged, wire } from '@fwa/codec';
+import { boolean, fields, integer, list, oneOf, parseJson, string, tagged, wire } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import type { Store, Timers, Workspace } from '@fwa/ports';
 import type { Observer } from '../observability/observer.ts';
@@ -56,7 +56,9 @@ const moveIntent: Codec<MoveIntent> = tagged<MoveIntent, 'kind'>('kind', {
   Rewind: { id: string, turn: integer, fromSeq: wire.eventSeq, to: wire.layerId, layer: wire.layerId },
 });
 
-const manifestCodec: Codec<readonly ManifestEntry[]> = list(fields<ManifestEntry>({ path: string, size: integer, hash: wire.sha256 }));
+const manifestFields = { path: string, size: integer, hash: wire.sha256 };
+const legacyManifest = list(fields<Omit<ManifestEntry, 'executable'>>(manifestFields));
+const manifestCodec = list(fields<ManifestEntry & { executable: boolean }>({ ...manifestFields, executable: boolean }));
 
 /** The store key of an import's list of files, kept for `fwa export --to` (30.1). */
 function manifestKey(id: string): string {
@@ -89,7 +91,7 @@ export interface ImportSource {
   readonly digest: Sha256;
   readonly bytes: number;
   /** The file's bytes, read again now; the import checks them against the hash the scan found. */
-  readonly read: (path: string) => Promise<Uint8Array>;
+  readonly read: (path: string, executable?: boolean) => Promise<Uint8Array>;
 }
 
 /** A turn's snapshot: none taken as it opened, or what became of the one that was (6.3). */
@@ -111,6 +113,16 @@ export class Project {
 
   constructor(host: ProjectHost) {
     this.host = host;
+  }
+
+  /** The host's last unpublished checkout file. A retry in a different
+   * directory must never act on this record. Only the host interprets it. */
+  exportScratch(root: string): Option<string> {
+    return this.host.store.getValue('export-scratch:' + root);
+  }
+
+  recordExportScratch(root: string, value: string): void {
+    this.host.store.setValue('export-scratch:' + root, value);
   }
 
   /** Whether a move was recorded and not finished: the session finishes it before its main agent takes a message. */
@@ -165,7 +177,7 @@ export class Project {
       step: 'Staging',
     };
     this.host.store.transaction(() => {
-      this.host.store.setValue(manifestKey(id), manifestCodec.encode(source.entries));
+      this.host.store.setValue(manifestKey(id), manifestCodec.encode(source.entries.map(entry => ({ ...entry, executable: entry.executable ?? false }))));
       this.record(intent);
     });
     const attempt = await this.seal(id, intent.layer, 'before import');
@@ -270,7 +282,8 @@ export class Project {
     if (found.kind === 'None' || found.value.move.kind !== 'Imported') return err('nothing was imported into this session; `fwa import <dir>` imports a directory');
     const stored = this.host.store.getValue(manifestKey(found.value.move.id));
     if (stored.kind === 'None') throw new Error(`the list of files of import ${found.value.move.id} is not in the store`);
-    const manifest = parseJson(manifestCodec, stored.value);
+    const current = parseJson(manifestCodec, stored.value);
+    const manifest = current.ok ? current : parseJson(legacyManifest, stored.value);
     if (!manifest.ok) throw new Error(`the list of files of import ${found.value.move.id} does not parse at ${manifest.error.path}`);
     return ok({ move: found.value.move, manifest: manifest.value, layer: this.host.state().layer });
   }
@@ -291,21 +304,14 @@ export class Project {
     for (const change of changes.value) {
       const path = this.relative(change.path);
       if (path === undefined) continue;
-      switch (change.kind) {
-        case 'Added':
-          await visit({ path, change: 'Added', before: none, after: some(await this.readAll(layer, change.path)) });
-          break;
-        case 'Modified':
-          await visit({ path, change: 'Modified', before: some(await this.readAll(against, change.path)), after: some(await this.readAll(layer, change.path)) });
-          break;
-        case 'Removed':
-          await visit({ path, change: 'Removed', before: some(await this.readAll(against, change.path)), after: none });
-          break;
-        case 'DirectoryAdded':
-        case 'DirectoryRemoved':
-          // Git keeps no directories, so neither does a patch.
-          continue;
-      }
+      if (change.kind === 'DirectoryAdded' || change.kind === 'DirectoryRemoved') continue;
+      const before = change.kind === 'Added' ? undefined : await this.readAll(against, change.path);
+      const after = change.kind === 'Removed' ? undefined : await this.readAll(layer, change.path);
+      await visit({
+        path, change: change.kind,
+        before: before ? some(before.bytes) : none, after: after ? some(after.bytes) : none,
+        beforeExecutable: before?.executable ?? false, afterExecutable: after?.executable ?? false,
+      });
       count++;
     }
     return ok(count);
@@ -323,7 +329,8 @@ export class Project {
       const info = await this.ask({ kind: 'Stat', layer, path }, `reading ${path}`);
       if (info.kind !== 'Statted') throw new Error(`the workspace answered a stat with ${info.kind}`);
       if (info.info.kind !== 'File') continue;
-      await visit({ path: relative, change: 'Added', before: none, after: some(await this.readAll(layer, path)) });
+      const after = await this.readAll(layer, path);
+      await visit({ path: relative, change: 'Added', before: none, after: some(after.bytes), afterExecutable: after.executable });
       count++;
     }
     return ok(count);
@@ -463,14 +470,14 @@ export class Project {
       if (!path.ok) return path;
       let bytes: Uint8Array;
       try {
-        bytes = await source.read(entry.path);
+        bytes = await source.read(entry.path, entry.executable);
       } catch (cause) {
         return err(`${entry.path} could not be read during import: ${cause instanceof Error ? cause.message : String(cause)}`);
       }
       // The host directory is the user's and may change under the import: what goes in is what was listed.
       const hash = hashBytes(bytes);
       if (bytes.length !== entry.size || hash !== entry.hash) return err(`${entry.path} changed while it was being imported`);
-      const reply = await this.host.workspace.fs({ kind: 'Write', layer, path: path.value, content: { mediaType: OCTET_STREAM, bytes }, mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
+      const reply = await this.host.workspace.fs({ kind: 'Write', layer, path: path.value, content: { mediaType: OCTET_STREAM, bytes }, mode: entry.executable ? 'ImportExecutable' : 'ImportRegular', protected: [], guard: { kind: 'Unguarded' } });
       if (reply.kind === 'FsFailed') return err(`${entry.path}: ${describeFsError(reply.error)}`);
     }
     return ok(null);
@@ -624,10 +631,10 @@ export class Project {
     return resolved.ok ? ok(resolved.value) : err(`${relative} is not a path the workspace can hold: expected ${resolved.error.expected}`);
   }
 
-  private async readAll(layer: LayerId, path: WorkspacePath): Promise<Uint8Array> {
+  private async readAll(layer: LayerId, path: WorkspacePath) {
     const reply = await this.ask({ kind: 'Read', layer, path, range: { kind: 'Whole' } }, `reading ${path}`);
     if (reply.kind !== 'ReadDone') throw new Error(`the workspace answered a read with ${reply.kind}`);
-    return reply.content.bytes;
+    return { bytes: reply.content.bytes, executable: Boolean(reply.info.mode & 0o111) };
   }
 }
 

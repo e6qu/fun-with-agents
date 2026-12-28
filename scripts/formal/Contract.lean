@@ -79,3 +79,10 @@ def comparisonBase (owner : Nat) : List Publication → Option Nat
   | p :: earlier =>
     if p.1 == owner && !(previously owner p.2 earlier) then some p.2
     else comparisonBase owner earlier
+
+-- 30.1. A version identifies the complete file, including executability.
+-- Zero denotes absence. Each triple is (import, destination, proposed).
+abbrev ExportRow := Nat × Nat × Nat
+
+def safeDestination (rows : List ExportRow) : Prop :=
+  ∀ r ∈ rows, r.2.1 = r.1 ∨ r.2.1 = r.2.2

@@ -2,7 +2,7 @@
 import { programEgress } from '../test/program-egress.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { test } from 'node:test';
@@ -31,7 +31,7 @@ test('two agent conversations share files across native and sandbox shells, rest
   fwa('workspace', 'create', place.name, ...where, '--config', config);
   assert.match(fwa('workspace', 'list', ...where), /project/);
   const docker = scriptedProvider('anthropic', [
-    reply(call('a', 'shell', { command: 'for i in 1 2; do echo "$i" >> counts; done; mkdir sub; printf "#!/bin/sh\\necho runnable\\n" > demo; chmod +x demo; printf hello > "sub/a b"; uname -s' })),
+    reply(call('a', 'shell', { command: './build.sh && chmod -x build.sh; for i in 1 2; do echo "$i" >> counts; done; mkdir sub; printf "#!/bin/sh\\necho runnable\\n" > demo; chmod +x demo; printf hello > "sub/a b"; uname -s' })),
     reply(call('b', 'shell', { command: './demo; cat "sub/a b"; printf "\\000\\001" > binary; echo done >> counts; rm "sub/a b"' })),
     reply(call('c', 'shell', { command: 'echo bad > CODEOWNERS; echo bad > counts' })),
     reply(say('Done.')),
@@ -48,12 +48,15 @@ test('two agent conversations share files across native and sandbox shells, rest
   const repo = join(root, 'repo');
   mkdirSync(repo);
   writeFileSync(join(repo, 'seed.txt'), 'seed');
+  writeFileSync(join(repo, 'build.sh'), '#!/bin/sh\necho imported-script\n');
+  chmodSync(join(repo, 'build.sh'), 0o700);
   fwa('import', repo, ...author, '--environment', profile);
   const first = await open('author', true);
   try {
     first.session.send('Native task.', 'Next');
     await settled(first);
     const results = toolResults(docker.requests.at(-1)!.items);
+    assert.match(results.join('\n'), /imported-script/);
     assert.match(results.join('\n'), /Linux/);
     assert.match(results.join('\n'), /runnable/);
     assert.match(results.join('\n'), /hello/);
@@ -119,6 +122,8 @@ test('two agent conversations share files across native and sandbox shells, rest
   }
   try {
     fwa('export', '--to', repo, ...author, '--environment', profile);
+    assert.equal(lstatSync(join(repo, 'demo')).mode & 0o100, 0o100);
+    assert.equal(lstatSync(join(repo, 'build.sh')).mode & 0o777, 0o600);
     assert.equal(readFileSync(join(repo, 'counts'), 'utf8'), '1\n2\ndone\n');
     assert.equal(readFileSync(join(repo, 'peer.txt'), 'utf8'), 'concurrent\n');
     assert.match(fwa('turns', ...author, '--environment', profile), /1/);

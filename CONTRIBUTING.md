@@ -238,8 +238,8 @@ that never enables expiry cannot exhibit a late reply. These need independent ch
 
 [check-lean.ts](scripts/formal/check-lean.ts) builds the contract first in a fresh directory.
 It contains the event semantics and the expected outcome of a message sequence. It cannot
-call the candidate scan or message transition. The five proof modules import that contract.
-The audit imports the proofs and requires all seven results at fixed types without additional
+call the candidate scan or message transition. The six proof modules import that contract.
+The audit imports the proofs and requires all eight results at fixed types without additional
 hypotheses. Lean checks the proofs and reports the transitive dependencies of the required
 results with [`#print axioms`](https://lean-lang.org/doc/reference/latest/Axioms).
 
@@ -585,6 +585,34 @@ with the implementation. Review the user-visible rules separately. Run
 `pnpm run formal`, the two-session scenarios, the [checkout tests](packages/evals/evals/test/checkout.test.ts)
 and the [workspace upgrade tests](packages/sandbox/workspace-host/test/node.test.ts).
 
+### Retrying a checkout export
+
+Run `pnpm run formal` after changing the [exporter](packages/hosts/host-node/src/project/export.ts).
+[Contract.lean](scripts/formal/Contract.lean) describes a destination with one
+row per planned file. A row holds the imported, observed and proposed version
+IDs. Zero represents absence. Equal IDs must mean equal bytes and owner
+execute status. The model assumes a complete plan and accurate observations.
+It makes no assumption that a file is safe to replace.
+
+[Export.lean](scripts/formal/Export.lean) proves by induction that the recursive
+decision accepts exactly when every observed version equals the imported or
+proposed version. The latter allows a retry after some renames succeeded.
+[Audit.lean](scripts/formal/Audit.lean) checks the required type and the axiom
+audit rejects any dependencies. Keep the per-file rule independent of the
+implementation when modifying the decision.
+
+[The fixture](scripts/formal/environment/exports.ts) imports two files, changes
+their contents and flips their executable flags in opposite directions. It runs
+the real exporter on all 36 pairs of six destination versions. It reads the
+files back to check both successful writes and unchanged refusals.
+[The runner](scripts/formal/check-lean.ts) compares each decision with Lean.
+Extend both the version table and the readback check when adding metadata.
+This finite comparison does not prove the TypeScript implementation or model
+filesystem races, links, power loss or multi-file atomicity. The
+[checkout tests](packages/evals/evals/test/checkout.test.ts) separately kill a
+writer during its second replacement, substitute a different temporary file
+and retry after restoring the recorded one.
+
 ### Saving native shell changes
 
 Run `pnpm run test:docker` with `alpine:latest` installed locally or set
@@ -605,16 +633,16 @@ against [SQLite observations](scripts/formal/environment/observe.ts). Start
 with one writable layer and an empty checkout. There are two file writes,
 one optional peer insert and one variant where the second write requires a
 missing file. Kill the writer before the durable commit or after the reply.
-Read the three paths directly from SQLite in the parent. A precommit kill
+Read the three paths and the first file’s execute bits directly from SQLite in the parent. A precommit kill
 must leave the original state unchanged. A retry in this fixture exercises
 the filesystem transaction only. Native command replay is a separate concern.
 
 [Safety.tla](scripts/formal/environment/Safety.tla) derives visibility from
 the requested operations independently of the reply. The harness requires
 complete transition coverage and rejects partial publication, overwriting
-a peer, ignoring the second failure and lying about success. Update the
+a peer, dropping the executable flag, ignoring the second failure and lying about success. Update the
 schedules and mutations in `scripts/formal/check.ts` when adding transitions.
-This bounded check relies on SQLite transactions and tests file presence.
+This bounded check relies on SQLite transactions and tests presence and executable status.
 The Docker scenario checks bytes, executable status and policy. The model
 does not establish daemon isolation, arbitrary crash timing or durability
 under hardware failure. No new Lean assumptions are needed.

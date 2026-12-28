@@ -38,7 +38,7 @@ function step(file: string, action: string) {
     if (action === 'E') assert.equal(fs.handle(write('peer')).kind, 'Written');
     else {
       armed = action === 'K';
-      const reply = fs.applyEnvironment(layerId, path('/'), [], [write('a'), write('b', action === 'B' ? 'Overwrite' : 'Create')]);
+      const reply = fs.applyEnvironment(layerId, path('/'), [], [write('a'), write('b', action === 'B' ? 'Overwrite' : 'Create')], [path('/a')]);
       cut(reply.kind);
     }
   }
@@ -60,7 +60,8 @@ export function observeEnvironment(work: string, verbose: boolean) {
       const db = new DatabaseSync(file, { readOnly: true });
       try {
         const exists = (name: string) => Number(db.prepare('SELECT COUNT(*) AS n FROM entries WHERE path = ? AND deleted = 0').get('/' + name)?.['n']);
-        return { peer, op, other: exists('peer'), first: exists('a'), last: exists('b'), accepted: Number(child.stdout === 'Patched') };
+        const runnable = Number(db.prepare('SELECT COUNT(*) AS n FROM entries WHERE path = ? AND deleted = 0 AND (mode & 73) = 73').get('/a')?.['n']);
+        return { peer, op, runnable, other: exists('peer'), first: exists('a'), last: exists('b'), accepted: Number(child.stdout === 'Patched') };
       } finally { db.close(); }
     });
     if (verbose) console.table(trace);

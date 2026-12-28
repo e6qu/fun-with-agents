@@ -965,7 +965,8 @@ export class WorkspaceFs {
         if (bytes.length > this.maxFileBytes) {
           return err({ kind: 'TooLarge', path, size: bytes.length, limit: this.maxFileBytes });
         }
-        return ok({ kind: 'Written', change: this.replaceContent(chain.value, path, previous, bytes) });
+        const permissions = mode === 'ImportExecutable' ? 0o755 : mode === 'ImportRegular' ? FILE_MODE : undefined;
+        return ok({ kind: 'Written', change: this.replaceContent(chain.value, path, previous, bytes, permissions) });
       }
       case 'Edit': {
         const chain = this.writableChain(request.layer);
@@ -1684,12 +1685,13 @@ export class WorkspaceFs {
     path: WorkspacePath,
     previous: Option<PreviousFile>,
     bytes: Uint8Array,
+    permissions?: number,
   ): FileChange {
     const top = chain.top;
     const existing = previous.kind === 'Some' && previous.value.layer === top ? this.chunkRows(top, path) : [];
     const plan = planReplace(this.chunking, existing, bytes);
     this.applyReplace(top, path, plan);
-    const mode = previous.kind === 'Some' ? previous.value.mode : FILE_MODE;
+    const mode = permissions ?? (previous.kind === 'Some' ? previous.value.mode : FILE_MODE);
     this.putEntry(top, path, { kind: 'File', mode, size: plan.size, mtime: this.now(), hash: some(plan.hash) });
     return previous.kind === 'Some'
       ? { kind: 'Modified', path, before: previous.value.hash, after: plan.hash }

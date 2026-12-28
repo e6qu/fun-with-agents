@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { checkLean } from './check-lean.ts';
 import { observeCancellations } from './cancel/observe.ts';
+import { observeExports } from './environment/exports.ts';
 import { observeEnvironment } from './environment/observe.ts';
 import { observeImports, observePins } from './imports/observe.ts';
 import { observeHalts } from './halt/observe.ts';
@@ -174,7 +175,7 @@ function checkCancellation(jar: string) {
   reject('!.stop = 1, !.result = 2', '!.stop = 1, !.result = 0', 'Completion');
 }
 
-checkLean(work, windows, writes, halts.prefixes, models.charges, observePins(work));
+checkLean(work, windows, writes, halts.prefixes, models.charges, observePins(work), await observeExports(work));
 const jar = toolsJar();
 checkWrites(jar);
 checkHalts(jar);
@@ -187,6 +188,7 @@ checkImports(jar);
   reject('!.last = 1', '!.last = 0', 'Atomicity');
   reject('x.other = 1', 'x.other = 2', 'Atomicity');
   reject('op = 2 THEN', 'op = 3 THEN', 'Atomicity');
+  reject('!.runnable = 1', '!.runnable = 0', 'Atomicity');
   reject('!.accepted = 1', '!.accepted = 0', 'Response');
 }
 checkCancellation(jar);

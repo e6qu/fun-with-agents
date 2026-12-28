@@ -203,19 +203,35 @@ export function base85Lines(data: Uint8Array): string {
   return out;
 }
 
+interface ExecutableStatus {
+  readonly beforeExecutable?: boolean;
+  readonly afterExecutable?: boolean;
+}
+
+function gitMode(executable?: boolean): string {
+  return executable ? '100755' : '100644';
+}
+
+function modeLines(change: FilePair['change'], status: ExecutableStatus): string {
+  const before = gitMode(status.beforeExecutable);
+  const after = gitMode(status.afterExecutable);
+  if (change === 'Added') return `new file mode ${after}\n`;
+  if (change === 'Removed') return `deleted file mode ${before}\n`;
+  return before === after ? '' : `old mode ${before}\nnew mode ${after}\n`;
+}
+
 /** One file's part of a patch: `diff --git`, its headers, and its hunks or binary data. */
-export function filePatch(file: PatchFile): string {
+export function filePatch(file: PatchFile, status: ExecutableStatus = {}): string {
   const a = quotePath('a/', file.path);
   const b = quotePath('b/', file.path);
-  let out = `diff --git ${a} ${b}\n`;
+  const change = file.kind === 'Binary' ? file.change : file.before === undefined ? 'Added' : file.after === undefined ? 'Removed' : 'Modified';
+  const modes = modeLines(change, status);
+  let out = `diff --git ${a} ${b}\n${modes}`;
   if (file.kind === 'Binary') {
-    if (file.change === 'Added') out += 'new file mode 100644\n';
-    if (file.change === 'Removed') out += 'deleted file mode 100644\n';
-    out += `index ${file.beforeId}..${file.afterId}${file.change === 'Modified' ? ' 100644' : ''}\n`;
+    if (file.beforeId === file.afterId) return out;
+    out += `index ${file.beforeId}..${file.afterId}${modes ? '' : ' ' + gitMode(status.afterExecutable)}\n`;
     return `${out}GIT binary patch\nliteral ${file.size}\n${base85Lines(file.deflated)}\n`;
   }
-  if (file.before === undefined) out += 'new file mode 100644\n';
-  if (file.after === undefined) out += 'deleted file mode 100644\n';
   const hunks = unifiedHunks(file.before ?? '', file.after ?? '');
   if (hunks === '') return out;
   out += `--- ${file.before === undefined ? '/dev/null' : a}\n`;
@@ -226,7 +242,7 @@ export function filePatch(file: PatchFile): string {
 // What changed between two layers, as `fwa diff`, the turn diffs and the `diff` tool show it.
 
 /** One changed file, by its path under the working directory, with both sides' content. */
-export interface FilePair {
+export interface FilePair extends ExecutableStatus {
   readonly path: string;
   readonly change: 'Added' | 'Modified' | 'Removed';
   readonly before: Option<Uint8Array>;
@@ -242,8 +258,16 @@ export function fileDiff(pair: FilePair): { readonly text: string; readonly coun
   const after = pair.after.kind === 'Some' ? textOf(pair.after.value) : '';
   const a = pair.before.kind === 'Some' ? `a/${pair.path}` : '/dev/null';
   const b = pair.after.kind === 'Some' ? `b/${pair.path}` : '/dev/null';
+  const modes = pair.change === 'Modified' || pair.beforeExecutable || pair.afterExecutable ? modeLines(pair.change, pair) : '';
+  const header = `diff --git ${quotePath('a/', pair.path)} ${quotePath('b/', pair.path)}\n${modes}`;
+  if (pair.before.kind === 'Some' && pair.after.kind === 'Some') {
+    const bytes = pair.after.value;
+    if (pair.before.value.length === bytes.length && pair.before.value.every((byte, i) => byte === bytes[i])) {
+      return { text: modes ? header : '', counts: { kind: 'Text', added: 0, removed: 0 } };
+    }
+  }
   // A binary file is named, as `git diff` names one without `--binary`.
-  if (before === undefined || after === undefined) return { text: `diff --git a/${pair.path} b/${pair.path}\nBinary files ${a} and ${b} differ\n`, counts: { kind: 'Binary' } };
+  if (before === undefined || after === undefined) return { text: `${header}Binary files ${a} and ${b} differ\n`, counts: { kind: 'Binary' } };
   const hunks = unifiedHunks(before, after);
   let added = 0;
   let removed = 0;
@@ -251,7 +275,7 @@ export function fileDiff(pair: FilePair): { readonly text: string; readonly coun
     if (line.startsWith('+')) added++;
     else if (line.startsWith('-')) removed++;
   }
-  return { text: `diff --git a/${pair.path} b/${pair.path}\n--- ${a}\n+++ ${b}\n${hunks}`, counts: { kind: 'Text', added, removed } };
+  return { text: `${header}--- ${a}\n+++ ${b}\n${hunks}`, counts: { kind: 'Text', added, removed } };
 }
 
 /** One file's line of `git diff --stat`. */

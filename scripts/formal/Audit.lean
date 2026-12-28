@@ -3,6 +3,7 @@ import Write
 import Prefix
 import Charge
 import Import
+import Export
 
 -- These signatures belong to the contract. No caller-supplied premise is available.
 set_option warningAsError true
@@ -36,6 +37,11 @@ theorem requiredPin (owner : Nat) (history : List Publication) :
     (recoverPins owner history).2 = comparisonBase owner history :=
   pinExact owner history
 
+theorem requiredExport (rows : List ExportRow) :
+    canPublish rows = true ↔ safeDestination rows :=
+  exportExact rows
+
+#print axioms requiredExport
 #print axioms requiredPin
 #print axioms requiredPrefix
 #print axioms requiredCheckpoint
@@ -96,6 +102,15 @@ def checkPin (line : String) : IO Unit := do
   | none => IO.println "-"
   | some key => IO.println key
 
+def checkExport (line : String) : IO Unit := do
+  let rows ← (line.splitOn ",").mapM fun tag => do
+    let [a, b, c] := tag.splitOn ":" | throw (IO.userError "bad export")
+    let some before := a.toNat? | throw (IO.userError "bad original")
+    let some localFile := b.toNat? | throw (IO.userError "bad destination")
+    let some proposed := c.toNat? | throw (IO.userError "bad proposal")
+    return (before, localFile, proposed)
+  IO.println (canPublish rows)
+
 def main : IO Unit := do
   let input ← IO.getStdin
   repeat
@@ -105,6 +120,7 @@ def main : IO Unit := do
     if line.startsWith "L" then checkWindow tags
     else if line.startsWith "M" then checkWrite tags
     else if line.startsWith "B" then checkCharge tags
+    else if line.startsWith "E" then checkExport tags
     else if line.startsWith "I" then checkPin tags
     else if line.startsWith "P" then checkPrefix tags
     else throw (IO.userError "bad trace")

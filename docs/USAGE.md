@@ -288,6 +288,20 @@ fwa export --patch changes.patch --config examples/config.claude.json --dir ./se
 fwa export --to ~/code/app --config examples/config.claude.json --dir ./session
 ```
 
+An imported executable script such as `./build.sh` can run directly in a Docker image
+that provides its interpreter. Running `chmod +x build.sh` in Docker also appears in
+`fwa diff` and both export formats, even if the script text stays the same. Import
+tracks the owner execute bit, as Git does. It does not copy ownership or ACLs.
+
+For `export --to`, leave room on the destination volume for the changed file contents
+and one temporary copy of the largest file. Keep the checkout idle during export.
+If another conversation changes the files between the two workspace reads, review
+`fwa diff` and retry. Each file is replaced separately. After an interruption,
+repeat the same command with the same session and destination. It skips completed
+files and checks any recorded temporary file before removing it. If the file has
+been replaced, the command leaves it alone. Inspect the reported path and move
+the unexpected file somewhere safe before retrying.
+
 ### npm packages
 
 `npm_install` puts a directory's npm dependencies into its `node_modules`, from its lock file if it

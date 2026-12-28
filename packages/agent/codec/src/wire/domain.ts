@@ -308,7 +308,7 @@ const snapshotState: Codec<SnapshotState> = tagged<SnapshotState, 'kind'>('kind'
 
 export const fsRequest: Codec<FsRequest> = tagged<FsRequest, 'kind'>('kind', {
   Read: { layer: layerId, path: workspacePath, range: readRange },
-  Write: { layer: layerId, path: workspacePath, content: payload, mode: writeMode, protected: list(protectedZone), guard: writeGuard },
+  Write: { layer: layerId, path: workspacePath, content: payload, mode: oneOf(['Create', 'Overwrite', 'CreateOrOverwrite', 'ImportRegular', 'ImportExecutable']), protected: list(protectedZone), guard: writeGuard },
   Edit: { layer: layerId, path: workspacePath, find: string, replace: string, occurrence: editOccurrence, guard: writeGuard },
   Patch: { layer: layerId, files: nonEmptyList(filePatch), guards: list(pathGuard) },
   List: { layer: layerId, path: workspacePath, depth: count },

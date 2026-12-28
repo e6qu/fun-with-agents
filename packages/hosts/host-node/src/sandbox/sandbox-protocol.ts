@@ -18,8 +18,9 @@ import type { SandboxSettings } from './pure/sandbox-rules.ts';
  * 4: tokens handed out to a session's agents pass to the others (`HandedOut`, E4.2).
  * 5: shared imports stage on an isolated fork and finish through the broker (30.1).
  * 6: workspace environments can publish a checked batch of native shell edits.
+ * 7: an import writes executable status and content in the same operation.
  */
-export const SANDBOX_PROTOCOL = 6;
+export const SANDBOX_PROTOCOL = 7;
 
 export const REALM_LINE = 'R';
 export const SANDBOX_LINE = 'S';
