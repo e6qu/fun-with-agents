@@ -467,3 +467,75 @@ test('legacy shared pins survive a restart and rotate independently for each mem
   const pins = fs.layers().filter(row => !row.sealed && row.id !== tree);
   assert.deepEqual(pins.map(row => row.parent), [other, latest].map(value => ({ kind: 'Some', value })));
 });
+
+test('native uploads never expose incomplete, superseded or abandoned files', () => {
+  const file = freshDatabase();
+  const store = openNodeBlockStore(file);
+  const { fs, root } = WorkspaceFs.create(options(store));
+  const target = path('/result');
+  const write = { kind: 'Write', layer: root, path: target, mode: 'Create', protected: [], guard: { kind: 'Unread' }, content: textPayload('') } as const;
+  const piece = (offset: number, end: 'More' | 'Last') => ({ path: target, offset, bytes: textPayload('chunk').bytes, end });
+  const start = (key: string) => assert.equal(fs.stageEnvironment(key, 'Begin', [piece(0, 'More')]).kind, 'Patched');
+  const apply = (key: string) => fs.applyEnvironment(root, path('/'), [], [write], [], key);
+  start('old');
+  assert.equal(apply('old').kind, 'FsFailed');
+  assert.equal(fs.handle({ kind: 'Stat', layer: root, path: target }).kind, 'FsFailed');
+  start('new');
+  assert.equal(fs.stageEnvironment('old', 'Append', [piece(5, 'Last')]).kind, 'FsFailed');
+  assert.equal(fs.stageEnvironment('old', 'Discard', []).kind, 'Patched');
+  assert.equal(fs.stageEnvironment('new', 'Append', [piece(5, 'Last')]).kind, 'Patched');
+  assert.equal(apply('old').kind, 'FsFailed');
+  assert.equal(fs.stageEnvironment('new', 'Append', [piece(10, 'Last')]).kind, 'FsFailed');
+  assert.equal(apply('new').kind, 'FsFailed');
+  assert.equal(scalar(store, 'SELECT count(*) FROM chunks'), 0);
+  start('interrupted');
+  assert.ok(Number(scalar(store, 'SELECT count(*) FROM chunks')) > 0);
+  const reopened = openNodeBlockStore(file);
+  const next = WorkspaceFs.open(options(reopened));
+  assert.equal(next.applyEnvironment(root, path('/'), [], [write], [], 'interrupted').kind, 'FsFailed');
+  assert.equal(scalar(reopened, 'SELECT count(*) FROM chunks'), 0);
+  assert.equal(scalar(reopened, 'SELECT count(*) FROM file_chunks'), 0);
+});
+
+test('native publication shares unchanged chunks across a COW snapshot with a small page cache', () => {
+  const store = openNodeBlockStore(freshDatabase());
+  const { fs, root } = WorkspaceFs.create(options(store));
+  const target = path('/big');
+  const cwd = path('/');
+  const size = 262144;
+  const count = 24;
+  const depth = 1;
+  assert.ok(Count.is(depth));
+  const upload = (key: string, layer: LayerId, last: number) => {
+    const before = fs.handle({ kind: 'List', layer, path: cwd, depth });
+    assert.equal(before.kind, 'Listed');
+    for (let i = 0; i < count; i++) {
+      const bytes = new Uint8Array(size).fill(i + 1);
+      if (i === count - 1) bytes[size - 1] = last;
+      const reply = fs.stageEnvironment(key, i ? 'Append' : 'Begin', [{
+        path: target, offset: i * size, bytes, end: i === count - 1 ? 'Last' : 'More',
+      }]);
+      assert.equal(reply.kind, 'Patched');
+    }
+    const result = fs.applyEnvironment(layer, cwd, before.entries, [{
+      kind: 'Write', layer, path: target, mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' }, content: textPayload(''),
+    }], [], key);
+    assert.equal(result.kind, 'Patched');
+  };
+  upload('first', root, 21);
+  const initial = Number(scalar(store, 'SELECT sum(length(data)) FROM chunks'));
+  const snapshot = fs.handle({ kind: 'Snapshot', layer: root, key: 'before', label: 'before' });
+  assert.equal(snapshot.kind, 'Snapshotted');
+  upload('second', snapshot.opened, 42);
+  const extra = Number(scalar(store, 'SELECT sum(length(data)) FROM chunks')) - initial;
+  assert.ok(extra > 0 && extra <= size, String(extra));
+  for (const layer of [snapshot.sealed, snapshot.opened]) {
+    const reply = fs.handle({ kind: 'Read', layer, path: target, range: { kind: 'Bytes', offset: size * count - 1, length: 1 } });
+    assert.equal(reply.kind, 'ReadDone');
+    assert.equal(reply.content.bytes[0], layer === snapshot.sealed ? 21 : 42);
+  }
+  assert.equal(scalar(store, 'SELECT count(*) FROM file_chunks WHERE layer_id < 0'), 0);
+  assert.equal(scalar(store, 'SELECT count(*) FROM chunks c WHERE refcount != (SELECT count(*) FROM file_chunks WHERE hash = c.hash)'), 0);
+  assert.ok(fs.cacheStats().highWaterBytes <= 1048576);
+  console.log('COW workspace', { bytes: size * count, extra, cache: fs.cacheStats().highWaterBytes });
+});

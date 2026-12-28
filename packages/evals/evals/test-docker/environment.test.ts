@@ -8,7 +8,7 @@ import process from 'node:process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Count, ExecutionId, Millis, WorkspacePath, none, textPayload } from '@fwa/core';
-import { openNodeSessionInWorkspace, silentTelemetry } from '@fwa/host-node';
+import { openNodeSession, openNodeSessionInWorkspace, silentTelemetry } from '@fwa/host-node';
 import { letGoOfSessionDirectory } from '@fwa/host-node/testing';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, say, scriptedProvider } from '../src/index.ts';
 import { host, log, mainState, offline, readFile, settled, tempDirectory, toolResults } from '../test/support.ts';
@@ -173,3 +173,61 @@ test('two agent conversations share files across native and sandbox shells, rest
 
 test('Docker program uses a proxy-bound password without seeing it', () => programEgress(image));
 test('Docker program uses a proxy-bound API key without seeing it', () => programEgress(image, false));
+
+test('Docker round trips a workspace larger than container memory using bounded reads and uploads', async () => {
+  const directory = tempDirectory('native-large');
+  const opened = await openNodeSession({
+    host, directory, session: 'large', configText, environment: {}, fetch: offline,
+    providers: [scriptedProvider('anthropic', []).provider], evaluation: none, telemetry: silentTelemetry, notify: () => {},
+    executionEnvironment: { kind: 'Docker', image },
+  });
+  const workspace = opened.workspace;
+  try {
+    const cwd = '/workspace';
+    const layer = mainState(opened).layer;
+    const time = 0;
+    const wallMs = 120000;
+    const memoryBytes = 16 * 1024 * 1024;
+    const outputBytes = 1024;
+    const hostCalls = 0;
+    assert.ok(WorkspacePath.is(cwd) && Millis.is(time) && Count.is(memoryBytes) && Count.is(hostCalls) && Count.is(wallMs) && Count.is(outputBytes));
+    const run = (execution: string, command: string) => {
+      assert.ok(ExecutionId.is(execution));
+      return workspace.exec({
+        layer, execution, cwd, program: { kind: 'Shell', command }, seed: { time, random: 1 },
+        limits: { wallMs, outputBytes, memoryBytes, hostCalls }, access: { readable: [cwd], writable: [cwd], protected: [] },
+      }, () => assert.fail('unexpected host call'));
+    };
+    const stats = { read: 0, uploaded: 0, maxRead: 0, maxUpload: 0 };
+    const fs = workspace.fs.bind(workspace);
+    workspace.fs = async request => {
+      if (request.kind === 'Read') {
+        assert.equal(request.range.kind, 'Bytes');
+        stats.read += request.range.length;
+        stats.maxRead = Math.max(stats.maxRead, request.range.length);
+      }
+      return fs(request);
+    };
+    const stage = workspace.stageEnvironment.bind(workspace);
+    workspace.stageEnvironment = (batch, action, pieces) => {
+      const n = pieces.reduce((sum, p) => sum + p.content.bytes.length, 0);
+      stats.uploaded += n;
+      stats.maxUpload = Math.max(stats.maxUpload, n);
+      return stage(batch, action, pieces);
+    };
+    const apply = workspace.applyEnvironment.bind(workspace);
+    workspace.applyEnvironment = (...args) => {
+      for (const edit of args[3]) if (edit.kind === 'Write') assert.equal(edit.content.bytes.length, 0);
+      return apply(...args);
+    };
+    const created = await run('large-create', 'set -e; for i in 1 2 3 4 5 6; do dd if=/dev/urandom bs=65536 count=48 conv=fsync status=none >> data; done; printf END >> data; : > empty; sha256sum data');
+    assert.deepEqual(created.end, { kind: 'Exited', code: 0 });
+    const size = 18 * 1024 * 1024 + 3;
+    assert.equal(stats.uploaded, size);
+    const verify = await run('large-check', 'set -e; test -f empty; sha256sum data; printf ok > result');
+    assert.deepEqual(verify.end, { kind: 'Exited', code: 0 });
+    assert.deepEqual(verify.stdout, created.stdout);
+    assert.deepEqual(stats, { read: size, uploaded: size + 2, maxRead: 262144, maxUpload: 262144 });
+    console.log('Docker workspace transfer', stats);
+  } finally { await workspace.terminate(); }
+});

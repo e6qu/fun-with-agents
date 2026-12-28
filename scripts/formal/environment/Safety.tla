@@ -6,5 +6,7 @@ Atomicity ==
   /\ s.first = s.last
   /\ s.runnable = s.first
   /\ s.first = IF s.peer = 0 /\ s.op = 1 THEN 1 ELSE 0
+Cleanup ==
+  /\ (s.op = 5 \/ s.accepted = 1) => s.staged = 0
 Response == s.accepted = s.first
 ====

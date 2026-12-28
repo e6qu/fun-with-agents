@@ -188,9 +188,19 @@ privileges, no health check, one CPU, a memory limit and at most 128 processes.
 [Network mode none](https://docs.docker.com/engine/network/drivers/none/)
 leaves loopback. The launcher clears both cases of the
 [Docker proxy variables](https://docs.docker.com/engine/cli/proxy/).
-The agent supplies no bind mount, daemon socket or model key. It uses
-[tmpfs](https://docs.docker.com/engine/storage/tmpfs/) for the working copy
-and scratch space. Container memory may be swapped by the underlying host.
+The agent supplies no bind mount, daemon socket or model key. It uses a fresh
+[anonymous volume](https://docs.docker.com/engine/storage/volumes/#named-and-anonymous-volumes)
+with `volume-nocopy` for `/workspace`. When needed, the host initializes
+just the volume root via [docker cp](https://docs.docker.com/reference/cli/docker/container/cp/)
+with a fixed empty-directory header before transferring files. Docker removes
+the volume with the disposable container. Only `/tmp` uses
+[tmpfs](https://docs.docker.com/engine/storage/tmpfs/) for program scratch.
+
+Set a disk quota on the dedicated engine. The file size limit and the
+publication limits do not bound aggregate temporary disk use during a command.
+The engine volume and unlinked response file in the private session directory
+can contain readable project data. Use encrypted storage where required.
+Removal does not guarantee secure erasure.
 
 Policy filters the input tree and checks proposed changes before publication.
 The container can read its image and modify temporary copies of read-only

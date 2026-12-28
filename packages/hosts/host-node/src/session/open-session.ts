@@ -199,7 +199,7 @@ async function openPlaced(options: NodeSessionOptions, placement: Placement): Pr
   const image = docker && requested ? await docker.inspectImage(requested) : undefined;
   const snapshot: SandboxSnapshot = image ? { kind: 'Docker', image } : { kind: 'Wasm' };
   checkSwitch(store, snapshot);
-  const executor = docker && image ? { shell: docker.dockerShell(image, config.workingDirectory, store) } : {};
+  const executor = docker && image ? { shell: docker.dockerShell(image, config.workingDirectory, store, options.directory) } : {};
   // D31: the fact graph lives on the agent side, in its own database, never in the sandbox.
   const factStore = openNodeSqlStore(join(options.directory, 'facts.sqlite'));
   if (!factStore.ok) throw new Error(`the project memory could not be opened: ${factStore.error.kind}`);

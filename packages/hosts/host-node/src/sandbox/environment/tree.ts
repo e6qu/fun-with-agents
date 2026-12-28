@@ -1,12 +1,18 @@
 // Docker sees an ephemeral, policy-filtered copy. No host paths or tar
 // extraction. Treat every byte of the result as untrusted workspace data.
-import { Count, WorkspacePath, describeFsError, describeProtectedChange, hashBytes, octetPayload, programMayWrite, programProtected, programSees } from '@fwa/core';
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, constants, openSync, readSync, unlinkSync, writeSync } from 'node:fs';
+import { join } from 'node:path';
+import type { MountPiece } from '@fwa/ports';
+import { Count, WorkspacePath, describeFsError, describeProtectedChange, octetPayload, programMayWrite, programProtected, programSees } from '@fwa/core';
 import type { EntryInfo, ExecRequest, FsRequest } from '@fwa/core';
 import type { RealmClient } from '@fwa/runtime';
 
 const MAX_ENTRIES = 10_000;
-const MAX_BYTES = 16 * 1024 * 1024;
-export const MAX_TRANSFER = 32 * 1024 * 1024;
+const MAX_BYTES = 256 * 1024 * 1024;
+export const MAX_TRANSFER = MAX_BYTES + 32 * 1024 * 1024;
+export const PIECE = 256 * 1024;
+export class OutputLimit extends Error {}
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 export async function checkout(client: RealmClient, request: ExecRequest, root: WorkspacePath, signal: AbortSignal) {
@@ -16,62 +22,127 @@ export async function checkout(client: RealmClient, request: ExecRequest, root: 
   const list = await client.fs({ kind: 'List', layer, path: root, depth });
   if (list.kind !== 'Listed') throw new Error(list.kind === 'FsFailed' ? describeFsError(list.error) : 'cannot list workspace');
   if (list.entries.length > MAX_ENTRIES) throw new Error('Docker workspace exceeds 10000 entries');
-  const input: string[] = [];
   const visible = new Map<WorkspacePath, EntryInfo & { digest?: string }>();
   let total = 0;
-  let transfer = 0;
+  let transfer = 4;
   for (const info of list.entries) {
     signal.throwIfAborted();
     const { path } = info;
-    if (!WorkspacePath.within(path, root) || path === root) throw new Error('invalid workspace listing');
+    if (!WorkspacePath.within(path, root) || path === root || visible.has(path)) throw new Error('invalid workspace listing');
     const seen = programSees(access, path);
     if (seen === 'Nothing' || (seen === 'Ancestor' && info.kind === 'File')) continue;
-    const relative = path.slice(root.length + 1);
-    const name = Buffer.from(relative).toString('base64');
-    let record = `D ${name}\n`;
-    if (info.kind === 'File') {
-      total += info.size;
-      if (total > MAX_BYTES) throw new Error('Docker workspace exceeds 16 MiB');
-      const read = await client.fs({ kind: 'Read', layer, path, range: { kind: 'Whole' } });
-      if (read.kind !== 'ReadDone' || info.content.kind !== 'FileContent' || read.info.content.kind !== 'FileContent' || info.content.hash !== read.info.content.hash) {
-        throw new Error('workspace changed during checkout, retry the command');
-      }
-      visible.set(path, { ...info, digest: hashBytes(read.content.bytes) });
-      record = `${info.mode & 0o111 ? 'X' : 'F'} ${name} ${Buffer.from(read.content.bytes).toString('base64')}\n`;
-    }
-    transfer += record.length;
+    if (!Number.isSafeInteger(info.size) || info.size < 0) throw new Error('invalid workspace size');
+    total += info.size;
+    if (total > MAX_BYTES) throw new Error('Docker workspace exceeds 256 MiB');
+    transfer += 32 + Math.ceil(Buffer.byteLength(path) / 3) * 4 + info.size;
     if (transfer > MAX_TRANSFER) throw new Error('Docker checkout exceeds transfer limit');
-    input.push(record);
-    if (info.kind === 'Directory') visible.set(path, info);
+    visible.set(path, { ...info });
   }
-  input.push('END\n');
-  return { before: list.entries, visible, input: input.join('') };
+  async function send(write: (data: string | Uint8Array) => Promise<void>) {
+    for (const [path, info] of visible) {
+      signal.throwIfAborted();
+      const name = Buffer.from(path.slice(root.length + 1)).toString('base64');
+      if (info.kind === 'Directory') {
+        await write(`D ${name}\n`);
+        continue;
+      }
+      await write(`${info.mode & 0o111 ? 'X' : 'F'} ${name} ${info.size}\n`);
+      const digest = createHash('sha256');
+      for (let offset = 0; offset < info.size; offset += PIECE) {
+        signal.throwIfAborted();
+        const length = Math.min(PIECE, info.size - offset);
+        const read = await client.fs({ kind: 'Read', layer, path, range: { kind: 'Bytes', offset, length } });
+        if (read.kind !== 'ReadDone' || read.content.bytes.length !== length || info.content.kind !== 'FileContent' ||
+            read.info.content.kind !== 'FileContent' || info.content.hash !== read.info.content.hash ||
+            read.info.mode !== info.mode || read.info.size !== info.size || read.info.path !== path) {
+          throw new Error('workspace changed during checkout, retry the command');
+        }
+        digest.update(read.content.bytes);
+        await write(read.content.bytes);
+      }
+      info.digest = digest.digest('hex');
+    }
+    await write('END\n');
+  }
+  return { before: list.entries, visible, send };
 }
+
+interface Source {
+  readonly length: number;
+  read(offset: number, length: number): Buffer;
+}
+
+// Keep untrusted paths out of host filesystem calls. A crash or close
+// releases this descriptor, including a partial response.
+export function resultSpool(directory: string) {
+  const name = join(directory, '.fwa-response-' + randomUUID());
+  const fd = openSync(name, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try { unlinkSync(name); } catch (error) { closeSync(fd); throw error; }
+  let length = 0;
+  return {
+    get length() { return length; },
+    append(chunk: Buffer) {
+      if (length + chunk.length > MAX_TRANSFER) throw new Error('Docker response exceeds transfer limit');
+      for (let i = 0; i < chunk.length;) {
+        const n = writeSync(fd, chunk, i, chunk.length - i);
+        if (!n) throw new Error('incomplete Docker spool write');
+        i += n;
+      }
+      length += chunk.length;
+    },
+    read(offset: number, count: number) {
+      if (offset < 0 || count < 0 || count > PIECE || offset + count > length) throw new Error('invalid Docker read');
+      const bytes = Buffer.allocUnsafe(count);
+      for (let i = 0; i < count;) {
+        const n = readSync(fd, bytes, i, count - i, offset + i);
+        if (!n) throw new Error('incomplete Docker output');
+        i += n;
+      }
+      return bytes;
+    },
+    close() { closeSync(fd); },
+  };
+}
+
+interface Block { offset: number; size: number }
+interface File extends Block { digest: string }
 
 // NUL-terminated fields and length-prefixed raw bytes include newlines,
 // spaces, empty files and arbitrary binary contents without quoting.
-export function unpack(bytes: Buffer, root: WorkspacePath) {
+export function unpack(source: Source, root: WorkspacePath, outputLimit: number) {
   let offset = 0;
+  let window: Buffer = Buffer.alloc(0);
+  let start = 0;
   const field = () => {
-    const end = bytes.indexOf(0, offset);
-    if (end < 0 || end - offset > 16384) throw new Error('malformed Docker response');
-    const value = decoder.decode(bytes.subarray(offset, end));
-    offset = end + 1;
+    if (!window.length || (offset + 16385 > start + window.length && start + window.length < source.length)) {
+      start = offset;
+      window = source.read(offset, Math.min(65536, source.length - offset));
+    }
+    const end = window.indexOf(0, offset - start);
+    if (end < 0 || end + start - offset > 16384) throw new Error('malformed Docker response');
+    const value = decoder.decode(window.subarray(offset - start, end));
+    offset = start + end + 1;
     return value;
   };
-  const block = () => {
+  const block = (): Block => {
     const size = field().trim();
-    if (!/^[0-9]{1,10}$/.test(size) || offset + Number(size) > bytes.length) throw new Error('incomplete Docker output');
-    const start = offset;
+    if (!/^[0-9]{1,10}$/.test(size) || offset + Number(size) > source.length) throw new Error('incomplete Docker output');
+    const begin = offset;
     offset += Number(size);
-    return bytes.subarray(start, offset);
+    return { offset: begin, size: Number(size) };
   };
   const code = field();
   if (!/^[0-9]{1,3}$/.test(code) || Number(code) > 255) throw new Error('invalid Docker exit status');
-  const stdout = block();
-  const stderr = block();
+  const out = block();
+  const err = block();
+  if (out.size + err.size > outputLimit) throw new OutputLimit();
+  const output = (part: Block) => {
+    const data = Buffer.allocUnsafe(part.size);
+    for (let i = 0; i < part.size; i += PIECE) source.read(part.offset + i, Math.min(PIECE, part.size - i)).copy(data, i);
+    return data;
+  };
   const executables = new Set<WorkspacePath>();
-  const files = new Map<WorkspacePath, Buffer | null>();
+  const files = new Map<WorkspacePath, File | null>();
   let total = 0;
   for (;;) {
     const kind = field();
@@ -79,21 +150,66 @@ export function unpack(bytes: Buffer, root: WorkspacePath) {
     if (kind !== 'D' && kind !== 'F' && kind !== 'X') throw new Error('unsupported Docker entry, only regular files and directories can be saved');
     const path = root + '/' + field();
     if (!WorkspacePath.is(path) || files.has(path)) throw new Error('invalid or duplicate Docker path');
-    const data = kind === 'D' ? null : block();
-    total += data?.length ?? 0;
-    if (total > MAX_BYTES || files.size >= MAX_ENTRIES) throw new Error('Docker result exceeds 16 MiB or 10000 entries');
+    if (files.size >= MAX_ENTRIES) throw new Error('Docker result exceeds 10000 entries');
+    if (kind === 'D') { files.set(path, null); continue; }
+    const data = block();
+    total += data.size;
+    if (total > MAX_BYTES) throw new Error('Docker result exceeds 256 MiB');
     if (kind === 'X') executables.add(path);
-    files.set(path, data);
+    const digest = createHash('sha256');
+    for (let i = 0; i < data.size; i += PIECE) digest.update(source.read(data.offset + i, Math.min(PIECE, data.size - i)));
+    files.set(path, { ...data, digest: digest.digest('hex') });
   }
-  if (offset !== bytes.length) throw new Error('trailing Docker output');
+  if (offset !== source.length) throw new Error('trailing Docker output');
   for (const path of files.keys()) {
     const parent = WorkspacePath.parent(path);
     if (parent !== root && files.get(parent) !== null) throw new Error('missing Docker parent directory');
   }
-  return { code: Number(code), stdout, stderr, files, executables };
+  return { code: Number(code), stdout: output(out), stderr: output(err), files, executables };
 }
 
-export function editsFor(request: ExecRequest, visible: ReadonlyMap<WorkspacePath, EntryInfo & { digest?: string }>, files: ReadonlyMap<WorkspacePath, Buffer | null>, executables: ReadonlySet<WorkspacePath>): FsRequest[] {
+// Only changed files cross the realm channel. A write in the final plan
+// references the completed file at that path in the batch.
+export async function publish(client: RealmClient, request: ExecRequest, root: WorkspacePath, before: readonly EntryInfo[],
+  source: Source, result: ReturnType<typeof unpack>, edits: FsRequest[], signal: AbortSignal) {
+  const batch = randomUUID();
+  let started = false;
+  let size = 0;
+  let pieces: MountPiece[] = [];
+  const flush = async () => {
+    signal.throwIfAborted();
+    const action = started ? 'Append' : 'Begin';
+    started = true;
+    const reply = await client.stageEnvironment(batch, action, pieces);
+    if (reply.kind !== 'Patched') throw new Error(reply.kind === 'FsFailed' ? describeFsError(reply.error) : 'cannot stage Docker files');
+    size = 0;
+    pieces = [];
+  };
+  try {
+    for (const edit of edits) {
+      if (edit.kind !== 'Write') continue;
+      const file = result.files.get(edit.path);
+      if (!file) throw new Error('missing Docker file');
+      for (let offset = 0; ; offset += PIECE) {
+        const length = Math.min(PIECE, file.size - offset);
+        if (size + length > PIECE || pieces.length >= 128) await flush();
+        const last = offset + length === file.size;
+        pieces.push({ path: edit.path, offset, end: last ? 'Last' : 'More', content: octetPayload(source.read(file.offset + offset, length)) });
+        size += length;
+        if (last) break;
+      }
+    }
+    if (pieces.length) await flush();
+    signal.throwIfAborted();
+    const reply = await client.applyEnvironment(request.layer, root, before, edits, [...result.executables], batch);
+    if (reply.kind === 'Patched') started = false;
+    return reply;
+  } finally {
+    if (started) await client.stageEnvironment(batch, 'Discard', []).catch(() => {});
+  }
+}
+
+export function editsFor(request: ExecRequest, visible: ReadonlyMap<WorkspacePath, EntryInfo & { digest?: string }>, files: ReadonlyMap<WorkspacePath, File | null>, executables: ReadonlySet<WorkspacePath>): FsRequest[] {
   const { access, layer } = request;
   const edits: FsRequest[] = [];
   const check = (path: WorkspacePath, fresh: boolean) => {
@@ -116,9 +232,9 @@ export function editsFor(request: ExecRequest, visible: ReadonlyMap<WorkspacePat
       edits.push({ kind: 'MakeDirectory', path, layer });
     } else {
       const hash = old?.content.kind === 'FileContent' ? old.content.hash : undefined;
-      if (hash && old && Boolean(old.mode & 0o111) === executables.has(path) && old.digest === hashBytes(bytes)) continue;
+      if (hash && old && Boolean(old.mode & 0o111) === executables.has(path) && old.digest === bytes.digest) continue;
       check(path, !hash);
-      edits.push({ kind: 'Write', path, layer, content: octetPayload(bytes), protected: access.protected,
+      edits.push({ kind: 'Write', path, layer, content: octetPayload(new Uint8Array()), protected: access.protected,
         mode: hash ? 'Overwrite' : 'Create', guard: hash ? { kind: 'ReadAs', hash } : { kind: 'Unread' } });
     }
   }

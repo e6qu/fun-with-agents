@@ -3,12 +3,12 @@ set -euo pipefail
 image=$(docker build -q -f scripts/sandbox.Dockerfile .)
 FWA_SANDBOX_TOKEN=$(openssl rand -hex 32)
 export FWA_SANDBOX_TOKEN
-id=$(docker run -d --read-only --tmpfs /tmp:rw,nosuid,nodev,size=1g --cap-drop ALL \
+id=$(docker run -d --read-only --mount type=volume,dst=/tmp --cap-drop ALL \
   -p 127.0.0.1::8080 -e FWA_SANDBOX_TOKEN "$image")
 cleanup() {
   result=$?
   if ((result)); then docker logs --tail 40 "$id" >&2 || true; fi
-  docker rm -f "$id" >/dev/null
+  docker rm -fv "$id" >/dev/null
 }
 trap cleanup EXIT
 address=$(docker port "$id" 8080/tcp)
