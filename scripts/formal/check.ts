@@ -185,7 +185,11 @@ checkReplicas(jar);
 checkRewinds(jar);
 checkImports(jar);
 {
-  const { reject } = tlc(jar, 'environment', observeEnvironment(work, verbose), 'Atomicity Cleanup Response', 8);
+  const { reject } = tlc(jar, 'environment', observeEnvironment(work, verbose), 'Atomicity FileContents Cleanup Response', 10);
+  reject('!.middle = 4', '!.middle = 2', 'FileContents');
+  reject('!.middle = 4', '!.left = 4', 'FileContents');
+  reject('op = 6', 'op = 8', 'FileContents');
+  reject('op = 7', 'op = 8', 'FileContents');
   reject('!.last = 1', '!.last = 0', 'Atomicity');
   reject('x.other = 1', 'x.other = 2', 'Atomicity');
   reject('op = 2 THEN', 'op = 3 THEN', 'Atomicity');

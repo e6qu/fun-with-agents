@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 
-import { Count, none, hashBytes, LayerId, Millis, textPayload, utf8Decode, WorkspacePath } from '@fwa/core';
+import { Count, none, hashBytes, octetPayload, LayerId, Millis, textPayload, utf8Decode, WorkspacePath } from '@fwa/core';
 import { realmRequest } from '@fwa/ports';
 import { ProcessRunner } from '../src/realm/process-runner.ts';
 import { serveRealm } from '../src/realm/realm-serve.ts';
@@ -611,4 +611,75 @@ test('native mode-only edits preserve inherited bytes and reject stale or protec
   const read = fs.handle({ kind: 'Read', layer, path: target, range: { kind: 'Whole' } });
   assert.equal(read.kind, 'ReadDone');
   assert.deepEqual(read.content, textPayload('peer'));
+});
+
+test('packed native writes update only the named blocks and preserve the sealed file across restart', () => {
+  const file = freshDatabase();
+  const store = openNodeBlockStore(file);
+  const { fs, root } = WorkspaceFs.create(options(store));
+  const target = path('/large');
+  const cwd = path('/');
+  const block = 262144;
+  // Irregular content produces storage chunks that cross transfer blocks.
+  const original = new Uint8Array(block * 5 + 13);
+  for (let i = 0; i < original.length; i++) original[i] = (i * 19 + (i >>> 7) + (i >>> 11)) % 251;
+  const seed = { kind: 'Write', layer: root, path: target, mode: 'Create', protected: [], guard: { kind: 'Unguarded' }, content: octetPayload(original) } as const;
+  assert.equal(fs.handle(seed).kind, 'Written');
+  const snap = fs.handle({ kind: 'Snapshot', layer: root, key: 'start', label: 'start' });
+  assert.equal(snap.kind, 'Snapshotted');
+  const layer = snap.opened;
+  const stat = fs.handle({ kind: 'Stat', layer, path: target });
+  assert.ok(stat.kind === 'Statted' && stat.info.content.kind === 'FileContent');
+  const write = { ...seed, layer, mode: 'Overwrite', guard: { kind: 'ReadAs', hash: stat.info.content.hash }, content: textPayload('') } as const;
+  const patch = new Uint8Array(block).fill(49);
+  const tail = new Uint8Array(23).fill(51);
+  const size = 5 * block + tail.length;
+  const ranges = { path: target, size, offsets: [block, 5 * block] };
+  assert.equal(fs.stageEnvironment('edit', 'Begin', [
+    { path: target, bytes: patch, offset: 0, end: 'More' },
+    { path: target, bytes: tail, offset: block, end: 'Last' },
+  ]).kind, 'Patched');
+  for (const offsets of [[block], [block, block], [5 * block, block], [-block, 5 * block], [block + 1, 5 * block], [block, 6 * block]]) {
+    assert.equal(fs.applyEnvironment(layer, cwd, [stat.info], [write], [], 'edit', [], [{ ...ranges, offsets }]).kind, 'FsFailed');
+  }
+  const attempt = (items: typeof ranges[], reuse: WorkspacePath[] = []) =>
+    fs.applyEnvironment(layer, cwd, [stat.info], [write], [target], 'edit', reuse, items);
+  assert.equal(attempt([ranges, ranges]).kind, 'FsFailed');
+  assert.equal(attempt([ranges], [target]).kind, 'FsFailed');
+  assert.equal(attempt([{ ...ranges, path: path('/other') }]).kind, 'FsFailed');
+  assert.equal(attempt([{ ...ranges, size: size + block, offsets: [block, 6 * block] }]).kind, 'FsFailed');
+  const denied = { ...write, protected: [{ kind: 'Project', root: cwd, readOnly: ['large'] }] } as const;
+  assert.equal(fs.applyEnvironment(layer, cwd, [stat.info], [denied], [], 'edit', [], [ranges]).kind, 'FsFailed');
+  const remove = { kind: 'Remove', layer, path: path('/absent'), recursive: false, protected: [] } as const;
+  assert.equal(fs.applyEnvironment(layer, cwd, [stat.info], [write, remove], [], 'edit', [], [ranges]).kind, 'FsFailed');
+  assert.deepEqual(fs.handle({ kind: 'Stat', layer, path: target }), stat);
+  assert.equal(attempt([ranges]).kind, 'Patched');
+  assert.equal(attempt([ranges]).kind, 'FsFailed');
+  assert.ok(fs.cacheStats().highWaterBytes <= 1048576);
+  store.close();
+
+  const reopened = openNodeBlockStore(file);
+  const next = WorkspaceFs.open(options(reopened));
+  const expected = new Uint8Array(size);
+  expected.set(original);
+  expected.set(patch, block);
+  expected.set(tail, 5 * block);
+  for (const id of [snap.sealed, layer]) {
+    const read = next.handle({ kind: 'Read', layer: id, path: target, range: { kind: 'Whole' } });
+    assert.equal(read.kind, 'ReadDone');
+    assert.equal(read.info.mode, id === layer ? 0o755 : 0o644);
+    assert.equal(hashBytes(read.content.bytes), hashBytes(id === layer ? expected : original));
+  }
+  // An exact block-boundary truncation has no new bytes.
+  const after = next.handle({ kind: 'Stat', layer, path: target });
+  assert.ok(after.kind === 'Statted' && after.info.content.kind === 'FileContent');
+  assert.equal(next.stageEnvironment('cut', 'Begin', [{ path: target, offset: 0, end: 'Last', bytes: new Uint8Array() }]).kind, 'Patched');
+  assert.equal(next.applyEnvironment(layer, cwd, [after.info], [{ ...write, guard: { kind: 'ReadAs', hash: after.info.content.hash } }],
+    [], 'cut', [], [{ path: target, size: block, offsets: [] }]).kind, 'Patched');
+  const read = next.handle({ kind: 'Read', layer, path: target, range: { kind: 'Whole' } });
+  assert.equal(read.kind, 'ReadDone');
+  assert.equal(hashBytes(read.content.bytes), hashBytes(original.subarray(0, block)));
+  assert.equal(scalar(reopened, 'SELECT count(*) FROM file_chunks WHERE layer_id < 0'), 0);
+  assert.equal(scalar(reopened, 'SELECT count(*) FROM chunks c WHERE refcount != (SELECT count(*) FROM file_chunks WHERE hash = c.hash)'), 0);
+  reopened.close();
 });

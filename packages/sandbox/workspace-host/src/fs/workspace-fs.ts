@@ -109,6 +109,8 @@ import type {
   VisibleEntry,
 } from '@fwa/workspace-core';
 
+import type { EnvironmentRanges } from '@fwa/ports';
+import { packedRanges } from './environment-ranges.ts';
 import type { BlockStore, Statement } from './block-store.ts';
 import { ChunkStore } from './chunk-store.ts';
 import { PageCache } from './page-cache.ts';
@@ -572,7 +574,8 @@ export class WorkspaceFs {
   /** Compare and apply in one transaction. Never drop a directory
    * recursively, and never let this path perform layer operations. */
   applyEnvironment(layer: LayerId, root: WorkspacePath, before: readonly EntryInfo[], edits: readonly FsRequest[], executables: readonly WorkspacePath[], batch: string,
-    reuse: readonly WorkspacePath[] = []): FsReply {
+    reuse: readonly WorkspacePath[] = [], ranges: readonly EnvironmentRanges[] = []): FsReply {
+    const patches = new Map(ranges.map(file => [file.path, file]));
     const retained = new Set(reuse);
     const targets = new Set<WorkspacePath>();
     for (const edit of edits) {
@@ -582,6 +585,9 @@ export class WorkspaceFs {
     }
     if (retained.size !== reuse.length || reuse.some(path => !targets.has(path))) {
       return { kind: 'FsFailed', error: { kind: 'InvalidRange', detail: 'invalid environment file references' } };
+    }
+    if (patches.size !== ranges.length || ranges.some(file => !targets.has(file.path) || retained.has(file.path))) {
+      return { kind: 'FsFailed', error: { kind: 'InvalidRange', detail: 'invalid environment range targets' } };
     }
     const writes = targets.size > retained.size;
     if (writes && (!batch || this.environmentBatch !== batch)) {
@@ -609,7 +615,7 @@ export class WorkspaceFs {
           return err({ kind: 'InvalidRange', detail: 'invalid environment edit' });
         }
         const retain = edit.kind === 'Write' && retained.has(edit.path);
-        const done = this.perform(edit, retain ? 'Reuse' : 'Staged');
+        const done = this.perform(edit, retain ? 'Reuse' : patches.get(edit.path) ?? 'Staged');
         if (!done.ok) return done;
         const reply = done.value;
         if (reply.kind === 'Removed') changes.push(...reply.changes);
@@ -998,7 +1004,7 @@ export class WorkspaceFs {
     }
   }
 
-  private perform(request: FsRequest, source: 'Inline' | 'Staged' | 'Reuse' = 'Inline'): FsResult<FsReply> {
+  private perform(request: FsRequest, source: 'Inline' | 'Staged' | 'Reuse' | EnvironmentRanges = 'Inline'): FsResult<FsReply> {
     switch (request.kind) {
       case 'Read':
         return this.read(request.layer, request.path, request.range);
@@ -1037,12 +1043,32 @@ export class WorkspaceFs {
           else this.placeFile(chain.value, path, this.rowsAt(chain.value, path), found.layer, path, node);
           return ok({ kind: 'Written', change: { kind: 'Modified', path, before: hash, after: hash } });
         }
-        if (source === 'Staged') {
+        if (source !== 'Inline') {
           const file = this.sql('SELECT size, hash FROM entries WHERE layer_id = ? AND path = ?').get([ENVIRONMENT, path]);
           if (bytes.length || file.kind === 'None') return err({ kind: 'InvalidRange', detail: 'missing or incomplete environment file' });
           const size = intAt(file.value, 0);
-          const hash = hashAt(file.value, 1);
           const top = chain.value.top;
+          if (source !== 'Staged') {
+            if (mode !== 'Overwrite' || request.guard.kind !== 'ReadAs' || found.kind !== 'Present' ||
+                found.node.kind !== 'File' || previous.kind !== 'Some' || source.size > this.maxFileBytes) {
+              return err({ kind: 'InvalidRange', detail: 'invalid environment range write' });
+            }
+            const packed = packedRanges(found.node.size, size, source);
+            if (!packed) return err({ kind: 'InvalidRange', detail: 'invalid or incomplete environment ranges' });
+            // Keep untouched chunks, including those inherited from a
+            // sealed layer. No pending in-memory writes survive rollback.
+            this.copyUp(chain.value, path, found);
+            if (source.size < found.node.size) this.shrinkChunks(top, path, source.size);
+            this.touchFile(top, path, source.size, none);
+            this.rechunkFile(top, path, source.size, packed.spans, (position, length) => {
+              const data = this.composeBytes(top, path, [], position, length);
+              packed.overlay(position, data, (offset, count) => this.composeBytes(ENVIRONMENT, path, [], offset, count));
+              return data;
+            });
+            const after = this.knownHash(top, path, none);
+            return ok({ kind: 'Written', change: { kind: 'Modified', path, before: previous.value.hash, after } });
+          }
+          const hash = hashAt(file.value, 1);
           if (previous.kind === 'Some' && previous.value.layer === top) this.releaseFileChunks(top, path);
           // Move references without reloading the bytes or touching their refcounts.
           this.sql('UPDATE file_chunks SET layer_id = ? WHERE layer_id = ? AND path = ?').run([top, ENVIRONMENT, path]);
@@ -2068,7 +2094,7 @@ export class WorkspaceFs {
    * Bytes `[offset, offset + length)` of a file as written: its stored chunks,
    * zeros where none is, and over them `runs`, the bytes waiting to be chunked.
    */
-  private composeBytes(layer: LayerKey, path: WorkspacePath, runs: readonly Run[], offset: number, length: number): Uint8Array {
+  private composeBytes(layer: LayerKey | Scratch, path: WorkspacePath, runs: readonly Run[], offset: number, length: number): Uint8Array {
     const out = new Uint8Array(length);
     if (length === 0) return out;
     // No chunk is longer than the maximum, so the one that holds `offset` starts after `offset - maxBytes`.
@@ -2181,10 +2207,15 @@ export class WorkspaceFs {
     ]);
     if (row.kind === 'None') throw new Error(`writes to ${path} wait to be chunked but the file is gone`);
     const size = intAt(row.value, 0);
+    this.rechunkFile(layer, path, size, runSpans(runs), (position, length) => this.composeBytes(layer, path, runs, position, length));
+  }
+
+  private rechunkFile(layer: LayerKey, path: WorkspacePath, size: number, changed: readonly Span[],
+    bytes: (position: number, length: number) => Uint8Array): void {
     const last = this.lastChunkRow(layer, path);
     const covered = last.kind === 'Some' ? last.value.start + last.value.length : 0;
     if (covered > size) throw new Error(`${path} has chunks past its end`);
-    const dirty = joinSpans([...runSpans(runs), { start: covered, end: size }]);
+    const dirty = joinSpans([...changed, { start: covered, end: size }]);
     const emitted: ChunkRow[] = [];
     const replaced: readonly Span[] = rechunk(this.chunking, size, dirty, {
       chunkStart: (position) => {
@@ -2193,7 +2224,7 @@ export class WorkspaceFs {
       },
       isChunkStart: (position) =>
         this.sql('SELECT 1 FROM file_chunks WHERE layer_id = ? AND path = ? AND start = ?').get([layer, path, position]).kind === 'Some',
-      bytes: (position, length) => this.composeBytes(layer, path, runs, position, length),
+      bytes,
       emit: (start, data) => {
         const hash = hashBytes(data);
         this.chunks.put(hash, data);

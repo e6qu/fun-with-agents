@@ -16,7 +16,7 @@ export function observeMounts() {
       const key = path('/workspace/' + slot);
       const size = 4 * 1024 * 1024;
       const hash = hashText('original' + slot);
-      files.set(key, { slot, hash, size, digest: hashText(key) });
+      files.set(key, { slot, hash, size, digest: hashText(key), blocks: [] });
       const file: Visible = { kind: 'File', path: key, content: { kind: 'FileContent', hash }, size, mtime: millis(0), mode: 0o644 };
       const stored = slot + 1;
       switch (change) {

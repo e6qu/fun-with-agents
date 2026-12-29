@@ -16,7 +16,7 @@ import { parseJson } from '@fwa/codec';
 import type { GitReply, GitRequest } from '@fwa/git';
 import type { NpmReply, NpmRequest } from '@fwa/npm/protocol';
 import { realmMessage, realmReply, realmRequest } from '@fwa/ports';
-import type { ExecWatch, HostCallRequest, KillMode, MountPiece, MountPlan, ProcessResult, RealmMessageBody, RealmRequestBody, ReplyPhase, WheelInstallRequest, Workspace } from '@fwa/ports';
+import type { EnvironmentRanges, ExecWatch, HostCallRequest, KillMode, MountPiece, MountPlan, ProcessResult, RealmMessageBody, RealmRequestBody, ReplyPhase, WheelInstallRequest, Workspace } from '@fwa/ports';
 
 /** What the client is told about one realm it started. */
 export interface RealmLinkEvents {
@@ -291,8 +291,14 @@ export class RealmClient implements Workspace {
     throw new Error(reply.kind === 'Fault' ? reply.detail : 'unexpected environment staging reply');
   }
 
-  async applyEnvironment(layer: LayerId, root: WorkspacePath, before: readonly EntryInfo[], edits: readonly FsRequest[], executables: readonly WorkspacePath[], batch: string, reuse: readonly WorkspacePath[] = []): Promise<FsReply> {
-    const reply = await this.request({ kind: 'ApplyEnvironment', batch, reuse, layer, root, before, edits, executables });
+  async applyEnvironment(layer: LayerId, root: WorkspacePath, before: readonly EntryInfo[], edits: readonly FsRequest[], executables: readonly WorkspacePath[], batch: string, reuse: readonly WorkspacePath[] = [],
+    ranges: readonly EnvironmentRanges[] = []): Promise<FsReply> {
+    const publication = { batch, reuse, layer, root, before, edits, executables };
+    // A separate tag keeps an older worker from treating packed bytes
+    // as a complete replacement if it ignores extra fields.
+    const reply = await this.request(ranges.length
+      ? { kind: 'ApplyEnvironmentRanges', ...publication, ranges }
+      : { kind: 'ApplyEnvironment', ...publication });
     if (reply.kind === 'FsDone') return reply.reply;
     throw new Error(reply.kind === 'Fault' ? reply.detail : 'unexpected environment reply');
   }

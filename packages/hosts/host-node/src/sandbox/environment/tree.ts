@@ -3,7 +3,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, openSync, readSync, unlinkSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
-import type { MountPiece } from '@fwa/ports';
+import { ENVIRONMENT_BLOCK_BYTES } from '@fwa/ports';
+import type { EnvironmentRanges, MountPiece } from '@fwa/ports';
 import { Count, WorkspacePath, describeFsError, describeProtectedChange, octetPayload, programMayWrite, programProtected, programSees } from '@fwa/core';
 import type { EntryInfo, ExecRequest, FsRequest } from '@fwa/core';
 import type { RealmClient } from '@fwa/runtime';
@@ -11,9 +12,9 @@ import type { RealmClient } from '@fwa/runtime';
 const MAX_ENTRIES = 10_000;
 const MAX_BYTES = 256 * 1024 * 1024;
 export const MAX_TRANSFER = MAX_BYTES + 32 * 1024 * 1024;
-export const PIECE = 256 * 1024;
+export const PIECE = ENVIRONMENT_BLOCK_BYTES;
 export class OutputLimit extends Error {}
-export type Visible = EntryInfo & { digest?: string };
+export type Visible = EntryInfo & { digest?: string; blocks?: readonly string[] };
 
 export type Checkout = Awaited<ReturnType<typeof checkout>>;
 export type WriteInput = (data: string | Uint8Array) => Promise<void>;
@@ -22,6 +23,7 @@ export interface CachedFile {
   readonly hash: string;
   readonly size: number;
   readonly digest: string;
+  readonly blocks: readonly string[];
 }
 
 // Match the bridge's SHA-256 over relative path, NUL and file bytes.
@@ -54,7 +56,7 @@ export async function checkout(client: RealmClient, request: ExecRequest, root: 
     if (transfer > MAX_TRANSFER) throw new Error('Docker checkout exceeds transfer limit');
     visible.set(path, { ...info });
   }
-  async function sendFile(path: WorkspacePath, info: Visible, write: WriteInput) {
+  async function sendFile(path: WorkspacePath, info: Visible, write: WriteInput, blocks?: string[]) {
     const digest = fingerprint(root, path);
     for (let offset = 0; offset < info.size; offset += PIECE) {
       signal.throwIfAborted();
@@ -66,11 +68,13 @@ export async function checkout(client: RealmClient, request: ExecRequest, root: 
         throw new Error('workspace changed during checkout, retry the command');
       }
       digest.update(read.content.bytes);
+      if (blocks) blocks.push(createHash('sha256').update(read.content.bytes).digest('hex'));
       await write(read.content.bytes);
     }
     return digest.digest('hex');
   }
   async function send(write: WriteInput, cached?: ReadonlyMap<WorkspacePath, CachedFile>) {
+    let manifestBytes = 0;
     for (const [path, info] of visible) {
       signal.throwIfAborted();
       const name = Buffer.from(path.slice(root.length + 1)).toString('base64');
@@ -80,10 +84,15 @@ export async function checkout(client: RealmClient, request: ExecRequest, root: 
       }
       const hit = cached?.get(path);
       if (hit) {
+        manifestBytes += 65 * hit.blocks.length;
+        if (transfer + manifestBytes > MAX_TRANSFER) throw new Error('Docker checkout exceeds transfer limit');
         info.digest = hit.digest;
+        info.blocks = hit.blocks;
         await write(`${info.mode & 0o111 ? 'Y' : 'C'} ${name} ${info.size} ${hit.slot} ${hit.digest}\n`);
+        await write(hit.blocks.join('\n') + '\n');
         continue;
       }
+      delete info.blocks;
       await write(`${info.mode & 0o111 ? 'X' : 'F'} ${name} ${info.size}\n`);
       info.digest = await sendFile(path, info, write);
       if (info.size >= PIECE) await write(info.digest + '\n');
@@ -131,7 +140,10 @@ export function resultSpool(directory: string) {
 }
 
 interface Block { offset: number; size: number }
-type File = (Block & { kind: 'Data'; digest: string }) | { kind: 'Reuse'; size: number; digest: string };
+type File =
+  | (Block & { kind: 'Data'; digest: string })
+  | { kind: 'Reuse'; size: number; digest: string }
+  | { kind: 'Ranges'; size: number; changed: (Block & { destination: number })[]; reused: number };
 
 // NUL-terminated fields and length-prefixed raw bytes include newlines,
 // spaces, empty files and arbitrary binary contents without quoting.
@@ -174,8 +186,9 @@ export function unpack(source: Source, root: WorkspacePath, outputLimit: number,
     const record = field();
     if (record === 'END') break;
     const reuse = record === 'R';
-    const kind = reuse ? field() : record;
-    if (reuse && kind === 'D') throw new Error('invalid Docker file reference');
+    const ranges = record === 'P';
+    const kind = reuse || ranges ? field() : record;
+    if ((reuse || ranges) && kind === 'D') throw new Error('invalid Docker file reference');
     if (kind !== 'D' && kind !== 'F' && kind !== 'X') throw new Error('unsupported Docker entry, only regular files and directories can be saved');
     const path = root + '/' + field();
     if (!WorkspacePath.is(path) || files.has(path)) throw new Error('invalid or duplicate Docker path');
@@ -191,6 +204,41 @@ export function unpack(source: Source, root: WorkspacePath, outputLimit: number,
       total += original.size;
       if (total > MAX_BYTES) throw new Error('Docker result exceeds 256 MiB');
       files.set(path, { kind: 'Reuse', size: original.size, digest });
+      continue;
+    }
+    if (ranges) {
+      const original = visible.get(path);
+      const length = field();
+      if (original?.kind !== 'File' || !original.blocks || !original.digest || !/^[0-9]{1,10}$/.test(length)) {
+        throw new Error('invalid Docker range reference');
+      }
+      const size = Number(length);
+      total += size;
+      if (total > MAX_BYTES) throw new Error('Docker result exceeds 256 MiB');
+      const changed = [];
+      let reused = 0;
+      for (let destination = 0; destination < size; destination += PIECE) {
+        const tag = field();
+        const digest = field();
+        const count = Math.min(PIECE, size - destination);
+        // A reference must match this path, this offset and the original
+        // block length. In particular a short tail cannot stand for growth.
+        if (tag === 'R') {
+          if (original.blocks[destination / PIECE] !== digest || Math.min(PIECE, original.size - destination) !== count) {
+            throw new Error('invalid Docker block reference');
+          }
+          reused += count;
+        } else {
+          if (tag !== 'B' || offset + count > source.length ||
+              createHash('sha256').update(source.read(offset, count)).digest('hex') !== digest) {
+            throw new Error('invalid Docker block data');
+          }
+          changed.push({ offset, size: count, destination });
+          offset += count;
+        }
+      }
+      if (!changed.length && size === original.size) files.set(path, { kind: 'Reuse', size, digest: original.digest });
+      else files.set(path, { kind: 'Ranges', size, changed, reused });
       continue;
     }
     const data = block();
@@ -214,6 +262,7 @@ export async function publish(client: RealmClient, request: ExecRequest, root: W
   source: Source, result: ReturnType<typeof unpack>, edits: FsRequest[], signal: AbortSignal) {
   const batch = randomUUID();
   const reuse: WorkspacePath[] = [];
+  const ranges: EnvironmentRanges[] = [];
   let started = false;
   let size = 0;
   let pieces: MountPiece[] = [];
@@ -233,22 +282,36 @@ export async function publish(client: RealmClient, request: ExecRequest, root: W
       if (!file) throw new Error('missing Docker file');
       // A small inline file or an image without sha256sum can also
       // return identical bytes with just an executable-bit change.
-      if (file.kind === 'Reuse' || snapshot.visible.get(edit.path)?.digest === file.digest) {
+      if (file.kind === 'Reuse' || (file.kind === 'Data' && snapshot.visible.get(edit.path)?.digest === file.digest)) {
         reuse.push(edit.path);
         continue;
       }
-      for (let offset = 0; ; offset += PIECE) {
-        const length = Math.min(PIECE, file.size - offset);
-        if (size + length > PIECE || pieces.length >= 128) await flush();
-        const last = offset + length === file.size;
-        pieces.push({ path: edit.path, offset, end: last ? 'Last' : 'More', content: octetPayload(source.read(file.offset + offset, length)) });
-        size += length;
-        if (last) break;
+      // Stage the changed bytes contiguously. Destination offsets travel
+      // only in the final guarded publication. If every block changed,
+      // the upload is already a complete file.
+      if (file.kind === 'Ranges' && file.reused) {
+        ranges.push({ path: edit.path, size: file.size, offsets: file.changed.map(p => p.destination) });
+      }
+      const blocks = file.kind === 'Ranges' ? file.changed : [file];
+      // A pure truncation still needs a completed empty staged file.
+      const packed = blocks.length ? blocks : [{ offset: 0, size: 0 }];
+      let sent = 0;
+      for (const [index, part] of packed.entries()) {
+        for (let offset = 0; ; offset += PIECE) {
+          const length = Math.min(PIECE, part.size - offset);
+          if (size + length > PIECE || pieces.length >= 128) await flush();
+          const last = offset + length === part.size;
+          pieces.push({ path: edit.path, offset: sent, end: last && index === packed.length - 1 ? 'Last' : 'More',
+            content: octetPayload(source.read(part.offset + offset, length)) });
+          sent += length;
+          size += length;
+          if (last) break;
+        }
       }
     }
     if (pieces.length) await flush();
     signal.throwIfAborted();
-    const reply = await client.applyEnvironment(request.layer, root, snapshot.before, edits, [...result.executables], batch, reuse);
+    const reply = await client.applyEnvironment(request.layer, root, snapshot.before, edits, [...result.executables], batch, reuse, ranges);
     if (reply.kind === 'Patched') started = false;
     return reply;
   } finally {
@@ -279,7 +342,7 @@ export function editsFor(request: ExecRequest, visible: ReadonlyMap<WorkspacePat
       edits.push({ kind: 'MakeDirectory', path, layer });
     } else {
       const hash = old?.content.kind === 'FileContent' ? old.content.hash : undefined;
-      if (hash && old && Boolean(old.mode & 0o111) === executables.has(path) && old.digest === bytes.digest) continue;
+      if (bytes.kind !== 'Ranges' && hash && old && Boolean(old.mode & 0o111) === executables.has(path) && old.digest === bytes.digest) continue;
       check(path, !hash);
       edits.push({ kind: 'Write', path, layer, content: octetPayload(new Uint8Array()), protected: access.protected,
         mode: hash ? 'Overwrite' : 'Create', guard: hash ? { kind: 'ReadAs', hash } : { kind: 'Unread' } });

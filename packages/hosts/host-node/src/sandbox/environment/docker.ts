@@ -29,6 +29,28 @@ export async function inspectImage(image: string): Promise<string> {
   return info.Id;
 }
 
+// Inside find -exec (single-quoted). Unchanged blocks return only a
+// digest. The host checks it against its own manifest for this path.
+const emitBlocks = String.raw`key=$(printf "%s" "$name" | sha256sum)
+        manifest="$FWA_PIPE/blocks-${'$'}{key%% *}"
+        if [ -f "$manifest" ] && [ ! -L "$manifest" ]; then
+          printf "P\000%s\000%s\000%s\000" "$kind" "$name" "$n"
+          i=0
+          while [ $((i * ${PIECE})) -lt "$n" ]; do
+            IFS= read -r original || original=""
+            hash=$(dd if="$file" bs=${PIECE} skip="$i" count=1 status=none | sha256sum)
+            hash=${'$'}{hash%% *}
+            if [ "$hash" = "$original" ]; then
+              printf "R\000%s\000" "$hash"
+            else
+              printf "B\000%s\000" "$hash"
+              dd if="$file" bs=${PIECE} skip="$i" count=1 status=none
+            fi
+            i=$((i + 1))
+          done < "$manifest"
+          continue
+        fi`;
+
 // The script is constant. File names and data arrive on stdin, the command
 // as one argument to the container shell. Preserve trailing newlines in names.
 // Refuse links and special files. No output is extracted onto the host.
@@ -64,6 +86,11 @@ while IFS=' ' read -r kind encoded data slot digest; do
          sum=$({ printf '%s\000' "${'$'}{name#./}"; cat "$name"; } | sha256sum)
          [ "${'$'}{sum%% *}" = "$digest" ] || exit 76
          : > "$logs/seen-$digest"
+         key=$(printf "%s" "${'$'}{name#./}" | sha256sum)
+         manifest="$logs/blocks-${'$'}{key%% *}"
+         count=$(((data + ${PIECE} - 1) / ${PIECE}))
+         dd bs=65 count="$count" iflag=fullblock status=none > "$manifest"
+         [ "$(wc -c < "$manifest")" -eq $((count * 65)) ] || exit 76
          if [ "$kind" = Y ]; then chmod +x "$name"; fi ;;
     F|X) read_file "$data" "$name"
          if [ "$data" -ge ${PIECE} ]; then
@@ -140,6 +167,7 @@ find . -mindepth 1 -exec /bin/sh -ec '
           printf "R\000%s\000%s\000%s\000" "$kind" "$name" "$digest"
           continue
         fi
+        ${emitBlocks}
       fi
       printf "%s\000%s\000%s\000" "$kind" "$name" "$n"
       cat "$file"
@@ -340,7 +368,10 @@ export function dockerShell(image: string, root: WorkspacePath, store: Store, di
         const result = unpack(spool, root, limits.outputBytes, snapshot.visible);
         if (transfer.hasSubscribers) {
           let reusedBytes = 0;
-          for (const file of result.files.values()) if (file?.kind === 'Reuse') reusedBytes += file.size;
+          for (const file of result.files.values()) {
+            if (file?.kind === 'Reuse') reusedBytes += file.size;
+            if (file?.kind === 'Ranges') reusedBytes += file.reused;
+          }
           transfer.publish({ responseBytes: spool.length, reusedBytes, cachedBytes: cache?.savedBytes ?? 0 });
         }
         const edits = editsFor(request, snapshot.visible, result.files, result.executables);
