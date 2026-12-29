@@ -89,32 +89,37 @@ const opened = await openNodeSession({
   },
 });
 
-async function exit(code: number, message: string): Promise<never> {
-  if (message !== '') process.stderr.write(`${message}\n`);
-  await opened.workspace.terminate();
-  process.exit(code);
+async function run(): Promise<number> {
+  const layer = opened.session.stateOf(MAIN_AGENT).layer;
+  for (const file of request.files) {
+    // The directories above the file, from the top down. One that is already there is left as it is.
+    const segments = file.path.split('/').slice(1, -1);
+    for (let depth = 1; depth <= segments.length; depth++) {
+      const directory = WorkspacePath.parse(`/${segments.slice(0, depth).join('/')}`);
+      if (!directory.ok) throw new Error(`starting file ${file.path}: bad directory`);
+      const made = await opened.workspace.fs({ kind: 'MakeDirectory', layer, path: directory.value });
+      if (made.kind === 'FsFailed' && made.error.kind !== 'AlreadyExists') throw new Error(`starting file ${file.path}: could not make ${directory.value}: ${made.error.kind}`);
+    }
+    const written = await opened.workspace.fs({ kind: 'Write', layer, path: file.path, content: textPayload(file.content), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
+    if (written.kind !== 'Written') throw new Error(`starting file ${file.path}: could not be written: ${written.kind === 'FsFailed' ? written.error.kind : written.kind}`);
+  }
+
+  for (const [index, prompt] of request.prompts.entries()) {
+    opened.session.send(prompt, 'Next');
+    const started = Date.now();
+    while (stops < index + 1) {
+      if (Date.now() - started > request.wallMsPerPrompt) {
+        process.stderr.write(`prompt ${index + 1} did not finish within ${request.wallMsPerPrompt} ms\n`);
+        return DRIVER_EXIT.timedOut;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+  return DRIVER_EXIT.finished;
 }
 
-const layer = opened.session.stateOf(MAIN_AGENT).layer;
-for (const file of request.files) {
-  // The directories above the file, from the top down. One that is already there is left as it is.
-  const segments = file.path.split('/').slice(1, -1);
-  for (let depth = 1; depth <= segments.length; depth++) {
-    const directory = WorkspacePath.parse(`/${segments.slice(0, depth).join('/')}`);
-    if (!directory.ok) throw new Error(`starting file ${file.path}: bad directory`);
-    const made = await opened.workspace.fs({ kind: 'MakeDirectory', layer, path: directory.value });
-    if (made.kind === 'FsFailed' && made.error.kind !== 'AlreadyExists') throw new Error(`starting file ${file.path}: could not make ${directory.value}: ${made.error.kind}`);
-  }
-  const written = await opened.workspace.fs({ kind: 'Write', layer, path: file.path, content: textPayload(file.content), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
-  if (written.kind !== 'Written') throw new Error(`starting file ${file.path}: could not be written: ${written.kind === 'FsFailed' ? written.error.kind : written.kind}`);
-}
-
-for (const [index, prompt] of request.prompts.entries()) {
-  opened.session.send(prompt, 'Next');
-  const started = Date.now();
-  while (stops < index + 1) {
-    if (Date.now() - started > request.wallMsPerPrompt) await exit(DRIVER_EXIT.timedOut, `prompt ${index + 1} did not finish within ${request.wallMsPerPrompt} ms`);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-}
-await exit(DRIVER_EXIT.finished, '');
+// The harness can copy the session as soon as this process exits. Wait
+// for the realm even when installing a starting file or sending a prompt
+// throws, so its SQLite sidecars cannot disappear mid-copy.
+const code = await run().finally(() => opened.workspace.terminate());
+process.exit(code);
