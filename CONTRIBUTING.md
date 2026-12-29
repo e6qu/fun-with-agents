@@ -641,7 +641,7 @@ reusing a warm volume. It carries no paths, contents or digests.
 For large inputs, [the loader](packages/hosts/host-node/src/sandbox/environment/checkout-cache.ts)
 and the launcher share [container settings and the bounded reader](packages/hosts/host-node/src/sandbox/environment/docker-process.ts).
 The loader writes numeric slots. Records `C` and `Y` select a slot for a
-regular or executable file. Verify the copied size and path-bound digest
+regular or executable file. Verify the copied size, raw digest and path-bound digest
 before `PREPARED`. The host persists the execution marker before sending
 `RUN`. Keep fallback to ordinary streaming strictly before that boundary.
 The Docker test injects an absent volume source and a wrong digest, checks
@@ -650,9 +650,15 @@ It also places an unexpected dotfile in a test volume and requires the
 bridge to reject that mount before the program runs.
 
 **Updating cached slots.** The loader accepts one request at a time.
-`LOAD` replaces one numbered file from checked workspace reads. Only
-reuse slots for the same set of paths. Check every slot again after a
-peer replacement. A failed launch retires the base because the old command
+[The slot planner](packages/hosts/host-node/src/sandbox/environment/cache-plan.ts)
+assigns exact path and version matches first, then matches remaining
+readable versions by workspace hash and size. Process old slots in order.
+`DROP` removes unmatched files and `MOVE` compacts to the left or rebinds
+a path in place. Check the raw digest before accepting a new path-bound
+digest. `COPY` writes an independent file for another matching path so a
+later `PATCH` cannot affect its sibling. `LOAD` receives missing versions
+from checked workspace reads. Recheck the whole manifest after any plan.
+A failed launch retires the base because the old command
 might still see the mount. Keep writes serialized with container lifetimes.
 
 Call `refresh` only after a successful `Patched` reply. For a partial write,
@@ -669,7 +675,7 @@ the loader and checks a fresh checkout, replay refusal and Wasm readback.
 **Whole-volume access.** An agent can read every mounted slot, even one
 the bridge never copies. [The contract](scripts/formal/Contract.lean)
 requires consecutive slot numbers starting at zero and a readable version
-equal to the stored version at every slot's original path. `slotAt` looks
+equal to the stored version at every slot's assigned path in the final manifest. `slotAt` looks
 up the row by list position independently of its declared number. [Cache.lean](scripts/formal/Cache.lean) proves both directions
 of the recursive decision for lists of any length with no premises or
 axioms. [The fixture](scripts/formal/environment/cache.ts) assigns version
@@ -682,7 +688,7 @@ When adding a version field, update the contract, the fixture's independent
 version mapping and the guard together. The abstraction assumes complete
 slot enumeration, accurate policy filtering, normalized paths and faithful
 version IDs for size and content hash. Missing or unreadable files have no
-version. Mode travels separately. The proof covers compatibility only.
+version. Mode travels separately. The proof covers compatibility of the final manifest only. Slot planning and physical moves are tested separately.
 It does not prove hash properties, Docker isolation, expiration, the
 dispatch protocol or equivalence of the full TypeScript implementation.
 
@@ -694,6 +700,18 @@ The executable bit travels separately. The workspace transaction checks
 the original tree, write guard and policy before updating any mode.
 Keep tests for same-size edits, missing or duplicate references and a
 concurrent edit between the command and publication.
+
+**Copies and renames.** The `L` record carries the result kind, relative
+destination, decimal length and SHA-256 of the bytes. The host resolves
+the digest against the current checkout's visible cached files only. Charge
+the logical size for every destination. A path or digest supplied by a
+program must never select a file from the unfiltered workspace listing.
+Send `ApplyEnvironmentCopies` with the host-selected source path and
+workspace hash, plus any block edits. Reserve the upload batch even if
+there are no payload bytes. After comparing the original tree, retain all
+source chunk references in scratch before applying the first edit. This
+ordering handles swaps and deletion of a source. The SQLite restart test
+in `workspace-host/test/node.test.ts` checks rollback and reference counts.
 
 **Partial native writes.** Keep `ENVIRONMENT_BLOCK_BYTES` in
 [the realm protocol](packages/agent/ports/src/realm/realm-protocol.ts)
@@ -735,9 +753,10 @@ with a disk backup and also close the link during transfer.
 `pnpm run formal` checks [the publication model](scripts/formal/environment/Recovery.tla)
 against [SQLite observations](scripts/formal/environment/observe.ts). Start
 with one writable layer and a three-block file. The fixture replaces
-the middle block and creates two files in one transaction. An optional
+the middle block, creates two files and saves the original under a
+new name in one transaction. An optional
 peer can insert a file. One variant requires the second new file to exist.
-Two others try a duplicate offset and an unfinished upload. Other
+Other variants try a duplicate offset, an unfinished upload and a stale copy hash. Further
 schedules kill the writer during staging, before the durable
 commit or after the reply. A separate process opens the database and discards
 unpublished chunks before a new upload. The fixture repeats a filesystem
@@ -745,7 +764,7 @@ operation. It never automatically replays the native command.
 
 The parent reads visible entries, execute bits and staging rows separately.
 It walks the committed chunk rows in order and checks every byte in each
-block. `FileContents` derives the expected values from the requested edit
+block of the original and the copy. `FileContents` derives the expected values from the requested edit
 and peer action independently of the success flag.
 Positive layer keys identify workspace files. Key zero belongs to mount
 staging and minus one to native uploads. Check chunk reference counts after
@@ -753,13 +772,13 @@ cleanup. [Safety.tla](scripts/formal/environment/Safety.tla) derives visibility
 from the requested operations independently of the reply. The harness requires
 complete transition coverage and rejects partial publication, overwriting
 a peer, retaining staging on restart, dropping executable status, ignoring
-the second failure, changing a neighboring block, accepting invalid ranges
-and lying about success. Update the schedules and mutations
+the second failure, changing a neighboring block, accepting invalid ranges,
+copying the new bytes, ignoring a stale source and lying about success. Update the schedules and mutations
 in `scripts/formal/check.ts` together with changes to the protocol.
 
 This bounded model assumes SQLite transactions and a single native upload
 with one optional peer edit. It checks visibility, fixed block contents
-and cleanup over ten states and seven SQLite traces. The implementation
+and cleanup over eleven states and eight SQLite traces. The implementation
 tests separately exercise competing uploads, varied offsets and memory bounds.
 The model does not establish daemon isolation, arbitrary crash timing or
 durability under hardware failure. No new Lean assumptions are needed.

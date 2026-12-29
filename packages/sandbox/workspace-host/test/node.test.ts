@@ -683,3 +683,58 @@ test('packed native writes update only the named blocks and preserve the sealed 
   assert.equal(scalar(reopened, 'SELECT count(*) FROM chunks c WHERE refcount != (SELECT count(*) FROM file_chunks WHERE hash = c.hash)'), 0);
   reopened.close();
 });
+
+test('native swaps pin both originals and roll back all references on a rejected write', () => {
+  const file = freshDatabase();
+  const store = openNodeBlockStore(file);
+  const { fs, root } = WorkspaceFs.create(options(store));
+  const a = path('/a');
+  const b = path('/b');
+  const seed = { kind: 'Write', layer: root, path: a, mode: 'Create', protected: [], guard: { kind: 'Unguarded' }, content: textPayload('one') } as const;
+  assert.equal(fs.handle(seed).kind, 'Written');
+  const snap = fs.handle({ kind: 'Snapshot', layer: root, key: 'start', label: 'start' });
+  assert.equal(snap.kind, 'Snapshotted');
+  const layer = snap.opened;
+  assert.equal(fs.handle({ ...seed, layer, path: b, content: textPayload('two') }).kind, 'Written');
+  const source = (target: WorkspacePath) => {
+    const stat = fs.handle({ kind: 'Stat', layer, path: target });
+    assert.ok(stat.kind === 'Statted' && stat.info.content.kind === 'FileContent');
+    const hash = stat.info.content.hash;
+    const write = { ...seed, layer, path: target, mode: 'Overwrite', guard: { kind: 'ReadAs', hash }, content: textPayload('') } as const;
+    return { info: stat.info, hash, write };
+  };
+  const first = source(a);
+  const last = source(b);
+  const before = [first.info, last.info];
+  const left = { path: a, from: b, hash: last.hash };
+  const right = { path: b, from: a, hash: first.hash };
+  const swap = (copies = [left, right], writes = [first.write, last.write]) =>
+    fs.applyEnvironment(layer, path('/'), before, writes, [a], 'swap', [], [], copies);
+  assert.equal(swap().kind, 'FsFailed');
+  assert.equal(fs.stageEnvironment('swap', 'Begin', [{ path: b, offset: 0, bytes: textPayload('x').bytes, end: 'Last' }]).kind, 'Patched');
+  assert.equal(swap().kind, 'FsFailed');
+  assert.equal(fs.stageEnvironment('swap', 'Begin', []).kind, 'Patched');
+  assert.equal(swap([left, left]).kind, 'FsFailed');
+  assert.equal(swap([left, { ...right, hash: last.hash }]).kind, 'FsFailed');
+  assert.equal(swap([left, { ...right, from: b, hash: last.hash }]).kind, 'FsFailed');
+  const stale = swap([left, right], [first.write, { ...last.write, guard: first.write.guard }]);
+  assert.ok(stale.kind === 'FsFailed' && stale.error.kind === 'ChangedSinceRead');
+  assert.deepEqual([source(a).info, source(b).info], before);
+  assert.equal(scalar(store, 'SELECT count(*) FROM file_chunks WHERE layer_id < 0'), 0);
+  assert.equal(scalar(store, 'SELECT sum(refcount) FROM chunks'), 2);
+  assert.equal(swap().kind, 'Patched');
+  store.close();
+
+  const reopened = openNodeBlockStore(file);
+  const next = WorkspaceFs.open(options(reopened));
+  for (const [id, target, value, mode] of [[snap.sealed, a, 'one', 0o644], [layer, a, 'two', 0o755], [layer, b, 'one', 0o644]] as const) {
+    const read = next.handle({ kind: 'Read', layer: id, path: target, range: { kind: 'Whole' } });
+    assert.equal(read.kind, 'ReadDone');
+    assert.equal(read.info.mode, mode);
+    assert.deepEqual(read.content, textPayload(value));
+  }
+  assert.equal(scalar(reopened, 'SELECT count(*) FROM file_chunks WHERE layer_id < 0'), 0);
+  assert.equal(scalar(reopened, 'SELECT count(*) FROM chunks'), 2);
+  assert.equal(scalar(reopened, 'SELECT count(*) FROM chunks c WHERE refcount != (SELECT count(*) FROM file_chunks WHERE hash = c.hash)'), 0);
+  reopened.close();
+});

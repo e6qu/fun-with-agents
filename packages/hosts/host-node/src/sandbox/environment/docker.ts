@@ -4,6 +4,7 @@ import { execFile, spawn } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
 import { randomUUID } from 'node:crypto';
 import { clientEnv, initializeVolume, readFileScript, runArgs } from './docker-process.ts';
+import { MIN_FILE } from './cache-plan.ts';
 import { CheckoutCache } from './checkout-cache.ts';
 import type { CacheLease } from './checkout-cache.ts';
 import { promisify } from 'node:util';
@@ -85,7 +86,7 @@ fi
 logs=$(mktemp -d /tmp/fwa.XXXXXXXX)
 export FWA_PIPE="$logs"
 printf 'READY\n'
-while IFS=' ' read -r kind encoded data slot digest; do
+while IFS=' ' read -r kind encoded data slot digest raw; do
   [ "$kind" != END ] || break
   name=$(printf '%s' "$encoded" | base64 -d && printf .)
   name="./${'$'}{name%.}"
@@ -96,6 +97,10 @@ while IFS=' ' read -r kind encoded data slot digest; do
          sum=$({ printf '%s\000' "${'$'}{name#./}"; cat "$name"; } | sha256sum)
          [ "${'$'}{sum%% *}" = "$digest" ] || exit 76
          : > "$logs/seen-$digest"
+         sum=$(sha256sum < "$name")
+         [ "${'$'}{sum%% *}" = "$raw" ] || exit 76
+         : > "$logs/blob-$raw"
+         : > "$logs/has-base"
          key=$(printf "%s" "${'$'}{name#./}" | sha256sum)
          manifest="$logs/blocks-${'$'}{key%% *}"
          count=$(((data + ${PIECE} - 1) / ${PIECE}))
@@ -176,6 +181,14 @@ find . -mindepth 1 -exec /bin/sh -ec '
         if [ -f "$FWA_PIPE/seen-$digest" ]; then
           printf "R\000%s\000%s\000%s\000" "$kind" "$name" "$digest"
           continue
+        fi
+        if [ "$n" -ge ${MIN_FILE} ] && [ -f "$FWA_PIPE/has-base" ]; then
+          sum=$(sha256sum < "$file")
+          raw=${'$'}{sum%% *}
+          if [ -f "$FWA_PIPE/blob-$raw" ]; then
+            printf "L\000%s\000%s\000%s\000%s\000" "$kind" "$name" "$n" "$raw"
+            continue
+          fi
         fi
         ${emitBlocks}
       fi
@@ -381,7 +394,7 @@ export function dockerShell(image: string, root: WorkspacePath, store: Store, di
         if (transfer.hasSubscribers) {
           let reusedBytes = 0;
           for (const file of result.files.values()) {
-            if (file?.kind === 'Reuse') reusedBytes += file.size;
+            if (file?.kind === 'Reuse' || file?.kind === 'Copy') reusedBytes += file.size;
             if (file?.kind === 'Ranges') reusedBytes += file.reused;
           }
           transfer.publish({ responseBytes: spool.length, reusedBytes, cachedBytes: cache?.savedBytes ?? 0 });

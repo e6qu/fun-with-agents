@@ -112,9 +112,11 @@ at least 4 MiB. On the first checkout the host streams those files into a
 second disk volume. Later commands can copy them locally from `/fwa-base`
 instead of sending them over the workspace connection again. The base is
 read-only to commands and contains numbered copies of readable files.
-A different set of large paths, including a loss of read access, retires
-the base. If another conversation edits a file at the same path, the host
-reloads that file and keeps unchanged siblings. Executable status comes
+Before each mount the loader drops obsolete slots, moves surviving files
+into consecutive slots with `mv` and makes independent local copies for
+duplicates. A rename, a new file or a change in read access can leave
+other cached files usable. The host streams only missing versions.
+Executable status comes
 from the current checkout. The bridge checks for extra entries and
 verifies each copy before the command starts. If the mount
 is missing or verification fails, the host retries checkout once by
@@ -147,10 +149,15 @@ two-second refresh budget expires, the host discards the cache. The saved
 files and the command result survive. A full replacement or an uncached
 edit is read from the workspace on the next checkout.
 
-Small, new, renamed and other modified files return in full. Without
+A copy or rename that matches a cached input can return its byte length
+and checksum. The host matches these only against files the command
+could read. The store shares the original chunks even when the command
+also overwrites or removes the source. Later edits remain independent.
+
+Other new files, small files and uncached edits return in full. Without
 `sha256sum` the bridge sends the whole result. The tree size limit counts
 all files including references. Update long-running sandbox workers
-alongside the Node host before using block edits. Older workers cannot
+alongside the Node host before using block edits or copies. Older workers cannot
 interpret the new publication request.
 
 ### What the Docker shell saves

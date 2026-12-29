@@ -206,10 +206,16 @@ file bytes, lengths, block positions, checksums and a base64-encoded
 path prefix used only as checksum input. It never interprets that prefix
 as a file name or runs an agent command. The command container can read the entire
 [shared volume](https://docs.docker.com/reference/cli/docker/container/run/#mount-volumes-from-container---volumes-from).
-Before attaching it the host checks every slot against the current filtered
+Between commands the loader removes unused slots and can reassign a slot
+to a readable file with the same size and workspace content hash. It
+checks the raw checksum and computes a fresh checksum bound to the new
+path. Before attaching it the host checks every slot against the current filtered
 tree, including the path, size and content hash. The bridge checks for a
 read-only mount, rejects extra entries including dotfiles, and verifies
-the path and bytes of each copy before `RUN`. Writes to the base occur
+both checksums of each copy before `RUN`. On return a byte checksum
+can select only a cached input from this command's filtered checkout.
+The host supplies the source path and the store checks its original version
+and the destination write guard in the publication transaction. Writes to the base occur
 between commands only. After a lost command connection the host retires
 the volume even if the command might still be running. A partial refresh
 or a failed digest check retires it too.

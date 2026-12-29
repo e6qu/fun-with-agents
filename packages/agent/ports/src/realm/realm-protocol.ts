@@ -39,6 +39,14 @@ export interface EnvironmentRanges {
   readonly offsets: readonly number[];
 }
 
+// Copy from the pre-command tree. The host resolves the source from
+// visible checkout bytes, never from a path supplied by the program.
+export interface EnvironmentCopy {
+  readonly path: WorkspacePath;
+  readonly from: WorkspacePath;
+  readonly hash: Sha256;
+}
+
 interface Publication {
   readonly batch: string;
   readonly reuse: readonly WorkspacePath[];
@@ -55,6 +63,7 @@ export type RealmRequestBody =
   | { readonly kind: 'StageEnvironment'; readonly batch: string; readonly action: 'Begin' | 'Append' | 'Discard'; readonly pieces: readonly MountPiece[] }
   | (Publication & { readonly kind: 'ApplyEnvironment' })
   | (Publication & { readonly kind: 'ApplyEnvironmentRanges'; readonly ranges: readonly EnvironmentRanges[] })
+  | (Publication & { readonly kind: 'ApplyEnvironmentCopies'; readonly ranges: readonly EnvironmentRanges[]; readonly copies: readonly EnvironmentCopy[] })
   /**
    * A `Snapshot` or `Rewind` of the working tree the sessions of a named
    * sandbox share (section 28), done so the tree keeps its layer id. Sent by
@@ -138,6 +147,7 @@ export interface RealmMessage {
   readonly body: RealmMessageBody;
 }
 
+const ranges = list(fields<EnvironmentRanges>({ path: wire.workspacePath, size: integer, offsets: list(integer) }));
 const publication = { batch: string, reuse: list(wire.workspacePath), layer: wire.layerId, root: wire.workspacePath, before: list(wire.entryInfo), edits: list(wire.fsRequest), executables: list(wire.workspacePath) };
 
 export const realmRequest: Codec<RealmRequest> = fields<RealmRequest>({
@@ -146,7 +156,8 @@ export const realmRequest: Codec<RealmRequest> = fields<RealmRequest>({
     Fs: { request: wire.fsRequest },
     StageEnvironment: { batch: string, action: oneOf(['Begin', 'Append', 'Discard']), pieces: list(fields<MountPiece>({ path: wire.workspacePath, offset: integer, content: payload, end: oneOf(['More', 'Last']) })) },
     ApplyEnvironment: publication,
-    ApplyEnvironmentRanges: { ...publication, ranges: list(fields<EnvironmentRanges>({ path: wire.workspacePath, size: integer, offsets: list(integer) })) },
+    ApplyEnvironmentRanges: { ...publication, ranges },
+    ApplyEnvironmentCopies: { ...publication, ranges, copies: list(fields<EnvironmentCopy>({ path: wire.workspacePath, from: wire.workspacePath, hash: wire.sha256 })) },
     FinishSharedImport: { tree: wire.layerId, id: string, action: oneOf(['Publish', 'Discard']) },
     LookupSharedRewind: { key: wire.effectId },
     SharedTree: { request: wire.fsRequest },
@@ -197,7 +208,7 @@ export type ReplyPhase = RealmRequestBody['kind'] | 'Running';
 const expected: Record<RealmRequestBody['kind'], RealmMessageBody['kind']> = {
   FinishSharedImport: 'SharedImportDone',
   LookupSharedRewind: 'SharedRewindStatus',
-  StageEnvironment: 'FsDone', ApplyEnvironment: 'FsDone', ApplyEnvironmentRanges: 'FsDone', Fs: 'FsDone', SharedTree: 'SharedTreeDone', Exec: 'ProcessDone', HostReturn: 'Done', Kill: 'Done',
+  StageEnvironment: 'FsDone', ApplyEnvironment: 'FsDone', ApplyEnvironmentRanges: 'FsDone', ApplyEnvironmentCopies: 'FsDone', Fs: 'FsDone', SharedTree: 'SharedTreeDone', Exec: 'ProcessDone', HostReturn: 'Done', Kill: 'Done',
   InstallWheel: 'WheelDone', Git: 'GitDone', Npm: 'NpmDone', StageMounts: 'Done', StageFiles: 'Done',
   CommitMounts: 'Done', MountOverlays: 'Overlays',
 };

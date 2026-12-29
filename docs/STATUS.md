@@ -31,7 +31,10 @@ and second append the host reads only eight bytes from the workspace,
 all from another file. A damaged second block during cache refresh forces
 a cold checkout. Reopening under Wasm verifies the committed edits and
 updated executable status. In a shared workspace a peer can replace one
-cached file without forcing a fresh read of a second file.
+cached file without forcing a fresh read of a second file. Copying and
+renaming a cached 4 MiB file needs no body upload. The test edits one
+copy and revokes access to it, then checks the other copy and the
+remaining read-only slot in a fresh container.
 
 ### Private sandbox workers
 

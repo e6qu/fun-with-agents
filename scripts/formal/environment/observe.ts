@@ -6,7 +6,7 @@ import { writeSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { DatabaseSync } from 'node:sqlite';
-import { textPayload } from '../../../packages/agent/core/src/index.ts';
+import { hashText, textPayload } from '../../../packages/agent/core/src/index.ts';
 import { layer, millis, path } from '../../../packages/agent/core/test/support.ts';
 import { WorkspaceFs } from '../../../packages/sandbox/workspace-host/src/index.ts';
 import { openNodeBlockStore } from '../../../packages/sandbox/workspace-host/src/fs/node-store.ts';
@@ -58,7 +58,9 @@ function step(file: string, action: string) {
         { ...write('large', 'Overwrite'), guard: { kind: 'ReadAs', hash: stat.info.content.hash }, content: textPayload('') },
         { ...write('a'), content: textPayload('') },
         { ...write('b', action === 'B' ? 'Overwrite' : 'Create'), content: textPayload('') },
-      ], [path('/a')], 'command', [], [{ path: target, size: 3 * block, offsets: action === 'D' ? [block, block] : [block] }]);
+        { ...write('saved'), guard: { kind: 'Unread' }, content: textPayload('') },
+      ], [path('/a')], 'command', [], [{ path: target, size: 3 * block, offsets: action === 'D' ? [block, block] : [block] }],
+      [{ path: path('/saved'), from: target, hash: action === 'H' ? hashText('wrong') : stat.info.content.hash }]);
       cut(reply.kind);
     }
   }
@@ -66,15 +68,15 @@ function step(file: string, action: string) {
 }
 
 export function observeEnvironment(work: string, verbose: boolean) {
-  return ['0KRP', '0URP', '0P', '0B', '0EP', '0D', '0I'].map(schedule => {
+  return ['0KRP', '0URP', '0P', '0B', '0EP', '0D', '0I', '0H'].map(schedule => {
     const file = join(work, 'environment-' + schedule + '.sqlite');
     let peer = 0;
     const trace = [...schedule].map(action => {
       const child = spawnSync(process.execPath, [import.meta.filename, file, action], { encoding: 'utf8', timeout: 10000 });
       if (child.error) throw child.error;
       assert.equal(child.signal, 'SIGKILL', child.stderr);
-      const op = action === 'P' ? 1 : action === 'B' ? 2 : action === 'U' ? 3 : action === 'K' ? 4 : action === 'R' ? 5 : action === 'D' ? 6 : action === 'I' ? 7 : 0;
-      if ([1, 2, 6, 7].includes(op)) assert.ok(child.stdout === 'FsFailed' || child.stdout === 'Patched', child.stdout);
+      const op = action === 'P' ? 1 : action === 'B' ? 2 : action === 'U' ? 3 : action === 'K' ? 4 : action === 'R' ? 5 : action === 'D' ? 6 : action === 'I' ? 7 : action === 'H' ? 8 : 0;
+      if ([1, 2, 6, 7, 8].includes(op)) assert.ok(child.stdout === 'FsFailed' || child.stdout === 'Patched', child.stdout);
       else assert.equal(child.stdout, action === 'K' ? 'before commit' : 'after');
       if (action === 'E') peer = 1;
       const db = new DatabaseSync(file, { readOnly: true });
@@ -87,23 +89,32 @@ export function observeEnvironment(work: string, verbose: boolean) {
           assert.equal(db.prepare('SELECT 1 FROM chunks c WHERE refcount != (SELECT COUNT(*) FROM file_chunks WHERE hash = c.hash)').get(), undefined);
         }
         // Read every durable byte independently of WorkspaceFs and the reply.
-        const pieces = db.prepare(`SELECT f.start, c.data FROM file_chunks f JOIN chunks c ON c.hash = f.hash
-          WHERE f.layer_id > 0 AND f.path = '/large' ORDER BY f.start`).all();
-        const values = [0, 0, 0];
-        let offset = 0;
-        for (const piece of pieces) {
-          assert.equal(piece['start'], offset);
-          const bytes = piece['data'];
-          assert.ok(bytes instanceof Uint8Array);
-          for (const byte of bytes) {
-            const index = Math.floor(offset / block);
-            if (offset % block === 0) values[index] = byte - 48;
-            else if (values[index] !== byte - 48) assert.fail('mixed block after publication');
-            offset++;
+        const blocksOf = (name: string) => {
+          const pieces = db.prepare(`SELECT f.start, c.data FROM file_chunks f JOIN chunks c ON c.hash = f.hash
+            WHERE f.layer_id > 0 AND f.path = ? ORDER BY f.start`).all(name);
+          const values = [0, 0, 0];
+          let offset = 0;
+          for (const piece of pieces) {
+            assert.equal(piece['start'], offset);
+            const bytes = piece['data'];
+            assert.ok(bytes instanceof Uint8Array);
+            for (const byte of bytes) {
+              const index = Math.floor(offset / block);
+              if (offset % block === 0) values[index] = byte - 48;
+              else if (values[index] !== byte - 48) assert.fail('mixed block after publication');
+              offset++;
+            }
           }
+          assert.equal(offset, block * 3);
+          return values;
+        };
+        const values = blocksOf('/large');
+        const copy = exists('saved') ? blocksOf('/saved') : undefined;
+        if (copy) {
+          assert.equal(copy[0], 1);
+          assert.equal(copy[2], 3);
         }
-        assert.equal(offset, block * 3);
-        return { left: values[0]!, middle: values[1]!, right: values[2]!, staged, peer, op, runnable, other: exists('peer'), first: exists('a'), last: exists('b'), accepted: Number(child.stdout === 'Patched') };
+        return { saved: copy?.[1] ?? 0, left: values[0]!, middle: values[1]!, right: values[2]!, staged, peer, op, runnable, other: exists('peer'), first: exists('a'), last: exists('b'), accepted: Number(child.stdout === 'Patched') };
       } finally { db.close(); }
     });
     if (verbose) console.table(trace);

@@ -138,8 +138,11 @@ test('two agent conversations share files across native and sandbox shells, rest
         return read(request);
       };
       try {
-        const updated = await run('pair-changed', 'set -e; test "$(dd if=large.bin bs=1 count=1 status=none)" = p; rm large.bin other.bin');
+        const updated = await run('pair-changed', 'set -e; test "$(dd if=large.bin bs=1 count=1 status=none)" = p; mv large.bin moved.bin; cp other.bin added.bin; rm other.bin');
         assert.deepEqual(updated.end, { kind: 'Exited', code: 0 });
+        const moved = await run('pair-moved', 'set -e; test "$(dd if=moved.bin bs=1 count=1 status=none)" = p; test "$(wc -c < added.bin)" -eq 4194304; rm moved.bin added.bin');
+        assert.deepEqual(moved.end, { kind: 'Exited', code: 0 });
+        assert.ok(!inputs.has('/workspace/moved.bin') && !inputs.has('/workspace/added.bin'));
         assert.equal(inputs.get(large), bytes);
         assert.equal(inputs.has('/workspace/other.bin'), false);
       } finally { first.workspace.fs = read; }
@@ -239,9 +242,9 @@ test('Docker round trips a workspace larger than container memory using bounded 
       execFileSync('docker', ['exec', lease.name, '/bin/sh', '-c', ': > /fwa-base/.leftover']);
     }
     if (fault === 'missing') return { ...lease, name: lease.name + '-absent' };
-    if (fault === 'corrupt') {
+    if (fault === 'corrupt' || fault === 'wrong-raw') {
       const files = new Map(lease.files);
-      for (const [path, file] of files) files.set(path, { ...file, digest: '0'.repeat(64) });
+      for (const [path, file] of files) files.set(path, { ...file, [fault === 'corrupt' ? 'digest' : 'raw']: '0'.repeat(64) });
       return { ...lease, files };
     }
     return lease;
@@ -369,7 +372,7 @@ test('Docker round trips a workspace larger than container memory using bounded 
     const warm = await run('cache-warm', 'test ! -e link && sha256sum data');
     assert.deepEqual(warm.stdout, fresh.stdout);
     assert.equal(transfers.at(-1)?.cachedBytes, 4 * 1024 * 1024);
-    for (const injected of ['missing', 'corrupt', 'extra-slot']) {
+    for (const injected of ['missing', 'corrupt', 'wrong-raw', 'extra-slot']) {
       fault = injected;
       const execution = 'recover-' + fault;
       const recovered = await run(execution, 'test ! -e /fwa-base/0 && test ! -e /fwa-base/.leftover && sha256sum data');
@@ -381,6 +384,36 @@ test('Docker round trips a workspace larger than container memory using bounded 
     fault = '';
     const rebuilt = await run('rebuilt', 'test -f /fwa-base/0 && sha256sum data');
     assert.deepEqual(rebuilt.stdout, fresh.stdout);
+
+    // A copy and a rename cost no large host reads or uploads. The
+    // unchanged original keeps slot 0 and its new sibling gets slot 1.
+    const big = 4 * 1024 * 1024;
+    const initial = { ...stats };
+    const copy = await run('cache-copy', 'set -e; cp data "a copy"; chmod -x "a copy"');
+    assert.deepEqual(copy.end, { kind: 'Exited', code: 0 });
+    assert.equal(transfers.at(-1)?.reusedBytes, 2 * big);
+    assert.ok(transfers.at(-1)!.responseBytes < 1024);
+    const rename = await run('cache-move', 'set -e; test -x data; test ! -x "a copy"; test -f /fwa-base/1; mv data moved');
+    assert.deepEqual(rename.end, { kind: 'Exited', code: 0 });
+    assert.equal(transfers.at(-1)?.cachedBytes, 2 * big);
+    assert.equal(transfers.at(-1)?.reusedBytes, 2 * big);
+    assert.equal(stats.read - initial.read, 4);
+    assert.equal(stats.uploaded, initial.uploaded);
+    const modify = await run('cache-diverge', 'set -e; test -x moved; printf z | dd of=moved bs=1 count=1 conv=notrunc status=none');
+    assert.deepEqual(modify.end, { kind: 'Exited', code: 0 });
+    assert.equal(transfers.at(-1)?.cachedBytes, 2 * big);
+    assert.equal(stats.uploaded - initial.uploaded, 262144);
+    // Revoke access to the first file. Its slot must now contain only
+    // the still-authorized copy, whose bytes were independent all along.
+    const sibling = '/workspace/a copy';
+    const moved = '/workspace/moved';
+    assert.ok(WorkspacePath.is(sibling) && WorkspacePath.is(moved));
+    const narrow = await run('cache-narrow', 'set -e; test ! -e moved; test ! -e /fwa-base/1; test "$(dd if=/fwa-base/0 bs=1 count=1 status=none)" = b; mv "a copy" data; chmod +x data; sha256sum data', [sibling]);
+    assert.deepEqual(narrow.end, { kind: 'Exited', code: 0 });
+    assert.deepEqual(narrow.stdout, fresh.stdout);
+    assert.equal(transfers.at(-1)?.cachedBytes, big);
+    assert.equal(stats.read - initial.read, 6);
+    assert.equal((await fs({ kind: 'Remove', path: moved, layer, recursive: false, protected: [] })).kind, 'Removed');
 
     // One byte in the middle, followed by an append at a block boundary.
     // The next fresh container verifies the byte before extending the file.

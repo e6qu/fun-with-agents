@@ -8,8 +8,8 @@ import type { FileChange, WorkspacePath } from '@fwa/core';
 import { clientEnv, initializeVolume, readFileScript, runArgs } from './docker-process.ts';
 import { PIECE } from './tree.ts';
 import type { CachedFile, Checkout, File, Source, Visible, WriteInput } from './tree.ts';
+import { MIN_FILE, planSlots } from './cache-plan.ts';
 
-const MIN_FILE = 4 * 1024 * 1024;
 const LIFETIME = 300;
 const IDLE_MS = 60_000;
 
@@ -27,13 +27,31 @@ printf 'Y\n'
 # those bytes as a filesystem path. Use the same digest as the bridge.
 checksum() {
   sum=$({ printf '%s' "$prefix" | base64 -d; cat "$slot"; } | sha256sum)
+  printf '%s' "${'$'}{sum%% *}"
+}
+raw() {
+  sum=$(sha256sum < "$slot")
   printf '%s\n' "${'$'}{sum%% *}"
 }
 while IFS=' ' read -r action slot size prefix before; do
   case "$action" in
     LOAD)
       read_file "$size" "$slot"
+      raw ;;
+    DROP)
+      rm "$slot"
       printf 'S\n' ;;
+    MOVE|COPY)
+      # Here the third field is the old slot. The destination is
+      # either a vacated position or a new file, never a hard link.
+      if [ "$action" = COPY ]; then
+        read_file "$(wc -c < "$size")" "$slot" < "$size"
+      elif [ "$size" != "$slot" ]; then
+        mv "$size" "$slot"
+      fi
+      [ "$(raw)" = "$before" ] || exit 76
+      checksum
+      printf '\n' ;;
     PATCH)
       [ "$(checksum)" = "$before" ] || exit 76
       while IFS=' ' read -r index length expected; do
@@ -47,7 +65,9 @@ while IFS=' ' read -r action slot size prefix before; do
       [ "$index" = END ] || exit 76
       if [ "$(wc -c < "$slot")" -gt "$size" ]; then truncate -s "$size" "$slot"; fi
       [ "$(wc -c < "$slot")" -eq "$size" ] || exit 76
-      checksum ;;
+      checksum
+      printf ' '
+      raw ;;
     *) exit 76 ;;
   esac
 done`;
@@ -114,7 +134,7 @@ function start(image: string, memory: number, signal: AbortSignal) {
   child.stdout.on('data', (data: Buffer) => {
     // At most one outstanding request. Docker can fragment a digest.
     buffered += data.toString('latin1');
-    if (buffered.length > 65) return failed();
+    if (buffered.length > 130) return failed();
     if (!buffered.endsWith('\n')) return;
     const message = buffered.slice(0, -1);
     buffered = '';
@@ -176,13 +196,13 @@ export class CheckoutCache {
 
   async prepare(image: string, snapshot: Checkout, memory: number, signal: AbortSignal): Promise<CacheLease | undefined> {
     clearTimeout(this.timer);
-    const candidates = [...snapshot.visible].filter(([, info]) => info.kind === 'File' && info.size >= MIN_FILE);
-    // Never recycle a slot for another path. A narrowed scope or a
-    // different set of large files retires the entire mounted volume.
-    if (!this.holder?.usable() || candidates.length !== this.files.size ||
-        candidates.some(([path]) => !this.files.has(path))) await this.close();
+    if (!this.holder?.usable()) await this.close();
     signal.throwIfAborted();
-    if (!candidates.length) return undefined;
+    const { slots, pending } = planSlots(this.files, snapshot.visible);
+    if (!pending.size && !slots.some(entry => entry.target !== undefined)) {
+      await this.close();
+      return undefined;
+    }
     const holder = this.holder ??= start(image, memory, signal);
     const cancel = () => { void holder.close(); };
     signal.addEventListener('abort', cancel, { once: true });
@@ -191,26 +211,42 @@ export class CheckoutCache {
       if (!await holder.writable) return undefined;
       let savedBytes = 0;
       const next = new Map<WorkspacePath, CachedFile>();
-      for (const [path, info] of candidates) {
+      const transfer = async (action: 'MOVE' | 'COPY', path: WorkspacePath, file: CachedFile) => {
+        const slot = next.size;
+        const prefix = snapshot.prefix(path);
+        const digest = await holder.exchange(send => send(`${action} ${slot} ${file.slot} ${prefix} ${file.raw}\n`));
+        if (!/^[0-9a-f]{64}$/.test(digest)) throw new LoaderClosed();
+        return { ...file, slot, digest };
+      };
+      for (const { path, file, target } of slots) {
         signal.throwIfAborted();
-        if (info.content.kind !== 'FileContent') throw new Error('invalid checkout file');
-        const prior = this.files.get(path);
-        if (prior && prior.hash === info.content.hash && prior.size === info.size) {
-          next.set(path, prior);
+        if (target === undefined) {
+          if (await holder.exchange(send => send(`DROP ${file.slot}\n`)) !== 'S') return undefined;
+          continue;
+        }
+        const retained = target === path && file.slot === next.size ? file : await transfer('MOVE', target, file);
+        next.set(target, retained);
+        savedBytes += file.size;
+      }
+      for (const [path, info] of pending) {
+        signal.throwIfAborted();
+        const content = info.content;
+        if (content.kind !== 'FileContent') throw new Error('invalid checkout file');
+        const prior = [...next.values()].find(file => file.hash === content.hash && file.size === info.size);
+        if (prior) {
+          next.set(path, await transfer('COPY', path, prior));
           savedBytes += info.size;
           continue;
         }
-        // A peer changed this file. Reload just this slot with the same
-        // checked range reads as a cold checkout.
-        const slot = prior?.slot ?? next.size;
+        const slot = next.size;
         const blocks: string[] = [];
         let digest = '';
-        const reply = await holder.exchange(async send => {
+        const raw = await holder.exchange(async send => {
           await send(`LOAD ${slot} ${info.size}\n`);
           digest = await snapshot.sendFile(path, info, send, blocks);
         });
-        if (reply !== 'S') return undefined;
-        next.set(path, { slot, size: info.size, hash: info.content.hash, digest, blocks });
+        if (!/^[0-9a-f]{64}$/.test(raw)) return undefined;
+        next.set(path, { slot, size: info.size, hash: content.hash, digest, raw, blocks });
       }
       if (!holder.usable() || !compatible(next, snapshot.visible)) return undefined;
       this.files = next;
@@ -246,7 +282,7 @@ export class CheckoutCache {
         deadline.throwIfAborted();
         const blocks = prior.blocks.slice(0, Math.ceil(file.size / PIECE));
         const prefix = Buffer.from(path.slice(root.length + 1) + '\0').toString('base64');
-        const digest = await holder.exchange(async send => {
+        const receipt = await holder.exchange(async send => {
           await send(`PATCH ${prior.slot} ${file.size} ${prefix} ${prior.digest}\n`);
           for (const part of file.changed) {
             deadline.throwIfAborted();
@@ -257,8 +293,9 @@ export class CheckoutCache {
           }
           await send('END\n');
         });
-        if (digest !== file.claimedDigest) throw new LoaderClosed();
-        next.set(path, { slot: prior.slot, size: file.size, hash: change.after, digest, blocks });
+        const [digest, raw] = receipt.split(' ');
+        if (digest !== file.claimedDigest || !raw || !/^[0-9a-f]{64}$/.test(raw)) throw new LoaderClosed();
+        next.set(path, { slot: prior.slot, size: file.size, hash: change.after, digest, raw, blocks });
       }
       // Never publish a partial manifest, including during shutdown.
       if (holder === this.holder && holder.usable()) this.files = next;

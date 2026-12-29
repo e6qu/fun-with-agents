@@ -109,7 +109,7 @@ import type {
   VisibleEntry,
 } from '@fwa/workspace-core';
 
-import type { EnvironmentRanges } from '@fwa/ports';
+import type { EnvironmentCopy, EnvironmentRanges } from '@fwa/ports';
 import { packedRanges } from './environment-ranges.ts';
 import type { BlockStore, Statement } from './block-store.ts';
 import { ChunkStore } from './chunk-store.ts';
@@ -574,7 +574,7 @@ export class WorkspaceFs {
   /** Compare and apply in one transaction. Never drop a directory
    * recursively, and never let this path perform layer operations. */
   applyEnvironment(layer: LayerId, root: WorkspacePath, before: readonly EntryInfo[], edits: readonly FsRequest[], executables: readonly WorkspacePath[], batch: string,
-    reuse: readonly WorkspacePath[] = [], ranges: readonly EnvironmentRanges[] = []): FsReply {
+    reuse: readonly WorkspacePath[] = [], ranges: readonly EnvironmentRanges[] = [], copies: readonly EnvironmentCopy[] = []): FsReply {
     const patches = new Map(ranges.map(file => [file.path, file]));
     const retained = new Set(reuse);
     const targets = new Set<WorkspacePath>();
@@ -588,6 +588,11 @@ export class WorkspaceFs {
     }
     if (patches.size !== ranges.length || ranges.some(file => !targets.has(file.path) || retained.has(file.path))) {
       return { kind: 'FsFailed', error: { kind: 'InvalidRange', detail: 'invalid environment range targets' } };
+    }
+    const cloned = new Set(copies.map(copy => copy.path));
+    if (cloned.size !== copies.length || copies.some(copy => !targets.has(copy.path) || copy.path === copy.from ||
+        retained.has(copy.path) || patches.has(copy.path) || !WorkspacePath.within(copy.from, root))) {
+      return { kind: 'FsFailed', error: { kind: 'InvalidRange', detail: 'invalid environment copy targets' } };
     }
     const writes = targets.size > retained.size;
     if (writes && (!batch || this.environmentBatch !== batch)) {
@@ -606,6 +611,23 @@ export class WorkspaceFs {
           old.mtime !== now.mtime || old.size !== now.size || old.content.kind !== now.content.kind ||
           (now.content.kind === 'FileContent' && old.content.kind === 'FileContent' && now.content.hash !== old.content.hash);
       })) return err({ kind: 'MergeConflict', paths: [root] });
+      // Pin the original chunks before any removal or overwrite. A swap,
+      // a copy followed by a rewrite and a rename all read the same tree.
+      // Scratch references and destination writes roll back together.
+      for (const { path, from, hash } of copies) {
+        const source = this.fileAt(chain.value, from);
+        if (!source.ok) return source;
+        const { layer: owner, node } = source.value;
+        if (node.hash !== hash || node.size > this.maxFileBytes || this.stagedKind(path, ENVIRONMENT).kind === 'Some' ||
+            this.lastChunkRow(ENVIRONMENT, path).kind === 'Some') {
+          return err({ kind: 'InvalidRange', detail: 'invalid environment copy source or staged destination' });
+        }
+        for (const row of this.chunkRows(owner, from)) {
+          this.chunks.retain(row.hash);
+          this.insertChunkRow(ENVIRONMENT, path, row);
+        }
+        this.putEntry(ENVIRONMENT, path, { ...node, hash: some(hash) });
+      }
       const changes: FileChange[] = [];
       const runnable = new Set(executables);
       for (const edit of edits) {
@@ -613,6 +635,10 @@ export class WorkspaceFs {
             edit.layer !== layer || edit.path === root || !WorkspacePath.within(edit.path, root) ||
             (edit.kind === 'Remove' && edit.recursive)) {
           return err({ kind: 'InvalidRange', detail: 'invalid environment edit' });
+        }
+        if (edit.kind === 'Write' && cloned.has(edit.path) &&
+            !((edit.mode === 'Create' && edit.guard.kind === 'Unread') || (edit.mode === 'Overwrite' && edit.guard.kind === 'ReadAs'))) {
+          return err({ kind: 'InvalidRange', detail: 'invalid environment copy guard' });
         }
         const retain = edit.kind === 'Write' && retained.has(edit.path);
         const done = this.perform(edit, retain ? 'Reuse' : patches.get(edit.path) ?? 'Staged');
