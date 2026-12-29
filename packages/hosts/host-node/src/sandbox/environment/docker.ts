@@ -34,7 +34,7 @@ export async function inspectImage(image: string): Promise<string> {
 const emitBlocks = String.raw`key=$(printf "%s" "$name" | sha256sum)
         manifest="$FWA_PIPE/blocks-${'$'}{key%% *}"
         if [ -f "$manifest" ] && [ ! -L "$manifest" ]; then
-          printf "P\000%s\000%s\000%s\000" "$kind" "$name" "$n"
+          printf "P\000%s\000%s\000%s\000%s\000" "$kind" "$name" "$n" "$digest"
           i=0
           while [ $((i * ${PIECE})) -lt "$n" ]; do
             IFS= read -r original || original=""
@@ -66,6 +66,16 @@ if [ "$3" = cache ]; then
     fi
   done < /proc/self/mountinfo
   [ "$readonly_base" = yes ] || exit 76
+  # The entire volume is readable. Count even dotfiles and reject any
+  # residue from a failed refresh. Each numbered slot is checked below.
+  entries=0
+  for entry in /fwa-base/* /fwa-base/.[!.]* /fwa-base/..?*; do
+    [ ! -L "$entry" ] || exit 76
+    [ -e "$entry" ] || continue
+    [ -f "$entry" ] || exit 76
+    entries=$((entries + 1))
+  done
+  [ "$entries" -eq "$4" ] || exit 76
 fi
 if [ ! -w . ]; then
   printf 'INIT\n'
@@ -188,7 +198,7 @@ function launch(image: string, request: ExecRequest, command: string, snapshot: 
     ...(cache ? ['--volumes-from=' + cache.name + ':ro'] : []),
     '--tmpfs=/tmp:rw,nosuid,nodev,exec,size=64m,mode=1777',
     '--workdir=/workspace', '--entrypoint=timeout', image, '-k', '2', String(Math.ceil(wallMs / 1000) + 2),
-    '/bin/sh', '-c', bridge, 'fwa', request.cwd, command, cache ? 'cache' : 'stream'];
+    '/bin/sh', '-c', bridge, 'fwa', request.cwd, command, cache ? 'cache' : 'stream', String(cache?.files.size ?? 0)];
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn('docker', args, { env: clientEnv(), stdio: 'pipe' });
@@ -360,8 +370,10 @@ export function dockerShell(image: string, root: WorkspacePath, store: Store, di
         try {
           await startContainer();
         } catch (error) {
-          if (!(error instanceof CacheUnavailable)) throw error;
+          // After a lost client we cannot be sure the old mount has
+          // detached. Never write to a volume that might still be visible.
           await checkoutCache.close();
+          if (!(error instanceof CacheUnavailable)) throw error;
           cache = undefined;
           await startContainer();
         }
@@ -382,6 +394,7 @@ export function dockerShell(image: string, root: WorkspacePath, store: Store, di
           ? 'workspace changed during Docker command, changes discarded, review the files before retrying'
           : describeFsError(reply.error));
         if (reply.kind !== 'Patched') throw new Error('unexpected Docker commit reply');
+        if (cache) await checkoutCache.refresh(root, reply.changes, result.files, spool, signal);
         return { end: { kind: 'Exited', code: result.code }, stdout: result.stdout, stderr: result.stderr, value: none, changes: reply.changes };
       } catch (error) {
         if (error instanceof OutputLimit) return ended({ kind: 'LimitExceeded', limit: 'Output' });

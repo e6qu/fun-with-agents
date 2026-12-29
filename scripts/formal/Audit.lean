@@ -119,11 +119,12 @@ def checkExport (line : String) : IO Unit := do
 
 def checkMount (line : String) : IO Unit := do
   let rows ← (line.splitOn ",").mapM fun tag => do
-    let [a, b] := tag.splitOn ":" | throw (IO.userError "bad slot")
+    let [s, a, b] := tag.splitOn ":" | throw (IO.userError "bad slot")
+    let some slot := s.toNat? | throw (IO.userError "bad slot number")
     let some stored := a.toNat? | throw (IO.userError "bad stored version")
-    if b == "-" then return (stored, none)
+    if b == "-" then return (slot, stored, none)
     let some current := b.toNat? | throw (IO.userError "bad visible version")
-    return (stored, some current)
+    return (slot, stored, some current)
   IO.println (canMount rows)
 
 def main : IO Unit := do

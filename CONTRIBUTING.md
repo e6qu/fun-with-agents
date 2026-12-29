@@ -646,16 +646,36 @@ before `PREPARED`. The host persists the execution marker before sending
 `RUN`. Keep fallback to ordinary streaming strictly before that boundary.
 The Docker test injects an absent volume source and a wrong digest, checks
 the streamed result and retries the same execution ID to verify refusal.
+It also places an unexpected dotfile in a test volume and requires the
+bridge to reject that mount before the program runs.
+
+**Updating cached slots.** The loader accepts one request at a time.
+`LOAD` replaces one numbered file from checked workspace reads. Only
+reuse slots for the same set of paths. Check every slot again after a
+peer replacement. A failed launch retires the base because the old command
+might still see the mount. Keep writes serialized with container lifetimes.
+
+Call `refresh` only after a successful `Patched` reply. For a partial write,
+match the old workspace hash with `Modified.before`. Send `PATCH` with the
+slot number, new size, encoded path prefix and old path-bound digest.
+The loader checks the old file, verifies each changed block before writing
+it and reports the final digest. Match that with the command's independently
+computed digest before recording `Modified.after`. The command's digest
+alone cannot authorize reuse. Only replace the host manifest after all
+acknowledgments. On failure discard the entire volume and preserve the
+committed result. The Docker suite corrupts the second block sent to
+the loader and checks a fresh checkout, replay refusal and Wasm readback.
 
 **Whole-volume access.** An agent can read every mounted slot, even one
 the bridge never copies. [The contract](scripts/formal/Contract.lean)
-requires a readable version equal to the stored version at every slot's
-original path. [Cache.lean](scripts/formal/Cache.lean) proves both directions
+requires consecutive slot numbers starting at zero and a readable version
+equal to the stored version at every slot's original path. `slotAt` looks
+up the row by list position independently of its declared number. [Cache.lean](scripts/formal/Cache.lean) proves both directions
 of the recursive decision for lists of any length with no premises or
 axioms. [The fixture](scripts/formal/environment/cache.ts) assigns version
 numbers independently of the TypeScript `compatible` guard. It runs that
-guard on all 49 pairs of unchanged, mode-only, hidden, moved, directory,
-resized and replaced entries. [The audit](scripts/formal/check-lean.ts)
+guard on all 81 pairs of unchanged, mode-only, hidden, moved, directory,
+resized, replaced, aliased and out-of-range entries. [The audit](scripts/formal/check-lean.ts)
 compares each decision with Lean and checks the four permitted pairs.
 
 When adding a version field, update the contract, the fixture's independent
@@ -681,7 +701,8 @@ in sync with both sides of the bridge. The host hashes each input block
 while loading the base volume and supplies one 64-digit SHA-256 plus a
 newline per block. The bridge consults this list only after the whole-file
 check fails. A `P` record names a regular or executable file and its final
-size. In order, each block supplies either `R` plus its digest or `B` plus
+size and carries a whole-file checksum for cache refresh. In order,
+each block supplies either `R` plus its digest or `B` plus
 its digest and raw bytes. Only the final block can be short. Check every
 reference against the host's own manifest at the same path, offset and
 length. Treat the container's copy of that manifest as untrusted.

@@ -111,10 +111,12 @@ Within one open conversation, images with `sha256sum` can reuse files of
 at least 4 MiB. On the first checkout the host streams those files into a
 second disk volume. Later commands can copy them locally from `/fwa-base`
 instead of sending them over the workspace connection again. The base is
-read-only and contains numbered copies of readable files. A different set
-of large files or any change to their path, size or content invalidates
-the entire base. Executable status comes from the current checkout.
-The container verifies each copy before the command starts. If the mount
+read-only to commands and contains numbered copies of readable files.
+A different set of large paths, including a loss of read access, retires
+the base. If another conversation edits a file at the same path, the host
+reloads that file and keeps unchanged siblings. Executable status comes
+from the current checkout. The bridge checks for extra entries and
+verifies each copy before the command starts. If the mount
 is missing or verification fails, the host retries checkout once by
 streaming the files. A command that may have started is never retried.
 
@@ -133,10 +135,17 @@ For a modified file checked out from `/fwa-base`, Docker compares 256 KiB
 blocks when at least 256 KiB remain. It sends changed blocks and references
 to the rest. A one-byte edit normally transfers one block. Appending three
 bytes at a block boundary sends three bytes plus metadata. Editing across
-boundaries or shifting the rest of the file can change many blocks. The
-next checkout rebuilds the base if the file changed. This optimization
-reduces return traffic and writes to the workspace. It still costs a hash
-pass over the file and a comparison per block inside Docker.
+boundaries or shifting the rest of the file can change many blocks.
+
+After the command exits and SQLite commits a partial write, the host
+sends the changed blocks from the temporary result file to the loader.
+It can then reuse the updated base on the next command without reading
+the file from the workspace again. This costs local hashing and one
+temporary block on the Docker engine. The loader uses `rm` to remove that
+block and `truncate` when a file shrinks. If verification fails or the
+two-second refresh budget expires, the host discards the cache. The saved
+files and the command result survive. A full replacement or an uncached
+edit is read from the workspace on the next checkout.
 
 Small, new, renamed and other modified files return in full. Without
 `sha256sum` the bridge sends the whole result. The tree size limit counts

@@ -5,7 +5,7 @@ import { millis, path } from '../../../packages/agent/core/test/support.ts';
 import { compatible } from '../../../packages/hosts/host-node/src/sandbox/environment/checkout-cache.ts';
 import type { CachedFile, Visible } from '../../../packages/hosts/host-node/src/sandbox/environment/tree.ts';
 
-const variants = ['same', 'chmod', 'hidden', 'moved', 'directory', 'resized', 'replaced'] as const;
+const variants = ['same', 'chmod', 'hidden', 'moved', 'directory', 'resized', 'replaced', 'alias', 'gap'] as const;
 
 export function observeMounts() {
   const cases = [];
@@ -16,10 +16,13 @@ export function observeMounts() {
       const key = path('/workspace/' + slot);
       const size = 4 * 1024 * 1024;
       const hash = hashText('original' + slot);
-      files.set(key, { slot, hash, size, digest: hashText(key), blocks: [] });
+      const declared = change === 'alias' ? 1 - slot : change === 'gap' ? slot + 2 : slot;
+      files.set(key, { slot: declared, hash, size, digest: hashText(key), blocks: [] });
       const file: Visible = { kind: 'File', path: key, content: { kind: 'FileContent', hash }, size, mtime: millis(0), mode: 0o644 };
       const stored = slot + 1;
       switch (change) {
+        case 'alias':
+        case 'gap':
         case 'same':
           visible.set(key, file);
           return stored + ':' + stored;
@@ -44,7 +47,8 @@ export function observeMounts() {
           return stored + ':' + (stored + 4);
       }
     });
-    cases.push({ rows: rows.join(','), accepted: compatible(files, visible) });
+    const tags = [...files.values()].map((file, i) => file.slot + ':' + rows[i]);
+    cases.push({ rows: tags.join(','), accepted: compatible(files, visible) });
   }
   return cases;
 }

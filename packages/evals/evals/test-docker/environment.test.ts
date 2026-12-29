@@ -120,6 +120,29 @@ test('two agent conversations share files across native and sandbox shells, rest
       const info = await first.workspace.fs({ kind: 'Stat', layer, path: large });
       assert.ok(info.kind === 'Statted' && !(info.info.mode & 0o111));
       assert.equal((await first.workspace.fs({ kind: 'Remove', path: large, layer, recursive: false, protected: [] })).kind, 'Removed');
+      // A peer replaces just one of two equally sized cached inputs.
+      // Its new bytes must be visible without fetching its sibling again.
+      const seeded = await run('pair', 'set -e; dd if=/dev/zero of=large.bin bs=65536 count=64 status=none; cp large.bin other.bin');
+      assert.deepEqual(seeded.end, { kind: 'Exited', code: 0 });
+      const pair = await run('pair-prime', 'test -f /fwa-base/1');
+      assert.deepEqual(pair.end, { kind: 'Exited', code: 0 });
+      const bytes = 4 * 1024 * 1024;
+      assert.equal((await peer.workspace.fs({ kind: 'Write', path: large, layer, content: textPayload('p'.repeat(bytes)),
+        protected: [], guard: { kind: 'Unguarded' }, mode: 'Overwrite' })).kind, 'Written');
+      const read = first.workspace.fs.bind(first.workspace);
+      const inputs = new Map<string, number>();
+      first.workspace.fs = request => {
+        if (request.kind === 'Read' && request.range.kind === 'Bytes') {
+          inputs.set(request.path, (inputs.get(request.path) ?? 0) + request.range.length);
+        }
+        return read(request);
+      };
+      try {
+        const updated = await run('pair-changed', 'set -e; test "$(dd if=large.bin bs=1 count=1 status=none)" = p; rm large.bin other.bin');
+        assert.deepEqual(updated.end, { kind: 'Exited', code: 0 });
+        assert.equal(inputs.get(large), bytes);
+        assert.equal(inputs.has('/workspace/other.bin'), false);
+      } finally { first.workspace.fs = read; }
       const duplicate = await run('conflict', 'echo duplicate >> counts');
       assert.ok(duplicate.end.kind === 'Killed' && /unknown/.test(duplicate.end.detail));
       const link = await run('symlink', 'echo nope > counts; ln -s counts link');
@@ -212,6 +235,9 @@ test('Docker round trips a workspace larger than container memory using bounded 
     const lease = await prepare.apply(this, args);
     if (!lease) return;
     helpers.add(lease.name);
+    if (fault === 'extra-slot') {
+      execFileSync('docker', ['exec', lease.name, '/bin/sh', '-c', ': > /fwa-base/.leftover']);
+    }
     if (fault === 'missing') return { ...lease, name: lease.name + '-absent' };
     if (fault === 'corrupt') {
       const files = new Map(lease.files);
@@ -219,6 +245,21 @@ test('Docker round trips a workspace larger than container memory using bounded 
       return { ...lease, files };
     }
     return lease;
+  });
+  const refresh = CheckoutCache.prototype.refresh;
+  let copied = 0;
+  t.mock.method(CheckoutCache.prototype, 'refresh', async function (this: CheckoutCache, ...args: Parameters<typeof refresh>) {
+    if (fault === 'second-block') {
+      // Corrupt only the loader input after a real commit. The first
+      // block has already been sent when the second one fails validation.
+      const source = args[3];
+      args[3] = { length: source.length, read(offset, length) {
+        const bytes = source.read(offset, length);
+        if (++copied === 2) bytes[0] = bytes[0]! ^ 1;
+        return bytes;
+      } };
+    }
+    await refresh.apply(this, args);
   });
   const directory = tempDirectory('native-large');
   const opened = await openNodeSession({
@@ -321,10 +362,10 @@ test('Docker round trips a workspace larger than container memory using bounded 
     const intact = await run('cache-verify', 'test ! -e link && sha256sum data');
     assert.deepEqual(intact.stdout, fresh.stdout);
     assert.equal(transfers.at(-1)?.cachedBytes, 4 * 1024 * 1024);
-    for (const injected of ['missing', 'corrupt']) {
+    for (const injected of ['missing', 'corrupt', 'extra-slot']) {
       fault = injected;
       const execution = 'recover-' + fault;
-      const recovered = await run(execution, 'test ! -e /fwa-base/0 && sha256sum data');
+      const recovered = await run(execution, 'test ! -e /fwa-base/0 && test ! -e /fwa-base/.leftover && sha256sum data');
       assert.deepEqual(recovered.end, { kind: 'Exited', code: 0 });
       assert.deepEqual(recovered.stdout, fresh.stdout);
       assert.equal(transfers.at(-1)?.cachedBytes, 0);
@@ -338,6 +379,7 @@ test('Docker round trips a workspace larger than container memory using bounded 
     // The next fresh container verifies the byte before extending the file.
     const block = 262144;
     const start = stats.uploaded;
+    const readStart = stats.read;
     const patch = await run('patch', 'set -e; printf Z | dd of=data bs=1 seek=524289 conv=notrunc status=none; sha256sum data');
     assert.deepEqual(patch.end, { kind: 'Exited', code: 0 });
     assert.notDeepEqual(patch.stdout, fresh.stdout);
@@ -350,7 +392,28 @@ test('Docker round trips a workspace larger than container memory using bounded 
     assert.equal(stats.uploaded - start, block + 3);
     assert.equal(transfers.at(-1)?.reusedBytes, 16 * block);
     assert.ok(transfers.at(-1)!.responseBytes < 2048);
-    console.log('Docker range transfers', transfers.slice(-2));
+    assert.equal(transfers.at(-1)?.cachedBytes, 16 * block);
+    const shrink = await run('shrink', 'set -e; test ! -x data; test "$(wc -c < data)" -eq 4194307; truncate -s 4194304 data; sha256sum data');
+    assert.deepEqual(shrink.end, { kind: 'Exited', code: 0 });
+    assert.deepEqual(shrink.stdout, patch.stdout);
+    assert.equal(transfers.at(-1)?.cachedBytes, 16 * block + 3);
+    const grow = await run('grow', 'set -e; sha256sum data; printf END >> data');
+    assert.deepEqual(grow.stdout, patch.stdout);
+    assert.equal(transfers.at(-1)?.cachedBytes, 16 * block);
+    assert.equal(stats.uploaded - start, block + 6);
+    // Each fresh container read just the two-byte result file.
+    assert.equal(stats.read - readStart, 8);
+    console.log('Docker range transfers', transfers.slice(-4), { read: stats.read - readStart });
+
+    fault = 'second-block';
+    const committed = await run('cache-interrupted', 'set -e; printf XY | dd of=data bs=1 seek=262143 conv=notrunc status=none; sha256sum data');
+    fault = '';
+    assert.deepEqual(committed.end, { kind: 'Exited', code: 0 });
+    assert.equal(copied, 2);
+    assert.equal((await run('cache-interrupted', 'echo duplicate')).end.kind, 'Killed');
+    const recovered = await run('cache-recovered', 'test ! -e /fwa-base/patch && sha256sum data');
+    assert.deepEqual(recovered.stdout, committed.stdout);
+    assert.equal(transfers.at(-1)?.cachedBytes, 0);
   } finally {
     await workspace.terminate();
     letGoOfSessionDirectory(directory);
@@ -365,7 +428,7 @@ test('Docker round trips a workspace larger than container memory using bounded 
     const data = '/workspace/data';
     assert.ok(WorkspacePath.is(data));
     const layer = mainState(back).layer;
-    for (const [offset, expected] of [[524288, 'bZb'], [4194303, 'bEND']] as const) {
+    for (const [offset, expected] of [[262142, 'bXYb'], [524288, 'bZb'], [4194303, 'bEND']] as const) {
       const read = await back.workspace.fs({ kind: 'Read', layer, path: data, range: { kind: 'Bytes', offset, length: expected.length } });
       assert.equal(read.kind, 'ReadDone');
       assert.equal(read.info.mode & 0o111, 0);

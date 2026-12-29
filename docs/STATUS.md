@@ -26,8 +26,12 @@ only four bytes from a small file. The test also narrows read access,
 changes bytes without changing length, simulates a lost mount and a bad
 checksum, and checks cleanup and duplicate execution IDs.
 A one-byte edit in a 4 MiB file stages one 256 KiB block. Appending three
-bytes at its end stages three bytes. Reopening under Wasm verifies both
-edits and the updated executable status.
+bytes at its end stages three bytes. Across an edit, append, truncation
+and second append the host reads only eight bytes from the workspace,
+all from another file. A damaged second block during cache refresh forces
+a cold checkout. Reopening under Wasm verifies the committed edits and
+updated executable status. In a shared workspace a peer can replace one
+cached file without forcing a fresh read of a second file.
 
 ### Private sandbox workers
 

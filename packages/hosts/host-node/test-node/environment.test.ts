@@ -122,7 +122,7 @@ test('Docker block references are scoped to one visible file, block index and ex
   const bytes = Buffer.from('new');
   const hash = createHash('sha256').update(bytes).digest('hex');
   const read = (length: number, records: string[], name = 'data') => {
-    const data = Buffer.from(['0', '0', '0', 'P', 'F', name, String(length), ...records, ''].join('\0'));
+    const data = Buffer.from(['0', '0', '0', 'P', 'F', name, String(length), hash, ...records, ''].join('\0'));
     return unpack({ length: data.length, read: (offset, count) => data.subarray(offset, offset + count) }, root, 1024, new Map([
       [file, { kind: 'File', mode: 0o644, path: file, size: size + 3, mtime: millis(0), digest: 'original',
         blocks: ['first', 'second'], content: { kind: 'FileContent', hash: hashBytes(data) } }],
