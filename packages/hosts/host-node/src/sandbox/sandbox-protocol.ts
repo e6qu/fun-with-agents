@@ -20,8 +20,9 @@ import type { SandboxSettings } from './pure/sandbox-rules.ts';
  * 6: workspace environments can publish a checked batch of native shell edits.
  * 7: an import writes executable status and content in the same operation.
  * 8: stream native shell changes through private content-addressed staging.
+ * 9: native permission changes can retain the original file chunks.
  */
-export const SANDBOX_PROTOCOL = 8;
+export const SANDBOX_PROTOCOL = 9;
 
 export const REALM_LINE = 'R';
 export const SANDBOX_LINE = 'S';

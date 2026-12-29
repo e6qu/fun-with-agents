@@ -33,7 +33,7 @@ export type RealmRequestBody =
   | { readonly kind: 'Fs'; readonly request: FsRequest }
   /** Publish a native shell's file changes only against the exact tree it saw. */
   | { readonly kind: 'StageEnvironment'; readonly batch: string; readonly action: 'Begin' | 'Append' | 'Discard'; readonly pieces: readonly MountPiece[] }
-  | { readonly kind: 'ApplyEnvironment'; readonly batch: string; readonly layer: LayerId; readonly root: WorkspacePath; readonly before: readonly EntryInfo[]; readonly edits: readonly FsRequest[]; readonly executables: readonly WorkspacePath[] }
+  | { readonly kind: 'ApplyEnvironment'; readonly batch: string; readonly reuse: readonly WorkspacePath[]; readonly layer: LayerId; readonly root: WorkspacePath; readonly before: readonly EntryInfo[]; readonly edits: readonly FsRequest[]; readonly executables: readonly WorkspacePath[] }
   /**
    * A `Snapshot` or `Rewind` of the working tree the sessions of a named
    * sandbox share (section 28), done so the tree keeps its layer id. Sent by
@@ -122,7 +122,7 @@ export const realmRequest: Codec<RealmRequest> = fields<RealmRequest>({
   body: tagged<RealmRequestBody, 'kind'>('kind', {
     Fs: { request: wire.fsRequest },
     StageEnvironment: { batch: string, action: oneOf(['Begin', 'Append', 'Discard']), pieces: list(fields<MountPiece>({ path: wire.workspacePath, offset: integer, content: payload, end: oneOf(['More', 'Last']) })) },
-    ApplyEnvironment: { batch: string, layer: wire.layerId, root: wire.workspacePath, before: list(wire.entryInfo), edits: list(wire.fsRequest), executables: list(wire.workspacePath) },
+    ApplyEnvironment: { batch: string, reuse: list(wire.workspacePath), layer: wire.layerId, root: wire.workspacePath, before: list(wire.entryInfo), edits: list(wire.fsRequest), executables: list(wire.workspacePath) },
     FinishSharedImport: { tree: wire.layerId, id: string, action: oneOf(['Publish', 'Discard']) },
     LookupSharedRewind: { key: wire.effectId },
     SharedTree: { request: wire.fsRequest },

@@ -13,6 +13,13 @@ const MAX_BYTES = 256 * 1024 * 1024;
 export const MAX_TRANSFER = MAX_BYTES + 32 * 1024 * 1024;
 export const PIECE = 256 * 1024;
 export class OutputLimit extends Error {}
+type Visible = EntryInfo & { digest?: string };
+
+// Match the bridge's SHA-256 over relative path, NUL and file bytes.
+// Binding the path means a rename or copy always supplies its own bytes.
+function fingerprint(root: WorkspacePath, path: WorkspacePath) {
+  return createHash('sha256').update(path.slice(root.length + 1)).update('\0');
+}
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 export async function checkout(client: RealmClient, request: ExecRequest, root: WorkspacePath, signal: AbortSignal) {
@@ -22,7 +29,7 @@ export async function checkout(client: RealmClient, request: ExecRequest, root: 
   const list = await client.fs({ kind: 'List', layer, path: root, depth });
   if (list.kind !== 'Listed') throw new Error(list.kind === 'FsFailed' ? describeFsError(list.error) : 'cannot list workspace');
   if (list.entries.length > MAX_ENTRIES) throw new Error('Docker workspace exceeds 10000 entries');
-  const visible = new Map<WorkspacePath, EntryInfo & { digest?: string }>();
+  const visible = new Map<WorkspacePath, Visible>();
   let total = 0;
   let transfer = 4;
   for (const info of list.entries) {
@@ -34,7 +41,7 @@ export async function checkout(client: RealmClient, request: ExecRequest, root: 
     if (!Number.isSafeInteger(info.size) || info.size < 0) throw new Error('invalid workspace size');
     total += info.size;
     if (total > MAX_BYTES) throw new Error('Docker workspace exceeds 256 MiB');
-    transfer += 32 + Math.ceil(Buffer.byteLength(path) / 3) * 4 + info.size;
+    transfer += (info.size >= PIECE ? 65 : 0) + 32 + Math.ceil(Buffer.byteLength(path) / 3) * 4 + info.size;
     if (transfer > MAX_TRANSFER) throw new Error('Docker checkout exceeds transfer limit');
     visible.set(path, { ...info });
   }
@@ -47,7 +54,7 @@ export async function checkout(client: RealmClient, request: ExecRequest, root: 
         continue;
       }
       await write(`${info.mode & 0o111 ? 'X' : 'F'} ${name} ${info.size}\n`);
-      const digest = createHash('sha256');
+      const digest = fingerprint(root, path);
       for (let offset = 0; offset < info.size; offset += PIECE) {
         signal.throwIfAborted();
         const length = Math.min(PIECE, info.size - offset);
@@ -61,6 +68,7 @@ export async function checkout(client: RealmClient, request: ExecRequest, root: 
         await write(read.content.bytes);
       }
       info.digest = digest.digest('hex');
+      if (info.size >= PIECE) await write(info.digest + '\n');
     }
     await write('END\n');
   }
@@ -105,11 +113,11 @@ export function resultSpool(directory: string) {
 }
 
 interface Block { offset: number; size: number }
-interface File extends Block { digest: string }
+type File = (Block & { kind: 'Data'; digest: string }) | { kind: 'Reuse'; size: number; digest: string };
 
 // NUL-terminated fields and length-prefixed raw bytes include newlines,
 // spaces, empty files and arbitrary binary contents without quoting.
-export function unpack(source: Source, root: WorkspacePath, outputLimit: number) {
+export function unpack(source: Source, root: WorkspacePath, outputLimit: number, visible: ReadonlyMap<WorkspacePath, Visible> = new Map()) {
   let offset = 0;
   let window: Buffer = Buffer.alloc(0);
   let start = 0;
@@ -145,20 +153,34 @@ export function unpack(source: Source, root: WorkspacePath, outputLimit: number)
   const files = new Map<WorkspacePath, File | null>();
   let total = 0;
   for (;;) {
-    const kind = field();
-    if (kind === 'END') break;
+    const record = field();
+    if (record === 'END') break;
+    const reuse = record === 'R';
+    const kind = reuse ? field() : record;
+    if (reuse && kind === 'D') throw new Error('invalid Docker file reference');
     if (kind !== 'D' && kind !== 'F' && kind !== 'X') throw new Error('unsupported Docker entry, only regular files and directories can be saved');
     const path = root + '/' + field();
     if (!WorkspacePath.is(path) || files.has(path)) throw new Error('invalid or duplicate Docker path');
     if (files.size >= MAX_ENTRIES) throw new Error('Docker result exceeds 10000 entries');
     if (kind === 'D') { files.set(path, null); continue; }
+    if (kind === 'X') executables.add(path);
+    if (reuse) {
+      const digest = field();
+      const original = visible.get(path);
+      if (original?.kind !== 'File' || original.content.kind !== 'FileContent' || original.digest !== digest || original.size < PIECE) {
+        throw new Error('invalid Docker file reference');
+      }
+      total += original.size;
+      if (total > MAX_BYTES) throw new Error('Docker result exceeds 256 MiB');
+      files.set(path, { kind: 'Reuse', size: original.size, digest });
+      continue;
+    }
     const data = block();
     total += data.size;
     if (total > MAX_BYTES) throw new Error('Docker result exceeds 256 MiB');
-    if (kind === 'X') executables.add(path);
-    const digest = createHash('sha256');
+    const digest = fingerprint(root, path);
     for (let i = 0; i < data.size; i += PIECE) digest.update(source.read(data.offset + i, Math.min(PIECE, data.size - i)));
-    files.set(path, { ...data, digest: digest.digest('hex') });
+    files.set(path, { kind: 'Data', ...data, digest: digest.digest('hex') });
   }
   if (offset !== source.length) throw new Error('trailing Docker output');
   for (const path of files.keys()) {
@@ -170,9 +192,10 @@ export function unpack(source: Source, root: WorkspacePath, outputLimit: number)
 
 // Only changed files cross the realm channel. A write in the final plan
 // references the completed file at that path in the batch.
-export async function publish(client: RealmClient, request: ExecRequest, root: WorkspacePath, before: readonly EntryInfo[],
+export async function publish(client: RealmClient, request: ExecRequest, root: WorkspacePath, snapshot: Awaited<ReturnType<typeof checkout>>,
   source: Source, result: ReturnType<typeof unpack>, edits: FsRequest[], signal: AbortSignal) {
   const batch = randomUUID();
+  const reuse: WorkspacePath[] = [];
   let started = false;
   let size = 0;
   let pieces: MountPiece[] = [];
@@ -190,6 +213,12 @@ export async function publish(client: RealmClient, request: ExecRequest, root: W
       if (edit.kind !== 'Write') continue;
       const file = result.files.get(edit.path);
       if (!file) throw new Error('missing Docker file');
+      // A small inline file or an image without sha256sum can also
+      // return identical bytes with just an executable-bit change.
+      if (file.kind === 'Reuse' || snapshot.visible.get(edit.path)?.digest === file.digest) {
+        reuse.push(edit.path);
+        continue;
+      }
       for (let offset = 0; ; offset += PIECE) {
         const length = Math.min(PIECE, file.size - offset);
         if (size + length > PIECE || pieces.length >= 128) await flush();
@@ -201,7 +230,7 @@ export async function publish(client: RealmClient, request: ExecRequest, root: W
     }
     if (pieces.length) await flush();
     signal.throwIfAborted();
-    const reply = await client.applyEnvironment(request.layer, root, before, edits, [...result.executables], batch);
+    const reply = await client.applyEnvironment(request.layer, root, snapshot.before, edits, [...result.executables], batch, reuse);
     if (reply.kind === 'Patched') started = false;
     return reply;
   } finally {
@@ -209,7 +238,7 @@ export async function publish(client: RealmClient, request: ExecRequest, root: W
   }
 }
 
-export function editsFor(request: ExecRequest, visible: ReadonlyMap<WorkspacePath, EntryInfo & { digest?: string }>, files: ReadonlyMap<WorkspacePath, File | null>, executables: ReadonlySet<WorkspacePath>): FsRequest[] {
+export function editsFor(request: ExecRequest, visible: ReadonlyMap<WorkspacePath, Visible>, files: ReadonlyMap<WorkspacePath, File | null>, executables: ReadonlySet<WorkspacePath>): FsRequest[] {
   const { access, layer } = request;
   const edits: FsRequest[] = [];
   const check = (path: WorkspacePath, fresh: boolean) => {

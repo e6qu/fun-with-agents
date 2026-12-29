@@ -105,9 +105,16 @@ costs.
 
 The Docker shell streams the readable tree to a new disk volume per command.
 It uses the same durable copy-on-write store as Wasm. Switching images or
-reopening a session requires no conversion. A command still copies the
-visible files over the Docker connection in both directions. Use the built-in
-shell for frequent small operations on a large tree.
+reopening a session requires no conversion. Each command still sends the
+full visible checkout to Docker. Use the built-in shell for frequent small
+operations on a large tree.
+
+On return, an image with `sha256sum` can send a short reference for each
+unchanged file of at least 256 KiB. The host checks it against that path
+in the filtered checkout. An executable-bit change reuses the same chunks
+even when the file is inherited from a sealed snapshot. Small, new, renamed
+and modified files return in full. Without `sha256sum` the bridge sends the
+whole result. The tree size limit counts all files including references.
 
 ### What the Docker shell saves
 
@@ -207,9 +214,9 @@ depends on the executor and the configured grace period (design 7.1).
 
 ### Restarting a named sandbox
 
-Restart the broker and reconnect clients on the same build. Protocol 8 stages
-Docker uploads in chunks before atomic publication. It retains the imported
-executable flag and isolated staging for shared imports. If another member changes the
+Restart the broker and reconnect clients on the same build. Protocol 9 lets
+Docker retain the original chunks for a permission change. The broker and
+clients must agree on this operation before joining a shared workspace. If another member changes the
 tree while a copy runs, the import is dropped. Retry when the tree is idle.
 A pre-upgrade import interrupted during an in-place copy may have left some
 files in the shared tree. The recovery message flags these for inspection.

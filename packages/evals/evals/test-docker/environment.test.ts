@@ -1,6 +1,7 @@
 // Real Docker-compatible engine and native shell. The model stays offline.
 import { programEgress } from '../test/program-egress.ts';
 import assert from 'node:assert/strict';
+import { channel } from 'node:diagnostics_channel';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -86,6 +87,18 @@ test('two agent conversations share files across native and sandbox shells, rest
           limits: { wallMs, outputBytes, memoryBytes, hostCalls }, access: { readable: [cwd], writable: [cwd], protected: [] },
         }, () => assert.fail('unexpected host call'));
       };
+      // Check a same-length edit to a file large enough to use references.
+      const large = '/workspace/large.bin';
+      assert.ok(WorkspacePath.is(large));
+      const size = 262144;
+      const saveLarge = async (value: string) => {
+        assert.equal((await peer.workspace.fs({ kind: 'Write', path: large, layer, content: textPayload(value.repeat(size)),
+          protected: [], guard: { kind: 'Unguarded' }, mode: 'CreateOrOverwrite' })).kind, 'Written');
+      };
+      await saveLarge('x');
+      const overwrite = await run('same-size', 'printf y | dd of=large.bin bs=1 count=1 conv=notrunc status=none');
+      assert.deepEqual(overwrite.end, { kind: 'Exited', code: 0 });
+      assert.equal(await readFile(peer, large), 'y' + 'x'.repeat(size - 1));
       // Force the peer edit precisely between checkout and publication.
       const apply = first.workspace.applyEnvironment.bind(first.workspace);
       first.workspace.applyEnvironment = async (...args) => {
@@ -93,13 +106,19 @@ test('two agent conversations share files across native and sandbox shells, rest
         assert.ok(WorkspacePath.is(path));
         assert.equal((await peer.workspace.fs({ kind: 'Write', path, layer, content: textPayload('concurrent\n'),
           protected: [], guard: { kind: 'Unguarded' }, mode: 'Overwrite' })).kind, 'Written');
+        assert.deepEqual(args[6], [large]);
+        await saveLarge('p');
         first.workspace.applyEnvironment = apply;
         return apply(...args);
       };
-      const conflict = await run('conflict', 'echo stale > counts; echo stale > peer.txt');
+      const conflict = await run('conflict', 'chmod +x large.bin; echo stale > counts; echo stale > peer.txt');
       assert.ok(conflict.end.kind === 'Killed' && /workspace changed/.test(conflict.end.detail), JSON.stringify(conflict.end));
       assert.equal(await readFile(first, '/workspace/counts'), '1\n2\ndone\n');
       assert.equal(await readFile(first, '/workspace/peer.txt'), 'concurrent\n');
+      assert.equal(await readFile(first, large), 'p'.repeat(size));
+      const info = await first.workspace.fs({ kind: 'Stat', layer, path: large });
+      assert.ok(info.kind === 'Statted' && !(info.info.mode & 0o111));
+      assert.equal((await first.workspace.fs({ kind: 'Remove', path: large, layer, recursive: false, protected: [] })).kind, 'Removed');
       const duplicate = await run('conflict', 'echo duplicate >> counts');
       assert.ok(duplicate.end.kind === 'Killed' && /unknown/.test(duplicate.end.detail));
       const link = await run('symlink', 'echo nope > counts; ln -s counts link');
@@ -174,7 +193,17 @@ test('two agent conversations share files across native and sandbox shells, rest
 test('Docker program uses a proxy-bound password without seeing it', () => programEgress(image));
 test('Docker program uses a proxy-bound API key without seeing it', () => programEgress(image, false));
 
-test('Docker round trips a workspace larger than container memory using bounded reads and uploads', async () => {
+test('Docker round trips a workspace larger than container memory using bounded reads and uploads', async t => {
+  const transfers: Array<{ responseBytes: number; reusedBytes: number }> = [];
+  const traffic = channel('fwa.docker.transfer');
+  const collect = (event: unknown) => {
+    if (event && typeof event === 'object' && 'responseBytes' in event && 'reusedBytes' in event &&
+        typeof event.responseBytes === 'number' && typeof event.reusedBytes === 'number') {
+      transfers.push({ responseBytes: event.responseBytes, reusedBytes: event.reusedBytes });
+    }
+  };
+  traffic.subscribe(collect);
+  t.after(() => { traffic.unsubscribe(collect); });
   const directory = tempDirectory('native-large');
   const opened = await openNodeSession({
     host, directory, session: 'large', configText, environment: {}, fetch: offline,
@@ -228,6 +257,19 @@ test('Docker round trips a workspace larger than container memory using bounded 
     assert.deepEqual(verify.end, { kind: 'Exited', code: 0 });
     assert.deepEqual(verify.stdout, created.stdout);
     assert.deepEqual(stats, { read: size, uploaded: size + 2, maxRead: 262144, maxUpload: 262144 });
-    console.log('Docker workspace transfer', stats);
+    const mode = await run('large-chmod', 'chmod +x data');
+    assert.deepEqual(mode.end, { kind: 'Exited', code: 0 });
+    assert.equal(stats.uploaded, size + 2);
+    const changed = await run('large-overwrite', 'set -e; test -x data; printf N > data; sha256sum data');
+    assert.deepEqual(changed.end, { kind: 'Exited', code: 0 });
+    assert.equal(stats.uploaded, size + 3);
+    assert.equal(transfers.length, 4);
+    assert.ok(transfers[0]!.responseBytes >= size);
+    for (const transfer of transfers.slice(1, 3)) {
+      assert.equal(transfer.reusedBytes, size);
+      assert.ok(transfer.responseBytes < 1024);
+    }
+    assert.equal(transfers[3]!.reusedBytes, 0);
+    console.log('Docker workspace transfer', stats, transfers);
   } finally { await workspace.terminate(); }
 });

@@ -291,8 +291,8 @@ export class RealmClient implements Workspace {
     throw new Error(reply.kind === 'Fault' ? reply.detail : 'unexpected environment staging reply');
   }
 
-  async applyEnvironment(layer: LayerId, root: WorkspacePath, before: readonly EntryInfo[], edits: readonly FsRequest[], executables: readonly WorkspacePath[], batch: string): Promise<FsReply> {
-    const reply = await this.request({ kind: 'ApplyEnvironment', batch, layer, root, before, edits, executables });
+  async applyEnvironment(layer: LayerId, root: WorkspacePath, before: readonly EntryInfo[], edits: readonly FsRequest[], executables: readonly WorkspacePath[], batch: string, reuse: readonly WorkspacePath[] = []): Promise<FsReply> {
+    const reply = await this.request({ kind: 'ApplyEnvironment', batch, reuse, layer, root, before, edits, executables });
     if (reply.kind === 'FsDone') return reply.reply;
     throw new Error(reply.kind === 'Fault' ? reply.detail : 'unexpected environment reply');
   }

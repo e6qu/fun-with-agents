@@ -18,8 +18,9 @@ runs two scripted conversations, checks native and built-in commands, shared
 files, separate histories, conflicts, cancellation, restart and export.
 [Workspace limits](SANDBOXES.md#what-the-docker-shell-saves) apply.
 Docker requires a Node host and a compatible Linux image. The test also
-round-trips an 18 MiB binary file in a 16 MiB container and checks that
-subsequent edits upload only changed files to the workspace store.
+round-trips an 18 MiB binary file in a 16 MiB container. It checks that
+a later two-byte edit and a permission change each return less than 1 KiB
+from Docker and that the workspace store receives only the new bytes.
 
 ### Private sandbox workers
 

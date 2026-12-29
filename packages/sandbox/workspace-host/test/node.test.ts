@@ -539,3 +539,52 @@ test('native publication shares unchanged chunks across a COW snapshot with a sm
   assert.ok(fs.cacheStats().highWaterBytes <= 1048576);
   console.log('COW workspace', { bytes: size * count, extra, cache: fs.cacheStats().highWaterBytes });
 });
+
+test('native mode-only edits preserve inherited bytes and reject stale or protected references', () => {
+  const store = openNodeBlockStore(freshDatabase());
+  const { fs, root } = WorkspaceFs.create(options(store));
+  const cwd = path('/');
+  const target = path('/run');
+  const write = { kind: 'Write', layer: root, path: target, mode: 'Create', protected: [], guard: { kind: 'Unguarded' }, content: textPayload('original') } as const;
+  assert.equal(fs.handle(write).kind, 'Written');
+  const snapshot = fs.handle({ kind: 'Snapshot', layer: root, key: 'mode', label: 'mode' });
+  assert.equal(snapshot.kind, 'Snapshotted');
+  const layer = snapshot.opened;
+  const stat = (id: LayerId) => {
+    const result = fs.handle({ kind: 'Stat', layer: id, path: target });
+    assert.equal(result.kind, 'Statted');
+    return result.info;
+  };
+  const initial = stat(layer);
+  assert.equal(initial.content.kind, 'FileContent');
+  const edit = { ...write, layer, mode: 'Overwrite', guard: { kind: 'ReadAs', hash: initial.content.hash }, content: textPayload('') } as const;
+  const protectedEdit = { ...edit, protected: [{ kind: 'Project', root: cwd, readOnly: ['run'] }] } as const;
+  for (const [plan, references] of [
+    [[edit, edit], [target]], [[edit], [target, target]], [[], [target]],
+  ] as const) {
+    const refused = fs.applyEnvironment(layer, cwd, [initial], plan, [target], 'mode', references);
+    assert.ok(refused.kind === 'FsFailed' && refused.error.kind === 'InvalidRange');
+  }
+  const denied = fs.applyEnvironment(layer, cwd, [initial], [protectedEdit], [target], 'mode', [target]);
+  assert.ok(denied.kind === 'FsFailed' && denied.error.kind === 'ProtectedPath');
+  assert.equal(fs.applyEnvironment(layer, cwd, [initial], [{ ...edit, guard: { kind: 'Unguarded' } }], [target], 'mode', [target]).kind, 'FsFailed');
+  assert.equal(fs.applyEnvironment(layer, cwd, [initial], [edit], [target], 'mode', [target]).kind, 'Patched');
+  assert.equal(stat(snapshot.sealed).mode, 0o644);
+  assert.equal(stat(layer).mode, 0o755);
+  assert.deepEqual(stat(layer).content, initial.content);
+  assert.equal(scalar(store, 'SELECT count(*) FROM chunks'), 1);
+  assert.equal(scalar(store, 'SELECT refcount FROM chunks'), 2);
+  const old = stat(layer);
+  assert.equal(fs.applyEnvironment(layer, cwd, [old], [edit], [], 'undo', [target]).kind, 'Patched');
+  assert.equal(stat(layer).mode, 0o644);
+  assert.equal(scalar(store, 'SELECT refcount FROM chunks'), 2);
+  assert.equal(fs.handle({ ...write, layer, mode: 'Overwrite', content: textPayload('peer') }).kind, 'Written');
+  const stale = fs.applyEnvironment(layer, cwd, [old], [edit], [target], 'mode', [target]);
+  assert.ok(stale.kind === 'FsFailed' && stale.error.kind === 'MergeConflict');
+  const changed = fs.applyEnvironment(layer, cwd, [stat(layer)], [edit], [target], 'mode', [target]);
+  assert.ok(changed.kind === 'FsFailed' && changed.error.kind === 'ChangedSinceRead');
+  assert.equal(stat(layer).mode, 0o644);
+  const read = fs.handle({ kind: 'Read', layer, path: target, range: { kind: 'Whole' } });
+  assert.equal(read.kind, 'ReadDone');
+  assert.deepEqual(read.content, textPayload('peer'));
+});

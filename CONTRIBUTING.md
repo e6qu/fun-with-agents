@@ -216,6 +216,7 @@ are involved. Temporary databases and generated TLA+ files live under `scripts/w
 | Can a failed import replace a shared tree or undo another member's edits (30.1)? | TLC checks visible files, staging, the retained snapshot and publication receipt after process death | Two files, one peer edit, discard or publication, duplicate finish |
 | Can a shared rewind lose or duplicate its notices (28.7)? | TLC checks recovery across the sandbox records and workspace SQLite databases | One key, two members, two acknowledgement orders, no notice eviction |
 | Can a stopped program run after a worker wakes (7.1, K4)? | TLC compares stop timing with actual dispatch, notices, completion and a second caller sharing the wake | One program, one mount request, at most one stop and one interruption |
+| Can a permission change affect the original snapshot? | TLC compares both layers, the executable bit and physical chunk references against SQLite | One inherited file, a peer edit, a rejected batch, undo and replacement |
 | Do these abstractions describe the code we ship? | Observations from the production runner, agent, codecs and SQLite, compared on every run | Finite conformance tests. There is no machine-checked refinement proof of TypeScript, SQLite or the OS |
 
 [observe.ts](scripts/formal/observe.ts) uses the [same binding as Session](packages/agent/runtime/src/session/agent-binding.ts),
@@ -633,6 +634,19 @@ limited to 16 MiB. It compares binary checksums across two containers,
 instruments range reads and uploads, and checks that an unchanged file
 adds no bytes to the second publication. Both directions use 256 KiB
 workspace requests. Docker itself still receives a full filtered tree.
+The Node diagnostics channel `fwa.docker.transfer` reports `responseBytes`
+for the result stream after its header and `reusedBytes` for file data
+represented by references. It carries no paths, contents or digests.
+
+When changing the return format, keep the launcher and decoder in sync.
+For each file at least 256 KiB, checkout records SHA-256 over the UTF-8
+relative path, a NUL and the bytes. A matching `R` record can retain only
+that visible file. The decoder charges its full size against the tree limit.
+The executable bit travels separately. The workspace transaction checks
+the original tree, write guard and policy before updating any mode.
+Keep tests for same-size edits, missing or duplicate references and a
+concurrent edit between the command and publication.
+
 [Workspace tests](packages/sandbox/workspace-host/test/node.test.ts)
 check deduplication across a sealed snapshot, cache high water, incomplete
 uploads, interrupted cleanup and superseded batch IDs. The worker tests
@@ -663,6 +677,29 @@ with one optional peer edit. It checks visibility and cleanup. The implementatio
 tests separately exercise competing uploads, byte integrity and memory bounds.
 The model does not establish daemon isolation, arbitrary crash timing or
 durability under hardware failure. No new Lean assumptions are needed.
+
+### Verifying copy-on-write permission changes
+
+[The reuse model](scripts/formal/reuse/Recovery.tla) starts with one sealed
+file and a writable child. The file fits in one chunk. A peer can replace
+it after checkout. A permission change may be denied by policy or followed
+by a failing removal in the same transaction. After a successful change,
+clear the executable bit or replace the live bytes. Neither operation
+should change the sealed file.
+
+[The observations](scripts/formal/reuse/observe.ts) drive `applyEnvironment`
+and inspect bytes, mode and reference counts through a second SQLite
+connection. [Safety.tla](scripts/formal/reuse/Safety.tla) derives the
+expected values from the requested actions and peer schedule independently
+of the returned status. Update the schedules and mutations in
+[scripts/formal/check.ts](scripts/formal/check.ts) when adding transitions.
+Run `pnpm run formal` to check every model transition against the traces.
+
+This model assumes atomic SQLite transactions, a two-layer tree and distinct
+fixture contents. It does not assume correct reference counts or successful
+publication. The Docker and decoder tests cover how a file is selected for
+reuse. The model starts at the workspace operation and makes no claim about
+digest collisions or unbounded schedules.
 
 ### Recovering shared rewinds (28.7)
 
