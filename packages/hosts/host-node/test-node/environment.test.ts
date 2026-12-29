@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -111,4 +112,32 @@ test('host secret resolution is scoped, fails closed and never passes through ex
     assert.deepEqual(await store.secrets.read(name), { ok: false, error: { kind: 'SecretMissing', id: name } });
   }
   assert.equal(reads, 1);
+});
+
+test('Docker block references are scoped to one visible file, block index and exact length', () => {
+  const root = '/workspace';
+  const file = '/workspace/data';
+  assert.ok(WorkspacePath.is(file) && WorkspacePath.is(root));
+  const size = 262144;
+  const bytes = Buffer.from('new');
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  const read = (length: number, records: string[], name = 'data') => {
+    const data = Buffer.from(['0', '0', '0', 'P', 'F', name, String(length), ...records, ''].join('\0'));
+    return unpack({ length: data.length, read: (offset, count) => data.subarray(offset, offset + count) }, root, 1024, new Map([
+      [file, { kind: 'File', mode: 0o644, path: file, size: size + 3, mtime: millis(0), digest: 'original',
+        blocks: ['first', 'second'], content: { kind: 'FileContent', hash: hashBytes(data) } }],
+    ])).files.get(file);
+  };
+  assert.equal(read(size + 3, ['R', 'first', 'R', 'second', 'END'])?.kind, 'Reuse');
+  const changed = read(size + 3, ['R', 'first', 'B', hash, 'newEND']);
+  assert.ok(changed?.kind === 'Ranges');
+  assert.equal(changed.reused, size);
+  assert.equal(changed.changed[0]?.destination, size);
+  assert.equal(read(size, ['R', 'first', 'END'])?.kind, 'Ranges');
+  assert.throws(() => read(size, ['R', 'first', 'END'], 'unseen'), /range reference/);
+  assert.throws(() => read(size, ['R', 'second', 'END']), /block reference/);
+  assert.throws(() => read(size + 4, ['R', 'first', 'R', 'second', 'END']), /block reference/);
+  assert.throws(() => read(size + 3, ['R', 'first', 'B', hash, 'badEND']), /block data/);
+  assert.throws(() => read(size + 3, ['R', 'first', 'B', hash, 'n']), /block data/);
+  assert.throws(() => read(268435457, ['END']), /exceeds/);
 });

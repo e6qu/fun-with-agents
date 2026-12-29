@@ -127,9 +127,22 @@ session reads from the workspace store.
 On return, an image with `sha256sum` can send a short reference for each
 unchanged file of at least 256 KiB. The host checks it against that path
 in the filtered checkout. An executable-bit change reuses the same chunks
-even when the file is inherited from a sealed snapshot. Small, new, renamed
-and modified files return in full. Without `sha256sum` the bridge sends the
-whole result. The tree size limit counts all files including references.
+even when the file is inherited from a sealed snapshot.
+
+For a modified file checked out from `/fwa-base`, Docker compares 256 KiB
+blocks when at least 256 KiB remain. It sends changed blocks and references
+to the rest. A one-byte edit normally transfers one block. Appending three
+bytes at a block boundary sends three bytes plus metadata. Editing across
+boundaries or shifting the rest of the file can change many blocks. The
+next checkout rebuilds the base if the file changed. This optimization
+reduces return traffic and writes to the workspace. It still costs a hash
+pass over the file and a comparison per block inside Docker.
+
+Small, new, renamed and other modified files return in full. Without
+`sha256sum` the bridge sends the whole result. The tree size limit counts
+all files including references. Update long-running sandbox workers
+alongside the Node host before using block edits. Older workers cannot
+interpret the new publication request.
 
 ### What the Docker shell saves
 

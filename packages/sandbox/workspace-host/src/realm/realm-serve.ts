@@ -143,8 +143,10 @@ export function serveRealm(options: RealmServeOptions): (line: string) => void {
           path: piece.path, offset: piece.offset, bytes: piece.content.bytes, end: piece.end,
         }))) });
         return;
+      case 'ApplyEnvironmentRanges':
       case 'ApplyEnvironment':
-        send(request.id, { kind: 'FsDone', reply: fs.applyEnvironment(body.layer, body.root, body.before, body.edits, body.executables, body.batch, body.reuse) });
+        send(request.id, { kind: 'FsDone', reply: fs.applyEnvironment(body.layer, body.root, body.before, body.edits, body.executables, body.batch, body.reuse,
+          body.kind === 'ApplyEnvironmentRanges' ? body.ranges : []) });
         return;
       case 'FinishSharedImport':
         send(request.id, { kind: 'SharedImportDone', sealed: fs.finishSharedImport(body.tree, body.id, body.action) });

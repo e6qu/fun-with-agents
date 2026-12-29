@@ -152,8 +152,9 @@ export class CheckoutCache {
         signal.throwIfAborted();
         if (info.content.kind !== 'FileContent') throw new Error('invalid checkout file');
         await holder.send(info.size + '\n');
-        const digest = await snapshot.sendFile(path, info, holder.send);
-        this.files.set(path, { slot: this.files.size, size: info.size, hash: info.content.hash, digest });
+        const blocks: string[] = [];
+        const digest = await snapshot.sendFile(path, info, holder.send, blocks);
+        this.files.set(path, { slot: this.files.size, size: info.size, hash: info.content.hash, digest, blocks });
       }
       await holder.send('END\n');
       if (!await holder.complete || !holder.usable()) return undefined;

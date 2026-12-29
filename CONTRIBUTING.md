@@ -635,7 +635,7 @@ instruments range reads and uploads, and checks that an unchanged file
 adds no bytes to the second publication. Both directions use 256 KiB
 workspace requests. The Node diagnostics channel `fwa.docker.transfer`
 reports `responseBytes` for the result stream after its header, `reusedBytes`
-for returned references and `cachedBytes` for input reads avoided by
+for whole-file and block references and `cachedBytes` for input reads avoided by
 reusing a warm volume. It carries no paths, contents or digests.
 
 For large inputs, [the loader](packages/hosts/host-node/src/sandbox/environment/checkout-cache.ts)
@@ -675,6 +675,30 @@ the original tree, write guard and policy before updating any mode.
 Keep tests for same-size edits, missing or duplicate references and a
 concurrent edit between the command and publication.
 
+**Partial native writes.** Keep `ENVIRONMENT_BLOCK_BYTES` in
+[the realm protocol](packages/agent/ports/src/realm/realm-protocol.ts)
+in sync with both sides of the bridge. The host hashes each input block
+while loading the base volume and supplies one 64-digit SHA-256 plus a
+newline per block. The bridge consults this list only after the whole-file
+check fails. A `P` record names a regular or executable file and its final
+size. In order, each block supplies either `R` plus its digest or `B` plus
+its digest and raw bytes. Only the final block can be short. Check every
+reference against the host's own manifest at the same path, offset and
+length. Treat the container's copy of that manifest as untrusted.
+
+Stage changed bytes contiguously, using an empty completed file for pure
+truncation. `ApplyEnvironmentRanges` carries final sizes and destination
+offsets. Its distinct tag prevents a worker that understands only full
+writes from silently replacing a file with just its changed blocks.
+[Range validation](packages/sandbox/workspace-host/src/fs/environment-ranges.ts)
+checks alignment, order, exact byte counts and coverage of any growth.
+[WorkspaceFs](packages/sandbox/workspace-host/src/fs/workspace-fs.ts)
+copies inherited chunk references into the writable layer and overlays
+the staged bytes as it recomputes content-defined chunks. Keep validation,
+the guarded write, mode changes and staging cleanup in the same transaction.
+Test a block boundary that falls inside a storage chunk, a short tail,
+a failed later edit and a restart with the sealed version still readable.
+
 [Workspace tests](packages/sandbox/workspace-host/test/node.test.ts)
 check deduplication across a sealed snapshot, cache high water, incomplete
 uploads, interrupted cleanup and superseded batch IDs. The restart test opens
@@ -689,26 +713,33 @@ with a disk backup and also close the link during transfer.
 
 `pnpm run formal` checks [the publication model](scripts/formal/environment/Recovery.tla)
 against [SQLite observations](scripts/formal/environment/observe.ts). Start
-with one writable layer and an empty checkout. The fixture writes two files.
-An optional peer can insert a file. One variant requires the second file
-to exist. Other schedules kill the writer during staging, before the durable
+with one writable layer and a three-block file. The fixture replaces
+the middle block and creates two files in one transaction. An optional
+peer can insert a file. One variant requires the second new file to exist.
+Two others try a duplicate offset and an unfinished upload. Other
+schedules kill the writer during staging, before the durable
 commit or after the reply. A separate process opens the database and discards
 unpublished chunks before a new upload. The fixture repeats a filesystem
 operation. It never automatically replays the native command.
 
 The parent reads visible entries, execute bits and staging rows separately.
+It walks the committed chunk rows in order and checks every byte in each
+block. `FileContents` derives the expected values from the requested edit
+and peer action independently of the success flag.
 Positive layer keys identify workspace files. Key zero belongs to mount
 staging and minus one to native uploads. Check chunk reference counts after
 cleanup. [Safety.tla](scripts/formal/environment/Safety.tla) derives visibility
 from the requested operations independently of the reply. The harness requires
 complete transition coverage and rejects partial publication, overwriting
 a peer, retaining staging on restart, dropping executable status, ignoring
-the second failure and lying about success. Update the schedules and mutations
+the second failure, changing a neighboring block, accepting invalid ranges
+and lying about success. Update the schedules and mutations
 in `scripts/formal/check.ts` together with changes to the protocol.
 
 This bounded model assumes SQLite transactions and a single native upload
-with one optional peer edit. It checks visibility and cleanup. The implementation
-tests separately exercise competing uploads, byte integrity and memory bounds.
+with one optional peer edit. It checks visibility, fixed block contents
+and cleanup over ten states and seven SQLite traces. The implementation
+tests separately exercise competing uploads, varied offsets and memory bounds.
 The model does not establish daemon isolation, arbitrary crash timing or
 durability under hardware failure. No new Lean assumptions are needed.
 

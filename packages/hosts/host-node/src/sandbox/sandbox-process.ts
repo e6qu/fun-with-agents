@@ -551,6 +551,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
       case 'Git':
       case 'Npm':
       case 'StageEnvironment':
+      case 'ApplyEnvironmentRanges':
       case 'ApplyEnvironment':
       case 'MountOverlays':
         forward(realm, { connection, member, id, body, trace }, 'Other', plain);

@@ -333,7 +333,48 @@ test('Docker round trips a workspace larger than container memory using bounded 
     fault = '';
     const rebuilt = await run('rebuilt', 'test -f /fwa-base/0 && sha256sum data');
     assert.deepEqual(rebuilt.stdout, fresh.stdout);
-  } finally { await workspace.terminate(); }
+
+    // One byte in the middle, followed by an append at a block boundary.
+    // The next fresh container verifies the byte before extending the file.
+    const block = 262144;
+    const start = stats.uploaded;
+    const patch = await run('patch', 'set -e; printf Z | dd of=data bs=1 seek=524289 conv=notrunc status=none; sha256sum data');
+    assert.deepEqual(patch.end, { kind: 'Exited', code: 0 });
+    assert.notDeepEqual(patch.stdout, fresh.stdout);
+    assert.equal(stats.uploaded - start, block);
+    assert.equal(transfers.at(-1)?.reusedBytes, 15 * block);
+    assert.ok(transfers.at(-1)!.responseBytes < block + 2048);
+    const append = await run('append', 'set -e; sha256sum data; printf END >> data; chmod -x data');
+    assert.deepEqual(append.end, { kind: 'Exited', code: 0 });
+    assert.deepEqual(append.stdout, patch.stdout);
+    assert.equal(stats.uploaded - start, block + 3);
+    assert.equal(transfers.at(-1)?.reusedBytes, 16 * block);
+    assert.ok(transfers.at(-1)!.responseBytes < 2048);
+    console.log('Docker range transfers', transfers.slice(-2));
+  } finally {
+    await workspace.terminate();
+    letGoOfSessionDirectory(directory);
+  }
+  const back = await openNodeSession({
+    host, directory, session: 'large', configText, environment: {}, fetch: offline,
+    providers: [scriptedProvider('anthropic', []).provider], evaluation: none, telemetry: silentTelemetry, notify: () => {},
+    executionEnvironment: { kind: 'Wasm' },
+  });
+  try {
+    assert.equal(back.sandboxSnapshot.kind, 'Wasm');
+    const data = '/workspace/data';
+    assert.ok(WorkspacePath.is(data));
+    const layer = mainState(back).layer;
+    for (const [offset, expected] of [[524288, 'bZb'], [4194303, 'bEND']] as const) {
+      const read = await back.workspace.fs({ kind: 'Read', layer, path: data, range: { kind: 'Bytes', offset, length: expected.length } });
+      assert.equal(read.kind, 'ReadDone');
+      assert.equal(read.info.mode & 0o111, 0);
+      assert.equal(new TextDecoder().decode(read.content.bytes), expected);
+    }
+  } finally {
+    await back.workspace.terminate();
+    letGoOfSessionDirectory(directory);
+  }
   const remaining = execFileSync('docker', ['ps', '-a', '--filter', 'name=fwa-base-', '--format', '{{.Names}}'], { encoding: 'utf8' });
   assert.deepEqual(remaining.split('\n').filter(name => helpers.has(name)), []);
 });
