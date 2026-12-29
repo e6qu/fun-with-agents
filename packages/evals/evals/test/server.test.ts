@@ -42,31 +42,32 @@ async function post(served: Served, path: string, body: string): Promise<number>
 }
 
 /** Follows a conversation, handing over frames until `until` says to detach. */
-async function follow(served: Served, conversation: ActorId, from: number, until: (frame: client.Frame, all: readonly client.Frame[]) => boolean): Promise<client.Frame[]> {
+async function follow(served: Served, conversation: ActorId, from: number, until: (frame: client.Frame) => boolean | Promise<boolean>): Promise<client.Frame[]> {
   const abort = new AbortController();
-  const response = await fetch(`${served.base}/v3/conversations/${encodeURIComponent(conversation)}/follow?from=${from}`, { headers: auth, signal: abort.signal });
-  assert.equal(response.status, 200);
-  assert.match(response.headers.get('content-type') ?? '', /^text\/event-stream/);
-  if (response.body === null) throw new Error('no body');
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  const frames: client.Frame[] = [];
-  let pending = '';
-  for (;;) {
-    const chunk = await reader.read();
-    if (chunk.done) throw new Error('the server ended the follow');
-    const progress = sseFeed(pending, decoder.decode(chunk.value, { stream: true }));
-    pending = progress.pending;
-    for (const message of progress.messages) {
-      assert.equal(message.event, 'message');
-      const parsed = parseJson(client.frame, message.data);
-      if (!parsed.ok) throw new Error(`a frame does not parse at ${parsed.error.path}`);
-      frames.push(parsed.value);
-      if (until(parsed.value, frames)) {
-        abort.abort();
-        return frames;
+  try {
+    const response = await fetch(`${served.base}/v3/conversations/${encodeURIComponent(conversation)}/follow?from=${from}`, { headers: auth, signal: AbortSignal.any([abort.signal, AbortSignal.timeout(60_000)]) });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type') ?? '', /^text\/event-stream/);
+    if (response.body === null) throw new Error('no body');
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const frames: client.Frame[] = [];
+    let pending = '';
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) throw new Error('the server ended the follow');
+      const progress = sseFeed(pending, decoder.decode(chunk.value, { stream: true }));
+      pending = progress.pending;
+      for (const message of progress.messages) {
+        assert.equal(message.event, 'message');
+        const parsed = parseJson(client.frame, message.data);
+        if (!parsed.ok) throw new Error(`a frame does not parse at ${parsed.error.path}`);
+        frames.push(parsed.value);
+        if (await until(parsed.value)) return frames;
       }
     }
+  } finally {
+    abort.abort();
   }
 }
 
@@ -94,18 +95,21 @@ test('A2, A4: a client follows a conversation live, detaches, and reattaches wit
     // PJ3: the client is told what images a message may carry, so that the web client refuses others before sending.
     assert.deepEqual(info.images, { mediaTypes: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'], maxBytes: 5_000_000, maxPerMessage: 8 });
 
-    // Attached before anything is said: the stored events, then CaughtUp, then live ones.
-    let attached: () => void = () => undefined;
-    const caughtUpSeen = new Promise<void>((resolve) => {
-      attached = resolve;
-    });
-    const first = follow(served, MAIN_AGENT, 0, (frame) => {
-      if (frame.kind === 'CaughtUp') attached();
-      return isAgentEvent(frame, 'tool_call');
-    });
-    await caughtUpSeen;
-    assert.equal(await post(served, '/v3/messages', client.sendRequest.encode({ text: 'Write the note.', images: [], priority: 'Next', trace: none })), 204);
-    const before = await first;
+    // A follow and a POST can use different connections. Start each
+    // turn only after the subscription is live. Deltas are never replayed.
+    const liveTurn = (from: number, text: string, stopAt: 'tool_call' | 'stopped') => {
+      let attached = false;
+      return follow(served, MAIN_AGENT, from, async frame => {
+        if (frame.kind === 'CaughtUp') {
+          assert.equal(attached, false);
+          assert.equal(frame.next, from);
+          attached = true;
+          assert.equal(await post(served, '/v3/messages', client.sendRequest.encode({ text, images: [], priority: 'Next', trace: none })), 204);
+        }
+        return attached && isAgentEvent(frame, stopAt);
+      });
+    };
+    const before = await liveTurn(0, 'Write the note.', 'tool_call');
     const caughtUp = before.findIndex((frame) => frame.kind === 'CaughtUp');
     assert.notEqual(caughtUp, -1);
     const marker = before[caughtUp];
@@ -135,9 +139,7 @@ test('A2, A4: a client follows a conversation live, detaches, and reattaches wit
     assert.deepEqual(encoded(paged), encoded(stored));
 
     // A second turn, followed live: streamed text arrives before the message that holds it, and is not stored.
-    const live = follow(served, MAIN_AGENT, stored.length, (frame, frames) => isAgentEvent(frame, 'stopped') && frames.some((earlier) => earlier.kind === 'CaughtUp'));
-    assert.equal(await post(served, '/v3/messages', client.sendRequest.encode({ text: 'And again.', images: [], priority: 'Next', trace: none })), 204);
-    const second = await live;
+    const second = await liveTurn(stored.length, 'And again.', 'stopped');
     const delta = second.findIndex((frame) => frame.kind === 'Delta' && frame.text === 'Again.');
     const messageAt = second.findIndex((frame) => isAgentEvent(frame, 'assistant_message'));
     assert.ok(delta !== -1 && messageAt !== -1 && delta < messageAt, 'the delta precedes its message');
