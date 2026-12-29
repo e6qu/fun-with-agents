@@ -359,8 +359,15 @@ test('Docker round trips a workspace larger than container memory using bounded 
     assert.equal(discarded.end.kind, 'Killed');
     const duplicate = await run('cache-fail', 'echo duplicate');
     assert.ok(duplicate.end.kind === 'Killed' && /unknown/.test(duplicate.end.detail));
+    // A failed bridge cannot confirm detachment. Retire that volume,
+    // verify the durable original on a cold checkout, then reuse it.
+    const count = helpers.size;
     const intact = await run('cache-verify', 'test ! -e link && sha256sum data');
     assert.deepEqual(intact.stdout, fresh.stdout);
+    assert.equal(transfers.at(-1)?.cachedBytes, 0);
+    assert.equal(helpers.size, count + 1);
+    const warm = await run('cache-warm', 'test ! -e link && sha256sum data');
+    assert.deepEqual(warm.stdout, fresh.stdout);
     assert.equal(transfers.at(-1)?.cachedBytes, 4 * 1024 * 1024);
     for (const injected of ['missing', 'corrupt', 'extra-slot']) {
       fault = injected;
