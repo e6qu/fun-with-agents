@@ -201,12 +201,18 @@ the volume with the disposable container. Only `/tmp` uses
 For large files a second offline container holds one anonymous volume
 at `/fwa-base`. It uses the same pinned image, user, network and capability
 restrictions, including the fixed volume setup above for `/fwa-base`.
-The loader receives sizes and bytes only. It assigns numeric file names
-and never runs an agent command. The command container can read the entire
+The loader opens numeric slots and a fixed scratch file. It receives
+file bytes, lengths, block positions, checksums and a base64-encoded
+path prefix used only as checksum input. It never interprets that prefix
+as a file name or runs an agent command. The command container can read the entire
 [shared volume](https://docs.docker.com/reference/cli/docker/container/run/#mount-volumes-from-container---volumes-from).
 Before attaching it the host checks every slot against the current filtered
 tree, including the path, size and content hash. The bridge checks for a
-read-only mount and verifies the path and bytes of each copy before `RUN`.
+read-only mount, rejects extra entries including dotfiles, and verifies
+the path and bytes of each copy before `RUN`. Writes to the base occur
+between commands only. After a lost command connection the host retires
+the volume even if the command might still be running. A partial refresh
+or a failed digest check retires it too.
 The trusted engine must isolate volumes and enforce read-only mounts.
 The loader exits on stdin closure and has an independent five-minute timeout.
 

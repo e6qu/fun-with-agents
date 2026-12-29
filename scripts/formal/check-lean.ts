@@ -45,7 +45,7 @@ export function checkLean(work: string, windows: Window[], writes: WriteCheck[],
   assert.equal(run.status, 0, run.stdout + run.stderr);
   const lines = run.stdout.trim().split('\n');
   audit(lines);
-  assert.equal(mounts.length, 49);
+  assert.equal(mounts.length, 81);
   for (const m of mounts) assert.equal(lines.shift(), String(m.accepted), `cache decision for ${m.rows}`);
   assert.equal(mounts.filter(m => m.accepted).length, 4);
   assert.equal(exports.length, 36);

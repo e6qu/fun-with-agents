@@ -102,7 +102,7 @@ export async function checkout(client: RealmClient, request: ExecRequest, root: 
   return { before: list.entries, visible, send, sendFile };
 }
 
-interface Source {
+export interface Source {
   readonly length: number;
   read(offset: number, length: number): Buffer;
 }
@@ -140,10 +140,10 @@ export function resultSpool(directory: string) {
 }
 
 interface Block { offset: number; size: number }
-type File =
+export type File =
   | (Block & { kind: 'Data'; digest: string })
   | { kind: 'Reuse'; size: number; digest: string }
-  | { kind: 'Ranges'; size: number; changed: (Block & { destination: number })[]; reused: number };
+  | { kind: 'Ranges'; size: number; claimedDigest: string; changed: (Block & { destination: number; digest: string })[]; reused: number };
 
 // NUL-terminated fields and length-prefixed raw bytes include newlines,
 // spaces, empty files and arbitrary binary contents without quoting.
@@ -209,7 +209,10 @@ export function unpack(source: Source, root: WorkspacePath, outputLimit: number,
     if (ranges) {
       const original = visible.get(path);
       const length = field();
-      if (original?.kind !== 'File' || !original.blocks || !original.digest || !/^[0-9]{1,10}$/.test(length)) {
+      // This is an extra check on the disposable cache, never authority
+      // for a workspace edit or an unchanged block.
+      const claimedDigest = field();
+      if (!/^[0-9a-f]{64}$/.test(claimedDigest) || original?.kind !== 'File' || !original.blocks || !original.digest || !/^[0-9]{1,10}$/.test(length)) {
         throw new Error('invalid Docker range reference');
       }
       const size = Number(length);
@@ -233,12 +236,12 @@ export function unpack(source: Source, root: WorkspacePath, outputLimit: number,
               createHash('sha256').update(source.read(offset, count)).digest('hex') !== digest) {
             throw new Error('invalid Docker block data');
           }
-          changed.push({ offset, size: count, destination });
+          changed.push({ offset, size: count, destination, digest });
           offset += count;
         }
       }
       if (!changed.length && size === original.size) files.set(path, { kind: 'Reuse', size, digest: original.digest });
-      else files.set(path, { kind: 'Ranges', size, changed, reused });
+      else files.set(path, { kind: 'Ranges', size, claimedDigest, changed, reused });
       continue;
     }
     const data = block();

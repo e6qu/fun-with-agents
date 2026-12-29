@@ -1,11 +1,13 @@
 // One anonymous base volume per open Docker conversation. The loader
-// accepts only numbered files from the host, never a program or a path.
+// only opens numbered slots selected by the host. A path is opaque hash
+// input, never a file name or a command.
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { Socket } from 'node:net';
-import type { WorkspacePath } from '@fwa/core';
+import type { FileChange, WorkspacePath } from '@fwa/core';
 import { clientEnv, initializeVolume, readFileScript, runArgs } from './docker-process.ts';
-import type { CachedFile, Checkout, Visible, WriteInput } from './tree.ts';
+import { PIECE } from './tree.ts';
+import type { CachedFile, Checkout, File, Source, Visible, WriteInput } from './tree.ts';
 
 const MIN_FILE = 4 * 1024 * 1024;
 const LIFETIME = 300;
@@ -16,20 +18,39 @@ ${readFileScript}
 cd /fwa-base
 command -v sha256sum >/dev/null || exit 0
 if [ ! -w . ]; then
-  printf I
+  printf 'I\n'
   IFS= read -r setup
   [ "$setup" = CHECK ] && [ -w . ] || exit 74
 fi
-printf Y
-i=0
-while IFS= read -r size; do
-  [ "$size" != END ] || break
-  read_file "$size" "$i"
-  i=$((i + 1))
-done
-[ "$size" = END ]
-printf S
-IFS= read -r stop || exit 0`;
+printf 'Y\n'
+# The hash prefix encodes the relative path and a NUL. Never interpret
+# those bytes as a filesystem path. Use the same digest as the bridge.
+checksum() {
+  sum=$({ printf '%s' "$prefix" | base64 -d; cat "$slot"; } | sha256sum)
+  printf '%s\n' "${'$'}{sum%% *}"
+}
+while IFS=' ' read -r action slot size prefix before; do
+  case "$action" in
+    LOAD)
+      read_file "$size" "$slot"
+      printf 'S\n' ;;
+    PATCH)
+      [ "$(checksum)" = "$before" ] || exit 76
+      while IFS=' ' read -r index length expected; do
+        [ "$index" != END ] || break
+        read_file "$length" patch
+        sum=$(sha256sum < patch)
+        [ "${'$'}{sum%% *}" = "$expected" ] || exit 76
+        dd if=patch of="$slot" bs=${PIECE} seek="$index" conv=notrunc status=none
+        rm patch
+      done
+      [ "$index" = END ] || exit 76
+      if [ "$(wc -c < "$slot")" -gt "$size" ]; then truncate -s "$size" "$slot"; fi
+      [ "$(wc -c < "$slot")" -eq "$size" ] || exit 76
+      checksum ;;
+    *) exit 76 ;;
+  esac
+done`;
 
 export interface CacheLease {
   name: string;
@@ -40,7 +61,9 @@ export interface CacheLease {
 // The entire base is mounted. A single hidden, removed or replaced
 // file disqualifies it, even if a different cached file is still visible.
 export function compatible(files: CacheLease['files'], visible: ReadonlyMap<WorkspacePath, Visible>): boolean {
+  let index = 0;
   for (const [path, file] of files) {
+    if (file.slot !== index++) return false;
     const current = visible.get(path);
     if (current?.kind !== 'File' || current.size !== file.size || current.content.kind !== 'FileContent' ||
         current.content.hash !== file.hash) return false;
@@ -59,14 +82,13 @@ function start(image: string, memory: number, signal: AbortSignal) {
   let alive = true;
   let closing = false;
   let ready: (value: boolean) => void;
-  let loaded: (value: boolean) => void;
+  let receive: ((line: string) => void) | undefined;
   const writable = new Promise<boolean>(resolve => { ready = resolve; });
-  const complete = new Promise<boolean>(resolve => { loaded = resolve; });
   const closed = new Promise<void>(resolve => {
     child.once('close', () => {
       alive = false;
       ready(false);
-      loaded(false);
+      receive?.('');
       resolve();
     });
   });
@@ -87,20 +109,39 @@ function start(image: string, memory: number, signal: AbortSignal) {
   child.stdin.on('error', failed);
   child.stdout.on('error', failed);
   let init = false;
+  let started = false;
+  let buffered = '';
   child.stdout.on('data', (data: Buffer) => {
-    const message = data.toString('latin1');
-    if (message === 'I' && !init) {
+    // At most one outstanding request. Docker can fragment a digest.
+    buffered += data.toString('latin1');
+    if (buffered.length > 65) return failed();
+    if (!buffered.endsWith('\n')) return;
+    const message = buffered.slice(0, -1);
+    buffered = '';
+    if (message === 'I' && !init && !started) {
       init = true;
       void initializeVolume(name, signal, '/fwa-base').then(() => child.stdin.write('CHECK\n'), failed);
-    } else if (message === 'Y') ready(true);
-    else if (message === 'S') loaded(true);
-    else failed();
+    } else if (message === 'Y' && !started) {
+      started = true;
+      ready(true);
+    } else if (receive) {
+      receive(message);
+      receive = undefined;
+    } else failed();
   });
   const send: WriteInput = chunk => new Promise((resolve, reject) => {
     child.stdin.write(chunk, error => error ? reject(new LoaderClosed()) : resolve());
   });
   return {
-    name, close, writable, complete, send,
+    name, close, writable,
+    async exchange(write: (send: WriteInput) => Promise<void>) {
+      if (!alive || closing || receive) throw new LoaderClosed();
+      const reply = new Promise<string>(resolve => { receive = resolve; });
+      await write(send);
+      const message = await reply;
+      if (!message) throw new LoaderClosed();
+      return message;
+    },
     usable: () => alive && !closing && performance.now() < expires,
     idle() {
       // An idle helper must not keep CLI processes running. On host
@@ -136,30 +177,45 @@ export class CheckoutCache {
   async prepare(image: string, snapshot: Checkout, memory: number, signal: AbortSignal): Promise<CacheLease | undefined> {
     clearTimeout(this.timer);
     const candidates = [...snapshot.visible].filter(([, info]) => info.kind === 'File' && info.size >= MIN_FILE);
-    if (this.holder?.usable() && candidates.length === this.files.size && compatible(this.files, snapshot.visible)) {
-      return { name: this.holder.name, files: this.files, savedBytes: candidates.reduce((sum, [, info]) => sum + info.size, 0) };
-    }
-    await this.close();
+    // Never recycle a slot for another path. A narrowed scope or a
+    // different set of large files retires the entire mounted volume.
+    if (!this.holder?.usable() || candidates.length !== this.files.size ||
+        candidates.some(([path]) => !this.files.has(path))) await this.close();
     signal.throwIfAborted();
     if (!candidates.length) return undefined;
-    const holder = this.holder = start(image, memory, signal);
+    const holder = this.holder ??= start(image, memory, signal);
     const cancel = () => { void holder.close(); };
     signal.addEventListener('abort', cancel, { once: true });
     let keep = false;
     try {
       if (!await holder.writable) return undefined;
+      let savedBytes = 0;
+      const next = new Map<WorkspacePath, CachedFile>();
       for (const [path, info] of candidates) {
         signal.throwIfAborted();
         if (info.content.kind !== 'FileContent') throw new Error('invalid checkout file');
-        await holder.send(info.size + '\n');
+        const prior = this.files.get(path);
+        if (prior && prior.hash === info.content.hash && prior.size === info.size) {
+          next.set(path, prior);
+          savedBytes += info.size;
+          continue;
+        }
+        // A peer changed this file. Reload just this slot with the same
+        // checked range reads as a cold checkout.
+        const slot = prior?.slot ?? next.size;
         const blocks: string[] = [];
-        const digest = await snapshot.sendFile(path, info, holder.send, blocks);
-        this.files.set(path, { slot: this.files.size, size: info.size, hash: info.content.hash, digest, blocks });
+        let digest = '';
+        const reply = await holder.exchange(async send => {
+          await send(`LOAD ${slot} ${info.size}\n`);
+          digest = await snapshot.sendFile(path, info, send, blocks);
+        });
+        if (reply !== 'S') return undefined;
+        next.set(path, { slot, size: info.size, hash: info.content.hash, digest, blocks });
       }
-      await holder.send('END\n');
-      if (!await holder.complete || !holder.usable()) return undefined;
+      if (!holder.usable() || !compatible(next, snapshot.visible)) return undefined;
+      this.files = next;
       keep = true;
-      return { name: holder.name, files: this.files, savedBytes: 0 };
+      return { name: holder.name, files: next, savedBytes };
     } catch (error) {
       // A broken Docker pipe is optional. A failed workspace read is not.
       if (error instanceof LoaderClosed && !signal.aborted) return undefined;
@@ -167,6 +223,49 @@ export class CheckoutCache {
     } finally {
       signal.removeEventListener('abort', cancel);
       if (!keep) await this.close();
+    }
+  }
+
+  // Called only after the command container has exited and the workspace
+  // has published the exact staged writes. Failure cannot undo that commit.
+  async refresh(root: WorkspacePath, changes: readonly FileChange[], files: ReadonlyMap<WorkspacePath, File | null>,
+    source: Source, signal: AbortSignal): Promise<void> {
+    const holder = this.holder;
+    if (!holder?.usable() || !changes.length) return;
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(2000)]);
+    const cancel = () => { void holder.close(); };
+    deadline.addEventListener('abort', cancel, { once: true });
+    try {
+      const next = new Map(this.files);
+      for (const change of changes) {
+        const { path } = change;
+        const prior = next.get(path);
+        const file = files.get(path);
+        if (!prior || change.kind !== 'Modified' || change.before !== prior.hash ||
+            file?.kind !== 'Ranges' || file.size < MIN_FILE || !file.reused) continue;
+        deadline.throwIfAborted();
+        const blocks = prior.blocks.slice(0, Math.ceil(file.size / PIECE));
+        const prefix = Buffer.from(path.slice(root.length + 1) + '\0').toString('base64');
+        const digest = await holder.exchange(async send => {
+          await send(`PATCH ${prior.slot} ${file.size} ${prefix} ${prior.digest}\n`);
+          for (const part of file.changed) {
+            deadline.throwIfAborted();
+            const index = part.destination / PIECE;
+            blocks[index] = part.digest;
+            await send(`${index} ${part.size} ${part.digest}\n`);
+            await send(source.read(part.offset, part.size));
+          }
+          await send('END\n');
+        });
+        if (digest !== file.claimedDigest) throw new LoaderClosed();
+        next.set(path, { slot: prior.slot, size: file.size, hash: change.after, digest, blocks });
+      }
+      // Never publish a partial manifest, including during shutdown.
+      if (holder === this.holder && holder.usable()) this.files = next;
+    } catch {
+      await this.close();
+    } finally {
+      deadline.removeEventListener('abort', cancel);
     }
   }
 }

@@ -90,7 +90,16 @@ def safeDestination (rows : List ExportRow) : Prop :=
 -- One row per mounted slot, even if its path has disappeared.
 -- Version IDs stand for (length, content hash). Absent, hidden and
 -- non-file paths have no readable version.
-abbrev Slot := Nat × Option Nat
+-- Each row carries the declared slot number, stored version and
+-- optional visible version. The list position is independent of the slot.
+abbrev Slot := Nat × Nat × Option Nat
 
-def safeMount (rows : List Slot) : Prop :=
-  ∀ r ∈ rows, r.2 = some r.1
+def slotAt : List Slot → Nat → Option Slot
+  | [], _ => none
+  | r :: _, 0 => some r
+  | _ :: rest, n + 1 => slotAt rest n
+
+def safeFrom (start : Nat) (rows : List Slot) : Prop :=
+  ∀ i r, slotAt rows i = some r → r.1 = start + i ∧ r.2.2 = some r.2.1
+
+def safeMount (rows : List Slot) : Prop := safeFrom 0 rows
