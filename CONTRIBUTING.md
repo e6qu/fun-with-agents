@@ -239,8 +239,8 @@ that never enables expiry cannot exhibit a late reply. These need independent ch
 
 [check-lean.ts](scripts/formal/check-lean.ts) builds the contract first in a fresh directory.
 It contains the event semantics and the expected outcome of a message sequence. It cannot
-call the candidate scan or message transition. The six proof modules import that contract.
-The audit imports the proofs and requires all eight results at fixed types without additional
+call the candidate scan or message transition. The seven proof modules import that contract.
+The audit imports the proofs and requires all nine results at fixed types without additional
 hypotheses. Lean checks the proofs and reports the transitive dependencies of the required
 results with [`#print axioms`](https://lean-lang.org/doc/reference/latest/Axioms).
 
@@ -633,10 +633,38 @@ The large-file Docker test writes 18 MiB plus a short suffix in a container
 limited to 16 MiB. It compares binary checksums across two containers,
 instruments range reads and uploads, and checks that an unchanged file
 adds no bytes to the second publication. Both directions use 256 KiB
-workspace requests. Docker itself still receives a full filtered tree.
-The Node diagnostics channel `fwa.docker.transfer` reports `responseBytes`
-for the result stream after its header and `reusedBytes` for file data
-represented by references. It carries no paths, contents or digests.
+workspace requests. The Node diagnostics channel `fwa.docker.transfer`
+reports `responseBytes` for the result stream after its header, `reusedBytes`
+for returned references and `cachedBytes` for input reads avoided by
+reusing a warm volume. It carries no paths, contents or digests.
+
+For large inputs, [the loader](packages/hosts/host-node/src/sandbox/environment/checkout-cache.ts)
+and the launcher share [container settings and the bounded reader](packages/hosts/host-node/src/sandbox/environment/docker-process.ts).
+The loader writes numeric slots. Records `C` and `Y` select a slot for a
+regular or executable file. Verify the copied size and path-bound digest
+before `PREPARED`. The host persists the execution marker before sending
+`RUN`. Keep fallback to ordinary streaming strictly before that boundary.
+The Docker test injects an absent volume source and a wrong digest, checks
+the streamed result and retries the same execution ID to verify refusal.
+
+**Whole-volume access.** An agent can read every mounted slot, even one
+the bridge never copies. [The contract](scripts/formal/Contract.lean)
+requires a readable version equal to the stored version at every slot's
+original path. [Cache.lean](scripts/formal/Cache.lean) proves both directions
+of the recursive decision for lists of any length with no premises or
+axioms. [The fixture](scripts/formal/environment/cache.ts) assigns version
+numbers independently of the TypeScript `compatible` guard. It runs that
+guard on all 49 pairs of unchanged, mode-only, hidden, moved, directory,
+resized and replaced entries. [The audit](scripts/formal/check-lean.ts)
+compares each decision with Lean and checks the four permitted pairs.
+
+When adding a version field, update the contract, the fixture's independent
+version mapping and the guard together. The abstraction assumes complete
+slot enumeration, accurate policy filtering, normalized paths and faithful
+version IDs for size and content hash. Missing or unreadable files have no
+version. Mode travels separately. The proof covers compatibility only.
+It does not prove hash properties, Docker isolation, expiration, the
+dispatch protocol or equivalence of the full TypeScript implementation.
 
 When changing the return format, keep the launcher and decoder in sync.
 For each file at least 256 KiB, checkout records SHA-256 over the UTF-8

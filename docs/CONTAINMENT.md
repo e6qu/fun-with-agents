@@ -198,9 +198,21 @@ checkout. All agent commands run as UID and GID 65534. Docker removes
 the volume with the disposable container. Only `/tmp` uses
 [tmpfs](https://docs.docker.com/engine/storage/tmpfs/) for program scratch.
 
+For large files a second offline container holds one anonymous volume
+at `/fwa-base`. It uses the same pinned image, user, network and capability
+restrictions, including the fixed volume setup above for `/fwa-base`.
+The loader receives sizes and bytes only. It assigns numeric file names
+and never runs an agent command. The command container can read the entire
+[shared volume](https://docs.docker.com/reference/cli/docker/container/run/#mount-volumes-from-container---volumes-from).
+Before attaching it the host checks every slot against the current filtered
+tree, including the path, size and content hash. The bridge checks for a
+read-only mount and verifies the path and bytes of each copy before `RUN`.
+The trusted engine must isolate volumes and enforce read-only mounts.
+The loader exits on stdin closure and has an independent five-minute timeout.
+
 Set a disk quota on the dedicated engine. The file size limit and the
 publication limits do not bound aggregate temporary disk use during a command.
-The engine volume and unlinked response file in the private session directory
+The engine volumes and unlinked response file in the private session directory
 can contain readable project data. Use encrypted storage where required.
 Removal does not guarantee secure erasure.
 

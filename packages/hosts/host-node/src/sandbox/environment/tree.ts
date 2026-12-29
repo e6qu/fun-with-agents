@@ -13,7 +13,16 @@ const MAX_BYTES = 256 * 1024 * 1024;
 export const MAX_TRANSFER = MAX_BYTES + 32 * 1024 * 1024;
 export const PIECE = 256 * 1024;
 export class OutputLimit extends Error {}
-type Visible = EntryInfo & { digest?: string };
+export type Visible = EntryInfo & { digest?: string };
+
+export type Checkout = Awaited<ReturnType<typeof checkout>>;
+export type WriteInput = (data: string | Uint8Array) => Promise<void>;
+export interface CachedFile {
+  readonly slot: number;
+  readonly hash: string;
+  readonly size: number;
+  readonly digest: string;
+}
 
 // Match the bridge's SHA-256 over relative path, NUL and file bytes.
 // Binding the path means a rename or copy always supplies its own bytes.
@@ -45,7 +54,23 @@ export async function checkout(client: RealmClient, request: ExecRequest, root: 
     if (transfer > MAX_TRANSFER) throw new Error('Docker checkout exceeds transfer limit');
     visible.set(path, { ...info });
   }
-  async function send(write: (data: string | Uint8Array) => Promise<void>) {
+  async function sendFile(path: WorkspacePath, info: Visible, write: WriteInput) {
+    const digest = fingerprint(root, path);
+    for (let offset = 0; offset < info.size; offset += PIECE) {
+      signal.throwIfAborted();
+      const length = Math.min(PIECE, info.size - offset);
+      const read = await client.fs({ kind: 'Read', layer, path, range: { kind: 'Bytes', offset, length } });
+      if (read.kind !== 'ReadDone' || read.content.bytes.length !== length || info.content.kind !== 'FileContent' ||
+          read.info.content.kind !== 'FileContent' || info.content.hash !== read.info.content.hash ||
+          read.info.mode !== info.mode || read.info.size !== info.size || read.info.path !== path) {
+        throw new Error('workspace changed during checkout, retry the command');
+      }
+      digest.update(read.content.bytes);
+      await write(read.content.bytes);
+    }
+    return digest.digest('hex');
+  }
+  async function send(write: WriteInput, cached?: ReadonlyMap<WorkspacePath, CachedFile>) {
     for (const [path, info] of visible) {
       signal.throwIfAborted();
       const name = Buffer.from(path.slice(root.length + 1)).toString('base64');
@@ -53,26 +78,19 @@ export async function checkout(client: RealmClient, request: ExecRequest, root: 
         await write(`D ${name}\n`);
         continue;
       }
-      await write(`${info.mode & 0o111 ? 'X' : 'F'} ${name} ${info.size}\n`);
-      const digest = fingerprint(root, path);
-      for (let offset = 0; offset < info.size; offset += PIECE) {
-        signal.throwIfAborted();
-        const length = Math.min(PIECE, info.size - offset);
-        const read = await client.fs({ kind: 'Read', layer, path, range: { kind: 'Bytes', offset, length } });
-        if (read.kind !== 'ReadDone' || read.content.bytes.length !== length || info.content.kind !== 'FileContent' ||
-            read.info.content.kind !== 'FileContent' || info.content.hash !== read.info.content.hash ||
-            read.info.mode !== info.mode || read.info.size !== info.size || read.info.path !== path) {
-          throw new Error('workspace changed during checkout, retry the command');
-        }
-        digest.update(read.content.bytes);
-        await write(read.content.bytes);
+      const hit = cached?.get(path);
+      if (hit) {
+        info.digest = hit.digest;
+        await write(`${info.mode & 0o111 ? 'Y' : 'C'} ${name} ${info.size} ${hit.slot} ${hit.digest}\n`);
+        continue;
       }
-      info.digest = digest.digest('hex');
+      await write(`${info.mode & 0o111 ? 'X' : 'F'} ${name} ${info.size}\n`);
+      info.digest = await sendFile(path, info, write);
       if (info.size >= PIECE) await write(info.digest + '\n');
     }
     await write('END\n');
   }
-  return { before: list.entries, visible, send };
+  return { before: list.entries, visible, send, sendFile };
 }
 
 interface Source {

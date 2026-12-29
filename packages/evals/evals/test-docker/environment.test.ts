@@ -1,4 +1,5 @@
 // Real Docker-compatible engine and native shell. The model stays offline.
+import { CheckoutCache } from '../../../hosts/host-node/src/sandbox/environment/checkout-cache.ts';
 import { programEgress } from '../test/program-egress.ts';
 import assert from 'node:assert/strict';
 import { channel } from 'node:diagnostics_channel';
@@ -194,16 +195,31 @@ test('Docker program uses a proxy-bound password without seeing it', () => progr
 test('Docker program uses a proxy-bound API key without seeing it', () => programEgress(image, false));
 
 test('Docker round trips a workspace larger than container memory using bounded reads and uploads', async t => {
-  const transfers: Array<{ responseBytes: number; reusedBytes: number }> = [];
+  const transfers: Array<{ responseBytes: number; reusedBytes: number; cachedBytes: number }> = [];
   const traffic = channel('fwa.docker.transfer');
   const collect = (event: unknown) => {
-    if (event && typeof event === 'object' && 'responseBytes' in event && 'reusedBytes' in event &&
-        typeof event.responseBytes === 'number' && typeof event.reusedBytes === 'number') {
-      transfers.push({ responseBytes: event.responseBytes, reusedBytes: event.reusedBytes });
+    if (event && typeof event === 'object' && 'responseBytes' in event && 'reusedBytes' in event && 'cachedBytes' in event &&
+        typeof event.responseBytes === 'number' && typeof event.reusedBytes === 'number' && typeof event.cachedBytes === 'number') {
+      transfers.push({ responseBytes: event.responseBytes, reusedBytes: event.reusedBytes, cachedBytes: event.cachedBytes });
     }
   };
   traffic.subscribe(collect);
   t.after(() => { traffic.unsubscribe(collect); });
+  const prepare = CheckoutCache.prototype.prepare;
+  const helpers = new Set<string>();
+  let fault = '';
+  t.mock.method(CheckoutCache.prototype, 'prepare', async function (this: CheckoutCache, ...args: Parameters<typeof prepare>) {
+    const lease = await prepare.apply(this, args);
+    if (!lease) return;
+    helpers.add(lease.name);
+    if (fault === 'missing') return { ...lease, name: lease.name + '-absent' };
+    if (fault === 'corrupt') {
+      const files = new Map(lease.files);
+      for (const [path, file] of files) files.set(path, { ...file, digest: '0'.repeat(64) });
+      return { ...lease, files };
+    }
+    return lease;
+  });
   const directory = tempDirectory('native-large');
   const opened = await openNodeSession({
     host, directory, session: 'large', configText, environment: {}, fetch: offline,
@@ -220,11 +236,11 @@ test('Docker round trips a workspace larger than container memory using bounded 
     const outputBytes = 1024;
     const hostCalls = 0;
     assert.ok(WorkspacePath.is(cwd) && Millis.is(time) && Count.is(memoryBytes) && Count.is(hostCalls) && Count.is(wallMs) && Count.is(outputBytes));
-    const run = (execution: string, command: string) => {
+    const run = (execution: string, command: string, readable: WorkspacePath[] = [cwd]) => {
       assert.ok(ExecutionId.is(execution));
       return workspace.exec({
         layer, execution, cwd, program: { kind: 'Shell', command }, seed: { time, random: 1 },
-        limits: { wallMs, outputBytes, memoryBytes, hostCalls }, access: { readable: [cwd], writable: [cwd], protected: [] },
+        limits: { wallMs, outputBytes, memoryBytes, hostCalls }, access: { readable, writable: [cwd], protected: [] },
       }, () => assert.fail('unexpected host call'));
     };
     const stats = { read: 0, uploaded: 0, maxRead: 0, maxUpload: 0 };
@@ -257,7 +273,7 @@ test('Docker round trips a workspace larger than container memory using bounded 
     assert.deepEqual(verify.end, { kind: 'Exited', code: 0 });
     assert.deepEqual(verify.stdout, created.stdout);
     assert.deepEqual(stats, { read: size, uploaded: size + 2, maxRead: 262144, maxUpload: 262144 });
-    const mode = await run('large-chmod', 'chmod +x data');
+    const mode = await run('large-chmod', 'test -f /fwa-base/0 || exit 33; if (echo unwanted > /fwa-base/0) 2>/dev/null; then exit 34; fi; chmod +x data');
     assert.deepEqual(mode.end, { kind: 'Exited', code: 0 });
     assert.equal(stats.uploaded, size + 2);
     const changed = await run('large-overwrite', 'set -e; test -x data; printf N > data; sha256sum data');
@@ -270,6 +286,54 @@ test('Docker round trips a workspace larger than container memory using bounded 
       assert.ok(transfer.responseBytes < 1024);
     }
     assert.equal(transfers[3]!.reusedBytes, 0);
+    assert.equal(stats.read, size + 4);
+    assert.deepEqual(transfers.map(t => t.cachedBytes), [0, 0, size, size]);
     console.log('Docker workspace transfer', stats, transfers);
+
+    const data = '/workspace/data';
+    const result = '/workspace/result';
+    assert.ok(WorkspacePath.is(data) && WorkspacePath.is(result));
+    const replace = async (value: string) => {
+      const file = textPayload(value.repeat(4 * 1024 * 1024));
+      const saved = await fs({ kind: 'Write', layer, path: data, mode: 'Overwrite', protected: [], guard: { kind: 'Unguarded' }, content: file });
+      assert.equal(saved.kind, 'Written');
+    };
+    // Same path and length with a different version invalidates the base.
+    await replace('a');
+    const before = await run('cache-seed', 'test -x data && sha256sum data');
+    assert.deepEqual(before.end, { kind: 'Exited', code: 0 });
+    await replace('b');
+    const fresh = await run('cache-changed', 'test -x data && sha256sum data');
+    assert.deepEqual(fresh.end, { kind: 'Exited', code: 0 });
+    assert.notDeepEqual(before.stdout, fresh.stdout);
+    assert.equal(transfers.at(-1)?.cachedBytes, 0);
+    // Never attach a volume containing a file hidden by the new role.
+    const hidden = await run('cache-hidden', 'test -f result && test ! -e data && test ! -e /fwa-base/0', [result]);
+    assert.deepEqual(hidden.end, { kind: 'Exited', code: 0 });
+    assert.equal(transfers.at(-1)?.cachedBytes, 0);
+    const again = await run('cache-reopen', 'sha256sum data');
+    assert.deepEqual(again.stdout, fresh.stdout);
+    assert.equal(transfers.at(-1)?.cachedBytes, 0);
+    const discarded = await run('cache-fail', 'printf rejected > data; ln -s data link');
+    assert.equal(discarded.end.kind, 'Killed');
+    const duplicate = await run('cache-fail', 'echo duplicate');
+    assert.ok(duplicate.end.kind === 'Killed' && /unknown/.test(duplicate.end.detail));
+    const intact = await run('cache-verify', 'test ! -e link && sha256sum data');
+    assert.deepEqual(intact.stdout, fresh.stdout);
+    assert.equal(transfers.at(-1)?.cachedBytes, 4 * 1024 * 1024);
+    for (const injected of ['missing', 'corrupt']) {
+      fault = injected;
+      const execution = 'recover-' + fault;
+      const recovered = await run(execution, 'test ! -e /fwa-base/0 && sha256sum data');
+      assert.deepEqual(recovered.end, { kind: 'Exited', code: 0 });
+      assert.deepEqual(recovered.stdout, fresh.stdout);
+      assert.equal(transfers.at(-1)?.cachedBytes, 0);
+      assert.equal((await run(execution, 'echo duplicate')).end.kind, 'Killed');
+    }
+    fault = '';
+    const rebuilt = await run('rebuilt', 'test -f /fwa-base/0 && sha256sum data');
+    assert.deepEqual(rebuilt.stdout, fresh.stdout);
   } finally { await workspace.terminate(); }
+  const remaining = execFileSync('docker', ['ps', '-a', '--filter', 'name=fwa-base-', '--format', '{{.Names}}'], { encoding: 'utf8' });
+  assert.deepEqual(remaining.split('\n').filter(name => helpers.has(name)), []);
 });

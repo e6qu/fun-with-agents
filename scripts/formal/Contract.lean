@@ -86,3 +86,11 @@ abbrev ExportRow := Nat × Nat × Nat
 
 def safeDestination (rows : List ExportRow) : Prop :=
   ∀ r ∈ rows, r.2.1 = r.1 ∨ r.2.1 = r.2.2
+
+-- One row per mounted slot, even if its path has disappeared.
+-- Version IDs stand for (length, content hash). Absent, hidden and
+-- non-file paths have no readable version.
+abbrev Slot := Nat × Option Nat
+
+def safeMount (rows : List Slot) : Prop :=
+  ∀ r ∈ rows, r.2 = some r.1

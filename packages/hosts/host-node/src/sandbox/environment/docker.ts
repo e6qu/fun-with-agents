@@ -3,7 +3,9 @@
 import { execFile, spawn } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
 import { randomUUID } from 'node:crypto';
-import process from 'node:process';
+import { clientEnv, initializeVolume, readFileScript, runArgs } from './docker-process.ts';
+import { CheckoutCache } from './checkout-cache.ts';
+import type { CacheLease } from './checkout-cache.ts';
 import { promisify } from 'node:util';
 import { WorkspacePath, describeFsError, jsonPayload, none } from '@fwa/core';
 import type { ExecRequest, HostCallResult, ProcessEnd } from '@fwa/core';
@@ -12,11 +14,6 @@ import type { ShellEnvironment } from '@fwa/runtime';
 import { checkout, editsFor, MAX_TRANSFER, OutputLimit, PIECE, publish, resultSpool, unpack } from './tree.ts';
 
 const transfer = channel('fwa.docker.transfer');
-
-function clientEnv() {
-  const { PATH, HOME, DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG, XDG_RUNTIME_DIR } = process.env;
-  return { PATH, HOME, DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG, XDG_RUNTIME_DIR };
-}
 
 export async function inspectImage(image: string): Promise<string> {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9:_.@/-]{0,511}$/.test(image)) throw new Error('invalid Docker image name');
@@ -36,7 +33,18 @@ export async function inspectImage(image: string): Promise<string> {
 // as one argument to the container shell. Preserve trailing newlines in names.
 // Refuse links and special files. No output is extracted onto the host.
 const bridge = String.raw`set -eu
+${readFileScript}
 cd /workspace
+if [ "$3" = cache ]; then
+  # The host asks for a read-only mount. Check it before copying or running.
+  readonly_base=no
+  while read -r id parent device root mount flags rest; do
+    if [ "$mount" = /fwa-base ]; then
+      case "$flags" in ro|ro,*) readonly_base=yes ;; esac
+    fi
+  done < /proc/self/mountinfo
+  [ "$readonly_base" = yes ] || exit 76
+fi
 if [ ! -w . ]; then
   printf 'INIT\n'
   IFS= read -r setup
@@ -45,25 +53,19 @@ fi
 logs=$(mktemp -d /tmp/fwa.XXXXXXXX)
 export FWA_PIPE="$logs"
 printf 'READY\n'
-while IFS=' ' read -r kind encoded data; do
+while IFS=' ' read -r kind encoded data slot digest; do
   [ "$kind" != END ] || break
   name=$(printf '%s' "$encoded" | base64 -d && printf .)
   name="./${'$'}{name%.}"
   case "$kind" in
     D) mkdir "$name" ;;
-    F|X) # BusyBox head can consume the next header when reading a pipe.
-         blocks=$((data / 65536))
-         tail=$((data % 65536))
-         {
-           # Drain dirty pages periodically, even under a small memory limit.
-           while [ "$blocks" -ge 64 ]; do
-             dd bs=65536 count=64 iflag=fullblock conv=fsync status=none
-             blocks=$((blocks - 64))
-           done
-           if [ "$blocks" -gt 0 ]; then dd bs=65536 count="$blocks" iflag=fullblock status=none; fi
-           if [ "$tail" -gt 0 ]; then dd bs="$tail" count=1 iflag=fullblock status=none; fi
-         } > "$name"
-         [ "$(wc -c < "$name")" -eq "$data" ]
+    C|Y) [ "$(wc -c < "/fwa-base/$slot")" -eq "$data" ] || exit 76
+         read_file "$data" "$name" < "/fwa-base/$slot"
+         sum=$({ printf '%s\000' "${'$'}{name#./}"; cat "$name"; } | sha256sum)
+         [ "${'$'}{sum%% *}" = "$digest" ] || exit 76
+         : > "$logs/seen-$digest"
+         if [ "$kind" = Y ]; then chmod +x "$name"; fi ;;
+    F|X) read_file "$data" "$name"
          if [ "$data" -ge ${PIECE} ]; then
            IFS= read -r digest
            : > "$logs/seen-$digest"
@@ -92,6 +94,10 @@ printf '%s' "$data" | base64 -d
 exit "$status"
 FETCH
 chmod +x "$logs/fwa-fetch"
+# No program or host call can start until checkout is complete.
+printf 'PREPARED\n'
+IFS= read -r action
+[ "$action" = RUN ] || exit 75
 # Keep the command's streams separate from proxy traffic. The helper
 # submits one web_fetch input at a time and only receives a tool result.
 exec 3<> "$logs/request"
@@ -143,40 +149,30 @@ find . -mindepth 1 -exec /bin/sh -ec '
 ' sh {} +
 printf 'END\0'`;
 
-// On Linux the new volume can be owned by root. Only its owner can
-// change the mode with all capabilities dropped. Run this fixed command
-// before sending any files, while the unprivileged bridge waits for CHECK.
-async function initializeVolume(name: string, signal: AbortSignal): Promise<void> {
-  await promisify(execFile)('docker', ['exec', '--user=0:0', name, 'chmod', '1777', '/workspace'],
-    { signal, timeout: 5000, env: clientEnv() });
-}
+class CacheUnavailable extends Error {}
 
 function launch(image: string, request: ExecRequest, command: string, snapshot: Awaited<ReturnType<typeof checkout>>,
-  spool: ReturnType<typeof resultSpool>, signal: AbortSignal,
+  spool: ReturnType<typeof resultSpool>, signal: AbortSignal, cache: CacheLease | undefined, dispatch: () => void,
   fetchTool: (args: string, done: (reply: HostCallResult) => void) => void): Promise<void> {
   const name = 'fwa-' + randomUUID();
   const { wallMs, memoryBytes } = request.limits;
-  if (memoryBytes < 6 * 1024 * 1024) throw new Error('Docker requires at least 6 MiB of program memory');
-  // Docker CLI proxy defaults can include credentials. Explicit empty
-  // values override both upper and lower case configuration defaults.
-  const proxy = ['HTTP_PROXY', 'HTTPS_PROXY', 'FTP_PROXY', 'NO_PROXY', 'ALL_PROXY']
-    .flatMap(key => ['--env=' + key + '=', '--env=' + key.toLowerCase() + '=']);
-  const args = ['run', '--name', name, '--rm', '-i', '--pull=never', '--network=none', '--no-healthcheck', '--read-only',
-    '--user=65534:65534', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pids-limit=128',
-    '--memory=' + memoryBytes, '--memory-swap=' + memoryBytes, '--cpus=1', '--env=HOME=/tmp', ...proxy,
-    '--mount=type=volume,destination=/workspace,volume-nocopy', '--log-driver=none', '--ulimit=fsize=268435456:268435456',
+  const args = [...runArgs(name, memoryBytes, '/workspace'),
+    ...(cache ? ['--volumes-from=' + cache.name + ':ro'] : []),
     '--tmpfs=/tmp:rw,nosuid,nodev,exec,size=64m,mode=1777',
     '--workdir=/workspace', '--entrypoint=timeout', image, '-k', '2', String(Math.ceil(wallMs / 1000) + 2),
-    '/bin/sh', '-c', bridge, 'fwa', request.cwd, command];
+    '/bin/sh', '-c', bridge, 'fwa', request.cwd, command, cache ? 'cache' : 'stream'];
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn('docker', args, { env: clientEnv(), stdio: 'pipe' });
+    let closed = false;
     let initializing = false;
     let ready = false;
+    let dispatched = false;
     let size = 0;
     let diagnostic = '';
     let failure: Error | undefined;
     const stop = () => {
+      if (closed) return;
       child.kill('SIGKILL');
       // Stop only this run. The independent timeout inside the container
       // bounds its lifetime even if the agent or the Docker client dies.
@@ -187,14 +183,18 @@ function launch(image: string, request: ExecRequest, command: string, snapshot: 
     let header = '';
     let finished = false;
     let pending = false;
+    let sending: Promise<void> | undefined;
     const fail = (error: unknown) => {
       if (failure || signal.aborted) return;
       failure = error instanceof Error ? error : new Error('invalid Docker request');
       stop();
     };
-    child.stdin.on('error', fail);
+    // The bridge may reject a slot before we finish streaming the rest
+    // of the tree. Treat a broken pipe as a miss only during setup.
+    const pipeFailure = (error: Error) => cache && !dispatched ? new CacheUnavailable() : error;
+    child.stdin.on('error', error => fail(pipeFailure(error)));
     const write = (chunk: string | Uint8Array) => new Promise<void>((done, failed) => {
-      child.stdin.write(chunk, error => error ? failed(error) : done());
+      child.stdin.write(chunk, error => error ? failed(pipeFailure(error)) : done());
     });
     child.stdout.on('data', (chunk: Buffer) => {
       if (failure || signal.aborted) return;
@@ -212,14 +212,22 @@ function launch(image: string, request: ExecRequest, command: string, snapshot: 
           if (header === 'INIT' && !initializing) {
             initializing = true;
             header = '';
-            void initializeVolume(name, signal).then(() => write('CHECK\n')).catch(fail);
+            void initializeVolume(name, signal, '/workspace').then(() => write('CHECK\n')).catch(fail);
             return;
           }
           if (header !== 'READY') throw new Error('Docker volume setup failed');
           header = '';
           pending = true;
           ready = true;
-          void snapshot.send(write).then(() => { pending = false; }, fail);
+          sending = snapshot.send(write, cache?.files).then(() => { pending = false; }, fail);
+          return;
+        }
+        if (!dispatched) {
+          if (header !== 'PREPARED' || end + 1 !== chunk.length) throw new Error('incomplete Docker checkout');
+          header = '';
+          dispatch();
+          dispatched = true;
+          child.stdin.write('RUN\n');
           return;
         }
         if (header === 'RESULT') {
@@ -246,9 +254,15 @@ function launch(image: string, request: ExecRequest, command: string, snapshot: 
     child.stderr.on('data', (chunk: Buffer) => {
       if (diagnostic.length < 2048) diagnostic += chunk.toString('utf8').slice(0, 2048);
     });
-    child.once('close', code => {
+    child.once('close', async code => {
+      closed = true;
       signal.removeEventListener('abort', stop);
+      // A stale slot can fail while records are still in flight. Settle
+      // the first sender before using the same snapshot for a plain copy.
+      await sending;
       if (signal.aborted) reject(new Error('Docker command stopped'));
+      else if (cache && !dispatched && (failure instanceof CacheUnavailable || code === 76 ||
+          (!ready && (code === 125 || code === 1)))) reject(new CacheUnavailable());
       else if (code !== 0 || failure) reject(new Error(`Docker environment failed (${code}): ${diagnostic || failure?.message || 'check image tools, limits and unsupported files'}`));
       else if (!finished) reject(new Error('missing Docker response'));
       else resolve();
@@ -264,6 +278,7 @@ export function dockerShell(image: string, root: WorkspacePath, store: Store, di
   if (root !== '/workspace') throw new Error('Docker environments require workingDirectory /workspace');
   const runs = new Map<string, AbortController>();
   const calls = new Map<string, { index: number; reply: (result: HostCallResult) => void }>();
+  const checkoutCache = new CheckoutCache();
   let queue = Promise.resolve();
   return {
     answer(execution, index, result) {
@@ -276,7 +291,7 @@ export function dockerShell(image: string, root: WorkspacePath, store: Store, di
       return true;
     },
     cancel: id => runs.get(id)?.abort(),
-    stop: () => { for (const controller of runs.values()) controller.abort(); },
+    stop: () => { for (const controller of runs.values()) controller.abort(); return checkoutCache.close(); },
     async run(client, request, onHostCall, watch) {
       const { execution, program, limits } = request;
       const key = 'docker-run:' + execution;
@@ -301,22 +316,32 @@ export function dockerShell(image: string, root: WorkspacePath, store: Store, di
         timer = setTimeout(() => { timedOut = true; controller.abort(); }, limits.wallMs);
         const snapshot = await checkout(client, request, root, signal);
         signal.throwIfAborted();
-        // D37 can replay the same execution. Native commands may append or
-        // compute nondeterministic results. Never launch them twice.
-        store.setValue(key, 'dispatched');
+        let cache = await checkoutCache.prepare(image, snapshot, limits.memoryBytes, signal);
+        signal.throwIfAborted();
+        // D37 can replay the same execution. Record dispatch before RUN,
+        // never retry a command that might have started.
+        const dispatch = () => store.setValue(key, 'dispatched');
         let next = 0;
-        spool = resultSpool(directory);
-        await launch(image, request, program.command, snapshot, spool, signal, (args, reply) => {
+        const response = spool = resultSpool(directory);
+        const startContainer = () => launch(image, request, program.command, snapshot, response, signal, cache, dispatch, (args, reply) => {
           if (next >= limits.hostCalls) throw new Error('Docker host call limit exceeded');
           const index = next++;
           calls.set(execution, { index, reply });
           onHostCall({ index, tool: 'web_fetch', args: jsonPayload(args) });
         });
+        try {
+          await startContainer();
+        } catch (error) {
+          if (!(error instanceof CacheUnavailable)) throw error;
+          await checkoutCache.close();
+          cache = undefined;
+          await startContainer();
+        }
         const result = unpack(spool, root, limits.outputBytes, snapshot.visible);
         if (transfer.hasSubscribers) {
           let reusedBytes = 0;
           for (const file of result.files.values()) if (file?.kind === 'Reuse') reusedBytes += file.size;
-          transfer.publish({ responseBytes: spool.length, reusedBytes });
+          transfer.publish({ responseBytes: spool.length, reusedBytes, cachedBytes: cache?.savedBytes ?? 0 });
         }
         const edits = editsFor(request, snapshot.visible, result.files, result.executables);
         signal.throwIfAborted();
@@ -332,6 +357,7 @@ export function dockerShell(image: string, root: WorkspacePath, store: Store, di
         return ended(timedOut ? { kind: 'LimitExceeded', limit: 'Time' } : { kind: 'Killed', detail:
           signal.aborted ? 'Docker command stopped' : error instanceof Error ? error.message : 'Docker command failed' });
       } finally {
+        checkoutCache.idle();
         clearTimeout(timer);
         calls.delete(execution);
         runs.delete(execution);
