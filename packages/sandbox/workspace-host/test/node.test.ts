@@ -2,7 +2,7 @@
 // a real process kill.
 
 import { DatabaseSync } from 'node:sqlite';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -200,6 +200,30 @@ test('a realm retires on a failed commit before another request can publish the 
   try {
     assert.equal(reader.prepare("SELECT COUNT(*) AS n FROM entries WHERE path='/file'").get()?.['n'], 0);
   } finally { reader.close(); }
+});
+
+test('K1: a replacement waits for the previous workspace connection to release its WAL lock', async () => {
+  const file = freshDatabase();
+  const writer = spawn(process.execPath, [join(import.meta.dirname, 'closing-writer.ts'), file],
+    { stdio: ['ignore', 'pipe', 'inherit'] });
+  const done = new Promise<void>((resolve, reject) => {
+    writer.once('error', reject);
+    writer.once('close', code => code === 0 ? resolve() : reject(new Error('writer failed: ' + code)));
+  });
+  let observed = false;
+  try {
+    for await (const chunk of writer.stdout) {
+      assert.equal(String(chunk), 'L');
+      const store = openNodeBlockStore(file);
+      try {
+        assert.deepEqual(store.prepare('SELECT v FROM t').all([]), [[1]]);
+        store.exec('INSERT INTO t VALUES (3)');
+        store.commit();
+        observed = true;
+      } finally { store.close(); }
+    }
+  } finally { await done; }
+  assert.ok(observed);
 });
 
 test('S4: a process killed with SIGKILL loses nothing it committed', () => {

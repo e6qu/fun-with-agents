@@ -677,7 +677,13 @@ concurrent edit between the command and publication.
 
 [Workspace tests](packages/sandbox/workspace-host/test/node.test.ts)
 check deduplication across a sealed snapshot, cache high water, incomplete
-uploads, interrupted cleanup and superseded batch IDs. The worker tests
+uploads, interrupted cleanup and superseded batch IDs. The restart test opens
+the store while a separate writer still holds an exclusive lock. On normal
+exit the realm closes the store before releasing ownership. After a kill
+[SQLite WAL cleanup](https://sqlite.org/wal.html#sometimes_queries_return_sqlite_busy_in_wal_mode)
+can overlap startup. The Node and Deno store installs a two-second
+[busy timeout](https://sqlite.org/c3ref/busy_timeout.html) before its first
+journal query. No transaction or command is replayed by this wait. The worker tests
 exercise [replication](packages/hosts/host-node/src/sandbox/fleet/worker.ts)
 with a disk backup and also close the link during transfer.
 

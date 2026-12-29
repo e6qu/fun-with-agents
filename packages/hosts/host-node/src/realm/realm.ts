@@ -81,8 +81,13 @@ async function main(runtime: RealmRuntime): Promise<void> {
   // Held until this process ends, however it ends: its starter ends a realm it finds still holding it (K1).
   const lock = holdRealmLock(options.database);
   if (!lock.ok) refuse(`another realm still holds the workspace database: ${lock.holder}`);
-  // The reference keeps the connection, and with it the lock, from being collected.
-  process.once('exit', () => lock.lock.close());
+  // On EOF, keep ownership through SQLite's final WAL cleanup. Recovery
+  // also works after SIGKILL, when no exit handler runs.
+  let store: ReturnType<typeof openNodeBlockStore> | undefined;
+  process.once('exit', () => {
+    store?.close();
+    lock.lock.close();
+  });
 
   // Its size, not its bytes: the database may be larger than memory, or than one read can hold.
   const file = lstatSync(options.database, { throwIfNoEntry: false });
@@ -92,8 +97,9 @@ async function main(runtime: RealmRuntime): Promise<void> {
   // Two conversations can start in the same millisecond on different workers.
   const generation = randomUUID();
   let counter = 0;
+  store = openNodeBlockStore(options.database);
   const fsOptions = {
-    store: openNodeBlockStore(options.database),
+    store,
     now,
     newLayerId: (): LayerId => {
       const text = `L${generation}-${(counter++).toString(36)}`;
