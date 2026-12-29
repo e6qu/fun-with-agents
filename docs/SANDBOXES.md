@@ -103,11 +103,26 @@ room for at least four maximum-size chunks. The cache limit covers workspace
 pages. Process memory, file metadata, tool output and SQLite have their own
 costs.
 
-The Docker shell streams the readable tree to a new disk volume per command.
-It uses the same durable copy-on-write store as Wasm. Switching images or
-reopening a session requires no conversion. Each command still sends the
-full visible checkout to Docker. Use the built-in shell for frequent small
-operations on a large tree.
+The Docker shell uses the same durable copy-on-write store as Wasm. Switching
+images or reopening a session requires no conversion. Every command gets
+a fresh writable volume with the readable tree.
+
+Within one open conversation, images with `sha256sum` can reuse files of
+at least 4 MiB. On the first checkout the host streams those files into a
+second disk volume. Later commands can copy them locally from `/fwa-base`
+instead of sending them over the workspace connection again. The base is
+read-only and contains numbered copies of readable files. A different set
+of large files or any change to their path, size or content invalidates
+the entire base. Executable status comes from the current checkout.
+The container verifies each copy before the command starts. If the mount
+is missing or verification fails, the host retries checkout once by
+streaming the files. A command that may have started is never retried.
+
+This saves transfer on repeated commands. Each checkout still copies and
+hashes the large files inside Docker. The first checkout also starts an
+offline loader with up to 16 MiB of additional memory. It stops on session
+shutdown, after 60 seconds idle or at its five-minute timeout. A new
+session reads from the workspace store.
 
 On return, an image with `sha256sum` can send a short reference for each
 unchanged file of at least 256 KiB. The host checks it against that path
@@ -139,8 +154,8 @@ even for a nonzero shell exit. Other permissions, environment variables,
 processes and `/tmp` are ephemeral. Remove symbolic links and special files
 before returning. The bridge limits a tree to 10,000 entries, 256 MiB of
 file contents and 288 MiB of transfer per direction. Session limits also apply.
-Budget for the checkout and build products on the daemon and one temporary
-response file in the session directory. The host checks complete file records
+Budget for the checkout, a second copy of cached files and build products
+on the daemon, plus one temporary response file in the session directory. The host checks complete file records
 and sends changes to the workspace in batches of at most 256 KiB. Only one
 upload can publish at a time. A new upload can supersede an unfinished one.
 Review the tree before rerunning a command whose upload was superseded.

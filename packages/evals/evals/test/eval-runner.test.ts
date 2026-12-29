@@ -276,6 +276,9 @@ test('17.2: a run whose process fails is recorded as failed, and the evaluation 
   assert.equal(crashed.outcome.kind, 'Failed');
   assert.equal(crashed.outcome.kind === 'Failed' && crashed.outcome.reasons[0].kind, 'RunFailed');
   assert.match(crashed.outcome.kind === 'Failed' && crashed.outcome.reasons[0].kind === 'RunFailed' ? crashed.outcome.reasons[0].detail : '', /the agent's process ended with exit code 1: .*starting file \/workspace\/a\/b\.txt/);
+  const copy = join(options.workDirectory, 'graded', 'cannot-start-baseline-1');
+  assert.ok(existsSync(join(copy, 'session.sqlite')));
+  assert.ok(existsSync(join(copy, 'workspace', 'workspace.sqlite')));
   assert.equal(crashed.spend, 0);
   assert.equal(solved.outcome.kind, 'Solved');
 });

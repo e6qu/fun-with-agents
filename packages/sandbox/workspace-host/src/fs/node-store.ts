@@ -23,11 +23,23 @@ function parseRow(row: unknown): SqlRow {
   throw new Error('SQLite returned a row that is not a list of text, number, blob and null values');
 }
 
-export function openNodeBlockStore(filePath: string): BlockStore {
+export function openNodeBlockStore(filePath: string): BlockStore & { readonly close: () => void } {
   if (filePath === '' || filePath === ':memory:' || filePath.startsWith('file:')) {
     throw new Error(`the workspace database must be a file path, not "${filePath}": there is no in-memory mode`);
   }
   const db = new DatabaseSync(filePath);
+  try {
+    // After SIGKILL the realm lock and the WAL locks can disappear at
+    // different times. Let SQLite wait for cleanup before reading schema.
+    db.exec('PRAGMA busy_timeout = 2000');
+    return { ...configure(db, filePath), close: () => db.close() };
+  } catch (cause) {
+    db.close();
+    throw cause;
+  }
+}
+
+function configure(db: DatabaseSync, filePath: string): BlockStore {
   const mode = parseRow(prepareArrays(db, 'PRAGMA journal_mode = WAL').get())[0];
   if (mode !== 'wal') throw new Error(`could not put ${filePath} in write-ahead-log mode (got ${String(mode)})`);
   db.exec('PRAGMA synchronous = FULL');

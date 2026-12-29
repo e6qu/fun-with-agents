@@ -4,6 +4,7 @@ import Prefix
 import Charge
 import Import
 import Export
+import Cache
 
 -- These signatures belong to the contract. No caller-supplied premise is available.
 set_option warningAsError true
@@ -41,6 +42,11 @@ theorem requiredExport (rows : List ExportRow) :
     canPublish rows = true ↔ safeDestination rows :=
   exportExact rows
 
+theorem requiredMount (rows : List Slot) :
+    canMount rows = true ↔ safeMount rows :=
+  mountExact rows
+
+#print axioms requiredMount
 #print axioms requiredExport
 #print axioms requiredPin
 #print axioms requiredPrefix
@@ -111,6 +117,15 @@ def checkExport (line : String) : IO Unit := do
     return (before, localFile, proposed)
   IO.println (canPublish rows)
 
+def checkMount (line : String) : IO Unit := do
+  let rows ← (line.splitOn ",").mapM fun tag => do
+    let [a, b] := tag.splitOn ":" | throw (IO.userError "bad slot")
+    let some stored := a.toNat? | throw (IO.userError "bad stored version")
+    if b == "-" then return (stored, none)
+    let some current := b.toNat? | throw (IO.userError "bad visible version")
+    return (stored, some current)
+  IO.println (canMount rows)
+
 def main : IO Unit := do
   let input ← IO.getStdin
   repeat
@@ -120,6 +135,7 @@ def main : IO Unit := do
     if line.startsWith "L" then checkWindow tags
     else if line.startsWith "M" then checkWrite tags
     else if line.startsWith "B" then checkCharge tags
+    else if line.startsWith "C" then checkMount tags
     else if line.startsWith "E" then checkExport tags
     else if line.startsWith "I" then checkPin tags
     else if line.startsWith "P" then checkPrefix tags

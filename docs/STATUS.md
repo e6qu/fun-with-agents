@@ -21,6 +21,10 @@ Docker requires a Node host and a compatible Linux image. The test also
 round-trips an 18 MiB binary file in a 16 MiB container. It checks that
 a later two-byte edit and a permission change each return less than 1 KiB
 from Docker and that the workspace store receives only the new bytes.
+Across three fresh checkouts the host reads the large file once, then
+only four bytes from a small file. The test also narrows read access,
+changes bytes without changing length, simulates a lost mount and a bad
+checksum, and checks cleanup and duplicate execution IDs.
 
 ### Private sandbox workers
 

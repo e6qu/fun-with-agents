@@ -50,7 +50,7 @@ export interface ShellEnvironment {
   readonly run: (client: RealmClient, request: ExecRequest, onHostCall: (call: HostCallRequest) => void, watch?: ExecWatch) => Promise<ProcessResult>;
   readonly answer: (execution: ExecRequest['execution'], index: number, result: HostCallResult) => boolean;
   readonly cancel: (execution: ExecRequest['execution']) => void;
-  readonly stop: () => void;
+  readonly stop: () => void | Promise<void>;
 }
 
 export interface RealmClientOptions {
@@ -461,12 +461,12 @@ export class RealmClient implements Workspace {
   async terminate(): Promise<void> {
     // Cancel work waiting for the old slot as well as a replacement still
     // loading its files. A later request can explicitly wake the client.
-    this.options.shell?.stop();
+    const stopping = this.options.shell?.stop();
     this.stops++;
     const waking = this.waking;
     const realm = this.opening ?? this.realm;
     retire(realm, 'leave');
-    await realm.ended;
+    await Promise.all([realm.ended, stopping]);
     if (waking) await waking.catch(() => undefined);
   }
 }

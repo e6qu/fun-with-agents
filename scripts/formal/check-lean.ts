@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { observeMounts } from './environment/cache.ts';
 import type { PinCheck } from './imports/observe.ts';
 import type { ChargeCheck } from './model/observe.ts';
 import type { PrefixCheck } from './halt/observe.ts';
 import type { Window, WriteCheck } from './observe.ts';
 
 const read = (file: string) => readFileSync(join(import.meta.dirname, file), 'utf8');
-const reports = ['requiredExport', 'requiredPin', 'requiredPrefix', 'requiredCheckpoint', 'requiredNoCheckpoint', 'requiredSuffix', 'requiredWrite', 'requiredCharge'].map(name => `'${name}' does not depend on any axioms`);
+const reports = ['requiredMount', 'requiredExport', 'requiredPin', 'requiredPrefix', 'requiredCheckpoint', 'requiredNoCheckpoint', 'requiredSuffix', 'requiredWrite', 'requiredCharge'].map(name => `'${name}' does not depend on any axioms`);
 
 function audit(lines: string[]) {
   assert.deepEqual(lines.splice(0, reports.length), reports, 'unapproved Lean dependencies');
@@ -29,7 +30,7 @@ export function checkLean(work: string, windows: Window[], writes: WriteCheck[],
     assert.equal(result.status, 0, result.stdout + result.stderr);
   }
 
-  for (const name of ['Contract', 'Checkpoint', 'Write', 'Prefix', 'Charge', 'Import', 'Export', 'Audit']) {
+  for (const name of ['Contract', 'Checkpoint', 'Write', 'Prefix', 'Charge', 'Import', 'Export', 'Cache', 'Audit']) {
     const source = read(name + '.lean');
     assert.doesNotMatch(source, /\b(axiom|sorry|admit|native_decide|unsafe|partial)\b/);
     if (name === 'Audit') writeFileSync(join(work, 'Audit.lean'), source);
@@ -37,12 +38,16 @@ export function checkLean(work: string, windows: Window[], writes: WriteCheck[],
   }
 
   const logs = prefixes.map(p => 'P' + [p.start, ...p.indices.map(index => index ?? 'X')].join(','));
-  const input = [...exports.map(e => 'E' + e.rows), ...pins.map(p => 'I' + p.history), ...logs, ...charges.map(c => 'B' + c.messages), ...windows.map(w => 'L' + w.tags), ...writes.map(w => 'M' + w.messages)].join('\n') + '\n';
+  const mounts = observeMounts();
+  const input = [...mounts.map(m => 'C' + m.rows), ...exports.map(e => 'E' + e.rows), ...pins.map(p => 'I' + p.history), ...logs, ...charges.map(c => 'B' + c.messages), ...windows.map(w => 'L' + w.tags), ...writes.map(w => 'M' + w.messages)].join('\n') + '\n';
   const run = spawnSync('lean', ['--run', 'Audit.lean'], { ...options, input });
   if (run.error) throw run.error;
   assert.equal(run.status, 0, run.stdout + run.stderr);
   const lines = run.stdout.trim().split('\n');
   audit(lines);
+  assert.equal(mounts.length, 49);
+  for (const m of mounts) assert.equal(lines.shift(), String(m.accepted), `cache decision for ${m.rows}`);
+  assert.equal(mounts.filter(m => m.accepted).length, 4);
   assert.equal(exports.length, 36);
   for (const e of exports) assert.equal(lines.shift(), String(e.accepted), `export decision for ${e.rows}`);
   assert.equal(exports.filter(e => e.accepted).length, 4);
@@ -58,7 +63,7 @@ export function checkLean(work: string, windows: Window[], writes: WriteCheck[],
   for (const pattern of [/W/, /R/, /T\.*W/]) assert.ok(writes.some(w => pattern.test(w.messages)), String(pattern));
   assert.equal(lines.length, writes.length);
   for (const [i, w] of writes.entries()) assert.equal(lines[i], w.counts, `success, unknown and late counts for ${w.messages}`);
-  console.log(`Lean: zero axioms. Checked ${exports.length} export decisions, ${pins.length} import bases, ${windows.length} restores, ${prefixes.length} damaged log reads, ${charges.length} model prefixes and ${writes.length} write prefixes.`);
+  console.log(`Lean: zero axioms. Checked ${mounts.length} mount decisions, ${exports.length} export decisions, ${pins.length} import bases, ${windows.length} restores, ${prefixes.length} damaged log reads, ${charges.length} model prefixes and ${writes.length} write prefixes.`);
 
   // Negative controls run only on temporary copies, after all real evidence is checked.
   // Bypass the source lint here so the imported dependency audit has to catch the hole.
