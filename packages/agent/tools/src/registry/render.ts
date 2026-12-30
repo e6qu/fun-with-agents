@@ -40,6 +40,8 @@ export function renderFsReplyForModel(reply: FsReply): Payload {
       }
       return reply.content;
     }
+    case 'ImportProgress':
+      return textPayload(`staged ${reply.received} bytes`);
     case 'Written':
       return textPayload(describeChange(reply.change));
     case 'Edited':

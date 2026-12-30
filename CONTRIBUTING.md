@@ -213,7 +213,7 @@ are involved. Temporary databases and generated TLA+ files live under `scripts/w
 | What survives a model retry, timeout or duplicate delivery (K2, K4, R1, E9)? | Lean checks the outstanding call and first final charge. TLC checks recovery, delivery and budget accounting | One call, scripted provider and deadline. TLC bounds the replies to two. Lean takes arbitrary finite lists |
 | When may a worker restore replace a saved workspace (S4)? | TLC checks publication and acknowledgement against rows recovered after killing the agent-side test process | One connection, two changed blocks and a previously saved root |
 | Which comparison base should survive repeated imports (30.1)? | Lean checks the latest distinct publication for each member against SQL fork ancestry | Arbitrary finite successful publication histories including replays. The SQL fixtures use one private session or two shared members |
-| Can a failed import replace a shared tree or undo another member's edits (30.1)? | TLC checks visible files, staging, the retained snapshot and publication receipt after process death | Two files, one peer edit, discard or publication, duplicate finish |
+| Can a failed import replace a shared tree or undo another member's edits (30.1)? | TLC checks visible files, staging, the retained snapshot and publication receipt after process death | Two files, one partial transfer, one peer edit, discard or publication, duplicate finish |
 | Can a shared rewind lose or duplicate its notices (28.7)? | TLC checks recovery across the sandbox records and workspace SQLite databases | One key, two members, two acknowledgement orders, no notice eviction |
 | Can a stopped program run after a worker wakes (7.1, K4)? | TLC compares stop timing with actual dispatch, notices, completion and a second caller sharing the wake | One program, one mount request, at most one stop and one interruption |
 | Can a permission change affect the original snapshot? | TLC compares both layers, the executable bit and physical chunk references against SQLite | One inherited file, a peer edit, a rejected batch, undo and replacement |
@@ -538,7 +538,8 @@ different file. If the peer edits after publication, a lost reply must be
 recoverable without undoing that edit or changing the comparison base.
 
 [Recovery.tla](scripts/formal/imports/Recovery.tla) starts after the broker
-has created a staging fork. The host can discard at any prefix. The model
+has created a staging fork. The host can discard at any prefix and can
+attempt publication after only one byte of the second file arrives. The model
 distinguishes edits before and after the first finish, a competing fork at
 depth two, and a duplicate finish. [Safety.tla](scripts/formal/imports/Safety.tla)
 computes the expected decision from input history. The draft file count,
@@ -552,14 +553,43 @@ tree's ancestry in SQL to count visible files and reads the receipt and fork
 independently. The harness supplies the completed inputs and captures the
 return value before process death. [check.ts](scripts/formal/check.ts)
 checks coverage in both directions and tests mutations including a lost
-retry response, a missing staged file and publication despite a depth refusal.
+retry response, a missing staged file, a stale upload marker and publication
+despite an unfinished file or a depth refusal. The 11 SQLite traces cover
+27 reachable states. SQL observations check the second file's bytes and
+chunk reference counts separately from the reply.
 
 The fixture assumes atomic SQLite commits, one serialized writer, distinct
-names without tombstones and a host that requests publication only after
-both files are durable. It covers selected orderings of one edit or one
+names without tombstones and a host that knows the planned files. It can
+reject unfinished files that have started. Only the host knows if a file
+was omitted entirely. It covers selected orderings of one edit or one
 competing fork. The check concerns the workspace transaction. The
 [two-session scenarios](packages/evals/evals/test/sandbox-shared.test.ts)
 also exercise the agent, broker, file reader and restart after a lost reply.
+
+### Streaming an import
+
+Use `project.importFiles(importSource(scan))` with a successful
+[Node scan](packages/hosts/host-node/src/project/scan.ts). A programmatic
+`ImportSource.read` may resolve to a byte array or a synchronous or
+asynchronous iterable of byte arrays. Use an iterator for large files.
+[Project](packages/agent/runtime/src/project/project.ts) verifies the
+manifest before moving the workspace and exhausts each iterator, including
+its final file checks. Small byte arrays retain the single-write path.
+
+`ImportPiece` carries a private draft key, file path, offset, total size,
+executable status, raw SHA-256 and up to 256 KiB. The broker prefixes the
+key with the member ID. [WorkspaceFs](packages/sandbox/workspace-host/src/fs/workspace-fs.ts)
+checks the opening receipt and appends to the draft, recutting only the
+last storage chunk. One file can be in progress per draft. The last piece
+and deletion of its `import_piece:` marker commit together after hashing
+the stored bytes in order. A crash before completion leaves the marker in
+SQLite. A private rewind or a shared discard removes it with the draft.
+
+Keep the range checks, hash interoperability tests and restart tests in
+[checkout.test.ts](packages/evals/evals/test/checkout.test.ts) and
+[node.test.ts](packages/sandbox/workspace-host/test/node.test.ts). TLC
+checks publication and recovery. It assumes correct hash comparisons and
+does not establish the behavior of a concurrently changing host filesystem.
 
 ### Lean and comparison bases (30.1)
 

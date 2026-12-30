@@ -6,7 +6,7 @@ import { writeSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { DatabaseSync } from 'node:sqlite';
-import { textPayload } from '../../../packages/agent/core/src/index.ts';
+import { hashText, textPayload } from '../../../packages/agent/core/src/index.ts';
 import { layer, millis, path } from '../../../packages/agent/core/test/support.ts';
 import { WorkspaceFs } from '../../../packages/sandbox/workspace-host/src/index.ts';
 import { openNodeBlockStore } from '../../../packages/sandbox/workspace-host/src/fs/node-store.ts';
@@ -43,7 +43,12 @@ function step(file: string, action: string) {
     if (action === 'B') {
       const fork = fs.handle({ kind: 'Fork', base: layer('L2'), key: 'independent', label: 'other work' });
       assert.equal(fork.kind, 'Forked');
-    } else if ('12E'.includes(action)) {
+    } else if ('2HT'.includes(action)) {
+      const reply = fs.handle({ kind: 'ImportPiece', key: id + ':stage', layer: staged, path: path('/2'),
+        offset: action === 'T' ? 1 : 0, size: 3, hash: hashText('two'), executable: true,
+        content: textPayload(action === 'H' ? 't' : action === 'T' ? 'wo' : 'two') });
+      assert.deepEqual(reply, { kind: 'ImportProgress', received: action === 'H' ? 1 : 3 });
+    } else if ('1E'.includes(action)) {
       const reply = fs.handle({ kind: 'Write', layer: action === 'E' ? tree : staged, path: path('/' + action),
         content: textPayload(action), mode: 'Create', protected: [], guard: { kind: 'Unguarded' } });
       assert.equal(reply.kind, 'Written');
@@ -57,7 +62,7 @@ function step(file: string, action: string) {
   cut('after');
 }
 
-function inspect(file: string, inputs: { writes: number; peer: number; request: number; attempts: number; returned: number; blocked: number }) {
+function inspect(file: string, inputs: { partial: number; writes: number; peer: number; request: number; attempts: number; returned: number; blocked: number }) {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     const count = (sql: string, ...args: string[]) => Number(db.prepare('SELECT COUNT(*) AS n FROM ' + sql).get(...args)?.['n']);
@@ -70,8 +75,18 @@ function inspect(file: string, inputs: { writes: number; peer: number; request: 
       ) SELECT id FROM chain)`, name, tree);
     assert.equal(count('layers WHERE public_id = ? AND sealed = 0', tree), 1);
     assert.equal(count("layers WHERE public_id = 'L9'"), inputs.blocked);
+    const data = db.prepare(`SELECT c.data FROM file_chunks f JOIN chunks c ON c.hash = f.hash
+      JOIN layers l ON l.id = f.layer_id WHERE l.public_id = ? AND f.path = '/2' ORDER BY f.start`).all(staged);
+    const bytes = data.map(row => {
+      const piece = row['data'];
+      assert.ok(piece instanceof Uint8Array);
+      return new TextDecoder().decode(piece);
+    }).join('');
+    assert.equal(bytes, inputs.attempts && !inputs.returned ? '' : inputs.partial ? 't' : inputs.writes === 2 ? 'two' : '');
+    assert.equal(db.prepare('SELECT 1 FROM chunks c WHERE refcount != (SELECT COUNT(*) FROM file_chunks WHERE hash = c.hash)').get(), undefined);
     return {
       ...inputs,
+      pending: count("meta WHERE key LIKE 'import_piece:%'"),
       copied: count('entries WHERE layer_id IN (SELECT id FROM layers WHERE public_id = ? AND sealed = 0)', staged),
       draft: count('layers WHERE public_id = ? AND sealed = 0', staged),
       first: visible('/1'), last: visible('/2'), other: visible('/E'),
@@ -82,8 +97,9 @@ function inspect(file: string, inputs: { writes: number; peer: number; request: 
 }
 
 export function observeImports(work: string, verbose: boolean) {
-  return ['0DD', '01DD', '01EDD', '012DD', '012KPP', '012PEP', '012EPP', '012BPP'].map(schedule => {
+  return ['0DD', '01DD', '01EDD', '012DD', '012KPP', '012PEP', '012EPP', '012BPP', '01HPP', '01HDD', '01HTPP'].map(schedule => {
     const file = join(work, 'import-' + schedule);
+    let partial = 0;
     let writes = 0;
     let peer = 0;
     let request = 0;
@@ -99,12 +115,14 @@ export function observeImports(work: string, verbose: boolean) {
         assert.ok(child.stdout === 'Some' || child.stdout === 'None', child.stdout);
         returned = Number(child.stdout === 'Some');
       } else assert.equal(child.stdout, action === 'K' ? 'before commit' : 'after');
-      if (action === '1' || action === '2') writes++;
+      if (action === 'H') partial = 1;
+      if (action === 'T') partial = 0;
+      if ('12T'.includes(action)) writes++;
       if (action === 'E') peer = 1 + attempts;
       if (action === 'B') blocked = 1;
       if (action === 'P') request = 2;
       if (action === 'D') request = 1;
-      return inspect(file, { writes, peer, request, attempts, returned, blocked });
+      return inspect(file, { partial, writes, peer, request, attempts, returned, blocked });
     });
     if (verbose) console.table(trace);
     return trace;

@@ -310,6 +310,7 @@ const snapshotState: Codec<SnapshotState> = tagged<SnapshotState, 'kind'>('kind'
 
 export const fsRequest: Codec<FsRequest> = tagged<FsRequest, 'kind'>('kind', {
   Read: { layer: layerId, path: workspacePath, range: readRange },
+  ImportPiece: { key: string, layer: layerId, path: workspacePath, offset: integer, size: integer, hash: sha256, executable: boolean, content: payload },
   Write: { layer: layerId, path: workspacePath, content: payload, mode: oneOf(['Create', 'Overwrite', 'CreateOrOverwrite', 'ImportRegular', 'ImportExecutable']), protected: list(protectedZone), guard: writeGuard },
   Edit: { layer: layerId, path: workspacePath, find: string, replace: string, occurrence: editOccurrence, guard: writeGuard },
   Patch: { layer: layerId, files: nonEmptyList(filePatch), guards: list(pathGuard) },
@@ -393,6 +394,7 @@ export const fsReply: Codec<FsReply> = tagged<FsReply, 'kind'>('kind', {
       Partial: { totalLines: integer },
     }),
   },
+  ImportProgress: { received: integer },
   Written: { change: fileChange },
   Edited: { change: fileChange, replacements: integer },
   Patched: { changes: list(fileChange) },

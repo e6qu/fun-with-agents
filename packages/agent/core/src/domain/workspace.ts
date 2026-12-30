@@ -92,6 +92,8 @@ export type SnapshotState =
   /** Not in the workspace, and not merged: dropped by a rewind, or never there. */
   | { readonly kind: 'Gone' };
 
+export const IMPORT_PIECE_BYTES = 256 * 1024;
+
 /**
  * Filesystem requests. Every one names the layer it works on. Those that
  * move an agent between layers carry an idempotency `key`: asked again under
@@ -99,6 +101,19 @@ export type SnapshotState =
  * nothing more (O4), so a request whose answer was lost can simply be repeated.
  */
 export type FsRequest =
+  /** An ordered piece of a file on a private import draft. The key
+   * identifies the snapshot or fork that opened the draft. */
+  | {
+      readonly kind: 'ImportPiece';
+      readonly key: string;
+      readonly layer: LayerId;
+      readonly path: WorkspacePath;
+      readonly offset: number;
+      readonly size: number;
+      readonly hash: Sha256;
+      readonly executable: boolean;
+      readonly content: Payload;
+    }
   | { readonly kind: 'Read'; readonly layer: LayerId; readonly path: WorkspacePath; readonly range: ReadRange }
   /**
    * `protected`: the read-only zones of the agent that asks (18.4, 30.1). A
@@ -225,6 +240,7 @@ export type FsReply =
       /** `Partial` when the range did not cover the whole file. */
       readonly coverage: { readonly kind: 'Whole' } | { readonly kind: 'Partial'; readonly totalLines: number };
     }
+  | { readonly kind: 'ImportProgress'; readonly received: number }
   | { readonly kind: 'Written'; readonly change: FileChange }
   | { readonly kind: 'Edited'; readonly change: FileChange; readonly replacements: number }
   | { readonly kind: 'Patched'; readonly changes: readonly FileChange[] }

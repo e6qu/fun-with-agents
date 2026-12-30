@@ -5,8 +5,9 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import { Sha256, err, isIgnored, manifestDigest, none, ok, parseIgnore, protectsPath, some } from '@fwa/core';
+import { IMPORT_PIECE_BYTES, Sha256, WorkspacePath, concatBytes, err, isIgnored, manifestDigest, none, ok, parseIgnore, protectsPath, some } from '@fwa/core';
 import type { IgnoreRule, ManifestEntry, Option, Result } from '@fwa/core';
+import type { ImportSource } from '@fwa/runtime';
 
 export interface ImportLimits {
   readonly maxFiles: number;
@@ -29,11 +30,11 @@ export interface Scan {
 // Kept in core, where the `diff` tool reads them too.
 export { hiddenPatterns } from '@fwa/core';
 
-const READ_PIECE = 1 << 20;
+const READ_PIECE = IMPORT_PIECE_BYTES;
 
 /** The SHA-256 of a regular file, read in pieces, never following a link at its last part. */
 export function hashFile(path: string) {
-  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const initial = fstatSync(descriptor);
     if (!initial.isFile()) throw new Error(`${path} is not a regular file`);
@@ -196,21 +197,48 @@ export function importLeavesOut(root: string, path: string): Option<string> {
   return none;
 }
 
-/** One listed file's bytes, read now from under `root`, never through a link at its last part. */
-export function readListed(root: string, path: string, executable?: boolean): Uint8Array {
-  const descriptor = openSync(join(root, ...path.split('/')), constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    const { size, mode } = fstatSync(descriptor);
-    if (executable !== undefined && executable !== Boolean(mode & 0o100)) throw new Error('executable status changed since scan');
-    const bytes = Buffer.alloc(size);
-    let offset = 0;
-    while (offset < size) {
-      const read = readSync(descriptor, bytes, offset, size - offset, null);
-      if (read === 0) break;
-      offset += read;
-    }
-    return new Uint8Array(bytes.buffer, bytes.byteOffset, offset);
-  } finally {
-    closeSync(descriptor);
+// Check every component again when reopening the scanned path. A parent
+// may have been replaced by a symlink since the directory walk.
+function listedPath(root: string, path: string): string {
+  if (!path || !WorkspacePath.is('/' + path)) throw new Error('invalid checkout path');
+  let file = root;
+  for (const part of path.split('/')) {
+    if (!lstatSync(file).isDirectory()) throw new Error(`${file} is no longer a directory`);
+    file = join(file, part);
   }
+  return file;
+}
+
+/** Keep one descriptor across the upload. A completed iterator also
+ * checks that the original file and executable status are still there. */
+export function* readListedPieces(root: string, path: string, executable?: boolean): Generator<Uint8Array> {
+  const descriptor = openSync(listedPath(root, path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const initial = fstatSync(descriptor);
+    if (!initial.isFile()) throw new Error('not a regular file');
+    if (executable !== undefined && executable !== Boolean(initial.mode & 0o100)) throw new Error('executable status changed since scan');
+    for (let offset = 0; offset < initial.size;) {
+      const piece = Buffer.alloc(Math.min(IMPORT_PIECE_BYTES, initial.size - offset));
+      const n = readSync(descriptor, piece, 0, piece.length, null);
+      if (!n) throw new Error('short read during import');
+      offset += n;
+      yield piece.subarray(0, n);
+    }
+    const now = lstatSync(listedPath(root, path));
+    if (!now.isFile() || initial.dev !== now.dev || initial.ino !== now.ino || initial.size !== now.size ||
+        initial.mode !== now.mode || initial.mtimeMs !== now.mtimeMs || initial.ctimeMs !== now.ctimeMs) {
+      throw new Error(`${path} changed while it was being imported`);
+    }
+  } finally { closeSync(descriptor); }
+}
+
+/** Use the same checked, bounded file reader for CLI and API imports. */
+export function importSource(scan: Scan): ImportSource {
+  const { root, entries, digest, bytes } = scan;
+  return { source: root, entries, digest, bytes, read: async (path, executable) => readListedPieces(root, path, executable) };
+}
+
+/** Compatibility helper for callers that need a complete array. */
+export function readListed(root: string, path: string, executable?: boolean): Uint8Array {
+  return concatBytes([...readListedPieces(root, path, executable)]);
 }

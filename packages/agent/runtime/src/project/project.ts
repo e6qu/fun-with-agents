@@ -6,7 +6,7 @@
 // layer operations are idempotent under their keys (O4), and the message that
 // tells the agent is committed in the same transaction that closes the record.
 
-import { OCTET_STREAM, WorkspacePath, describeFsError, err, fileDiff, hashBytes, isNonEmpty, latestImport, listTurns, nearestRewindable, none, ok, some } from '@fwa/core';
+import { IMPORT_PIECE_BYTES, OCTET_STREAM, WorkspacePath, describeFsError, err, fileDiff, hashBytes, isNonEmpty, latestImport, listTurns, manifestDigest, nearestRewindable, none, ok, some } from '@fwa/core';
 import type {
   AgentEvent,
   AgentMessage,
@@ -91,8 +91,9 @@ export interface ImportSource {
   readonly entries: readonly ManifestEntry[];
   readonly digest: Sha256;
   readonly bytes: number;
-  /** The file's bytes, read again now; the import checks them against the hash the scan found. */
-  readonly read: (path: string, executable?: boolean) => Promise<Uint8Array>;
+  /** Yield one file at a time. Iterators can keep a single piece in
+   * memory. Existing callers can still return a complete byte array. */
+  readonly read: (path: string, executable?: boolean) => Promise<Uint8Array | Iterable<Uint8Array> | AsyncIterable<Uint8Array>>;
 }
 
 /** A turn's snapshot: none taken as it opened, or what became of the one that was (6.3). */
@@ -174,7 +175,21 @@ export class Project {
     return this.traced('import', [['fwa.import.files', source.entries.length], ['fwa.import.bytes', source.bytes]], () => this.importing(source));
   }
 
-  private async importing(source: ImportSource): Promise<Result<Extract<WorkspaceMove, { readonly kind: 'Imported' }>, ProjectError>> {
+  private async importing(input: ImportSource): Promise<Result<Extract<WorkspaceMove, { readonly kind: 'Imported' }>, ProjectError>> {
+    // Capture the checked metadata before the first asynchronous host read.
+    const source: ImportSource = { source: input.source, digest: input.digest, bytes: input.bytes,
+      entries: input.entries.map(entry => ({ ...entry })), read: input.read.bind(input) };
+    const names = new Set<string>();
+    let total = 0;
+    for (const entry of source.entries) {
+      if (!WorkspacePath.is('/' + entry.path) || !entry.path || names.has(entry.path) ||
+          !Number.isSafeInteger(entry.size) || entry.size < 0) return err(`invalid import entry: ${entry.path}`);
+      names.add(entry.path);
+      total += entry.size;
+    }
+    if (!Number.isSafeInteger(total) || total !== source.bytes || manifestDigest(source.entries) !== source.digest) {
+      return err('import manifest does not match the scan');
+    }
     const started = this.begin();
     if (!started.ok) return started;
     const id = `import-${this.nextSeq()}`;
@@ -211,7 +226,7 @@ export class Project {
       if (fork.kind !== 'Forked' || fork.opened === opened) throw new Error('the workspace did not isolate the shared import');
       destination = fork.opened;
     }
-    const written = await this.writeFiles(destination, source);
+    const written = await this.writeFiles(destination, source, id + (shared ? ':stage' : ':seal'));
     if (!written.ok) {
       await this.abandon(intent, before, opened, written.error);
       this.done();
@@ -506,7 +521,7 @@ export class Project {
     return ok(move);
   }
 
-  private async writeFiles(layer: LayerId, source: ImportSource): Promise<Result<null, string>> {
+  private async writeFiles(layer: LayerId, source: ImportSource, key: string): Promise<Result<null, string>> {
     const base = this.host.workingDirectory;
     const directories = new Set<string>();
     for (const entry of source.entries) {
@@ -524,17 +539,42 @@ export class Project {
     for (const entry of source.entries) {
       const path = this.workspacePath(entry.path);
       if (!path.ok) return path;
-      let bytes: Uint8Array;
       try {
-        bytes = await source.read(entry.path, entry.executable);
+        const input = await source.read(entry.path, entry.executable);
+        if (input instanceof Uint8Array && input.length <= IMPORT_PIECE_BYTES) {
+          if (input.length !== entry.size || hashBytes(input) !== entry.hash) return err(`${entry.path} changed while it was being imported`);
+          const reply = await this.host.workspace.fs({ kind: 'Write', layer, path: path.value, content: { mediaType: OCTET_STREAM, bytes: input },
+            mode: entry.executable ? 'ImportExecutable' : 'ImportRegular', protected: [], guard: { kind: 'Unguarded' } });
+          if (reply.kind === 'FsFailed') return err(`${entry.path}: ${describeFsError(reply.error)}`);
+          if (reply.kind !== 'Written') return err(`unexpected import reply ${reply.kind}`);
+          continue;
+        }
+        let offset = 0;
+        const send = async (bytes: Uint8Array): Promise<Result<null, string>> => {
+          const reply = await this.host.workspace.fs({ kind: 'ImportPiece', key, layer, path: path.value, offset,
+            hash: entry.hash, size: entry.size, executable: entry.executable ?? false, content: { mediaType: OCTET_STREAM, bytes } });
+          if (reply.kind === 'FsFailed') return err(`${entry.path}: ${describeFsError(reply.error)}`);
+          offset += bytes.length;
+          if (reply.kind !== 'ImportProgress' || reply.received !== offset) return err('incomplete import acknowledgment');
+          return ok(null);
+        };
+        // Await every acknowledgment before pulling more data. Even after
+        // the final byte, exhaust the iterator so the host can recheck it.
+        for await (const part of input instanceof Uint8Array ? [input] : input) {
+          if (offset + part.length > entry.size) return err(`${entry.path} changed while it was being imported`);
+          for (let at = 0; at < part.length; at += IMPORT_PIECE_BYTES) {
+            const saved = await send(part.subarray(at, at + IMPORT_PIECE_BYTES));
+            if (!saved.ok) return saved;
+          }
+        }
+        if (offset !== entry.size) return err(`${entry.path} changed while it was being imported`);
+        if (!offset) {
+          const saved = await send(new Uint8Array());
+          if (!saved.ok) return saved;
+        }
       } catch (cause) {
         return err(`${entry.path} could not be read during import: ${cause instanceof Error ? cause.message : String(cause)}`);
       }
-      // The host directory is the user's and may change under the import: what goes in is what was listed.
-      const hash = hashBytes(bytes);
-      if (bytes.length !== entry.size || hash !== entry.hash) return err(`${entry.path} changed while it was being imported`);
-      const reply = await this.host.workspace.fs({ kind: 'Write', layer, path: path.value, content: { mediaType: OCTET_STREAM, bytes }, mode: entry.executable ? 'ImportExecutable' : 'ImportRegular', protected: [], guard: { kind: 'Unguarded' } });
-      if (reply.kind === 'FsFailed') return err(`${entry.path}: ${describeFsError(reply.error)}`);
     }
     return ok(null);
   }

@@ -148,7 +148,7 @@ function checkReplicas(jar: string) {
 }
 
 function checkImports(jar: string) {
-  const { reject } = tlc(jar, 'imports', imports, 'Visibility Durability', 22);
+  const { reject } = tlc(jar, 'imports', imports, 'Visibility Durability', 27);
   reject('!.last = 1', '!.last = 0', 'Visibility');
   reject('x.other = 1', 'x.other = 2', 'Visibility');
   reject('!.draft = 0', '!.draft = 0, !.other = 0', 'Visibility');
@@ -156,6 +156,8 @@ function checkImports(jar: string) {
   reject('!.returned = x.receipt', '!.returned = 0', 'Durability');
   reject('x.blocked = 1 THEN y', 'x.blocked = 2 THEN y', 'Visibility');
   reject('!.copied = @ + 1', '!.copied = @', 'Visibility');
+  reject('x.pending = 1', 'x.pending = 2', 'Visibility');
+  reject('!.copied = 0, !.pending = 0', '!.copied = 0, !.pending = 1', 'Visibility');
   reject('!.pins = @ + 1', '!.pins = @ + 2', 'Durability');
 }
 

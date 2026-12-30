@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { WorkspacePath, none, some, textPayload, utf8Decode } from '@fwa/core';
 import type { AgentEvent, ModelRequest, Signal, SignalQuery } from '@fwa/core';
-import { hiddenPatterns, openNodeSession, openNodeSessionInSandbox, readListed as readListedFile, readSignalDirectory, scanDirectory, silentTelemetry } from '@fwa/host-node';
+import { hiddenPatterns, openNodeSession, openNodeSessionInSandbox, readListed as readListedFile, readListedPieces, readSignalDirectory, scanDirectory, silentTelemetry } from '@fwa/host-node';
 import type { NodeSession } from '@fwa/host-node';
 import { makeSandbox, sandboxPaths, sandboxSettingsOf, sandboxStatus, startSandbox } from '@fwa/host-node/sandbox';
 import type { NamedSandbox } from '@fwa/host-node/sandbox';
@@ -431,6 +431,12 @@ const scenarios: { readonly [name: string]: () => Promise<void> } = {
           mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
         assert.equal(reply.kind, 'Written');
       };
+      async function* splitFirst() {
+        yield textPayload('o').bytes;
+        // A peer never sees an incomplete file, even between requests.
+        await assert.rejects(readFile(b, '/workspace/first.txt'), /NotFound/);
+        yield textPayload('ne').bytes;
+      }
       for (const reason of ['source lost', 'peer changed']) {
         const result = await a.session.project.importFiles({ ...scan.value, source: root, read: async path => {
           if (path === 'last.txt') {
@@ -439,7 +445,7 @@ const scenarios: { readonly [name: string]: () => Promise<void> } = {
             await peerWrite(reason);
             if (reason === 'source lost') throw new Error(reason);
           }
-          return readListedFile(root, path);
+          return path === 'first.txt' ? splitFirst() : readListedPieces(root, path);
         } });
         assert.ok(!result.ok);
         assert.match(result.error, reason === 'source lost' ? /source lost/ : /shared tree changed/);
@@ -456,7 +462,7 @@ const scenarios: { readonly [name: string]: () => Promise<void> } = {
         throw new Error('lost final response');
       };
       await assert.rejects(a.session.project.importFiles({
-        ...scan.value, source: root, read: async path => readListedFile(root, path),
+        ...scan.value, source: root, read: async path => path === 'first.txt' ? splitFirst() : readListedPieces(root, path),
       }), /lost final response/);
       assert.ok(a.session.project.unfinished());
       await a.workspace.terminate();
