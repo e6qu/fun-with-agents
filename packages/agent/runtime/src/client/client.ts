@@ -412,7 +412,7 @@ export class ClientService {
   async turnDiff(turn: number): Promise<Result<client.TurnDiff, client.ClientError>> {
     if (!Number.isSafeInteger(turn) || turn < 1) return err({ kind: 'BadRequest', detail: '"turn" must be a whole number, 1 or more' });
     await this.session.settled();
-    const diff = await this.session.project.turnDiff(turn);
+    const diff = await this.session.project.turnDiff(turn, client.MAX_TURN_DIFF_CHARS + 1);
     if (!diff.ok) return err({ kind: 'NotFound', detail: diff.error });
     const complete = diff.value.length <= client.MAX_TURN_DIFF_CHARS;
     return ok({ turn, diff: complete ? diff.value : diff.value.slice(0, client.MAX_TURN_DIFF_CHARS), complete });

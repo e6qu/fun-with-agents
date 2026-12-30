@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { base85Lines, filePatch, hashText, isIgnored, manifestChanges, manifestDigest, parseIgnore, quotePath, textOf, unifiedHunks, utf8Encode } from '../src/index.ts';
+import { base85Lines, fileDiff, filePatch, none, oneSidedDiff, some, hashText, isIgnored, manifestChanges, manifestDigest, parseIgnore, quotePath, textOf, unifiedHunks, utf8Encode } from '../src/index.ts';
 
 test('PJ1: a unified diff has git\'s hunks: three lines of context, nearby changes in one hunk, and a last line without a newline marked', () => {
   const before = Array.from({ length: 20 }, (_, index) => `line ${index + 1}\n`).join('');
@@ -86,4 +86,18 @@ test('PJ1: the hash summary of an import does not depend on the order of its fil
   assert.equal(manifestDigest([a, b]), manifestDigest([b, a]));
   assert.equal(manifestDigest([a, b]), hashText(`${a.hash} a.txt\n${b.hash} b/b.txt\n`));
   assert.deepEqual(manifestChanges([a, b], [{ ...a, hash: hashText('A') }, { path: 'c', size: 0, hash: hashText('') }]), ['a.txt (changed)', 'b/b.txt (removed)', 'c (added)']);
+});
+
+test('streamed additions and deletions match every prefix of the full diff and its counts', () => {
+  for (const text of ['', 'a', '\n', 'x\n\n', 'a\r\nb', '\ufeffα😀\nlast', '+line\n-line\n\\end']) {
+    for (const change of ['Added', 'Removed'] as const) {
+      const file = { path: 'a b', change, beforeExecutable: change === 'Removed', afterExecutable: change === 'Added' };
+      const bytes = some(utf8Encode(text));
+      const full = fileDiff({ ...file, before: change === 'Removed' ? bytes : none, after: change === 'Added' ? bytes : none });
+      const lines = text.split('\n').length - Number(text.endsWith('\n') || text.length === 0);
+      for (let limit = 0; limit <= full.text.length + 1; limit++) {
+        assert.deepEqual(oneSidedDiff(file, text.slice(0, limit), lines, limit), { text: full.text.slice(0, limit), counts: full.counts });
+      }
+    }
+  }
 });

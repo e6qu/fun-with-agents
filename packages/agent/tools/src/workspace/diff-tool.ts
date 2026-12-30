@@ -7,7 +7,7 @@
 // every one of them (3.8).
 
 import { WorkspacePath, err, fileDiff, matchesPattern, mayRead, none, ok, patternProblem, protectsPath, some, statLine, statSummary, textPayload, utf8Encode } from '@fwa/core';
-import type { FilePair, NonEmptyArray, Option, Result, ToolRunOutcome } from '@fwa/core';
+import type { DiffFile, DiffReview, FilePair, FileReview, NonEmptyArray, Option, Result, ToolRunOutcome } from '@fwa/core';
 import { fields, integer, nonEmptyList, oneOf, optional, string, tagged } from '@fwa/codec';
 import type { Codec } from '@fwa/codec';
 import { agentTool, describe } from '../registry/definition.ts';
@@ -36,7 +36,7 @@ export interface DiffHost {
    * a time, by its path under the working directory. Answers what was compared
    * against, in words, or why it cannot be compared.
    */
-  readonly ownChanges: (call: CallContext, against: DiffAgainst, visit: (pair: FilePair) => void) => Promise<Result<string, string>>;
+  readonly ownChanges: (call: CallContext, against: DiffAgainst, visit: (pair: FilePair) => void, review?: DiffReview) => Promise<Result<string, string>>;
 }
 
 interface DiffInput {
@@ -65,7 +65,7 @@ export type DiffChoice = 'Shown' | 'NotAsked' | 'Hidden' | 'Unreadable';
  * file of a patch is named there, never shown. Hidden and unreadable files are
  * only counted.
  */
-export function diffAnswer(format: DiffFormat, bounds: DiffBounds, choose: (path: string) => DiffChoice): { readonly visit: (pair: FilePair) => void; readonly render: (since: string) => string } {
+export function diffAnswer(format: DiffFormat, bounds: DiffBounds, choose: (path: string) => DiffChoice): { readonly review: DiffReview; readonly visit: (pair: FilePair) => void; readonly render: (since: string) => string } {
   const shown: string[] = [];
   const leftOut: string[] = [];
   const binary: string[] = [];
@@ -75,12 +75,16 @@ export function diffAnswer(format: DiffFormat, bounds: DiffBounds, choose: (path
   let files = 0;
   let added = 0;
   let removed = 0;
-  const visit = (pair: FilePair): void => {
-    const choice = choose(pair.path);
+  const select = (path: string): number | undefined => {
+    const choice = choose(path);
     if (choice === 'Hidden') hidden++;
     if (choice === 'Unreadable') unreadable++;
-    if (choice !== 'Shown') return;
-    const { text, counts } = fileDiff(pair);
+    if (choice !== 'Shown') return undefined;
+    // One extra character ensures a clipped patch always exceeds the
+    // remaining byte budget. Only whole patches can enter the answer.
+    return format === 'Stat' || shown.length >= bounds.maxFiles ? 0 : bounds.maxBytes - bytes + 1;
+  };
+  const accept = (pair: DiffFile, { text, counts }: FileReview): void => {
     files++;
     const change = pair.change.toLowerCase();
     if (counts.kind === 'Text') {
@@ -105,7 +109,11 @@ export function diffAnswer(format: DiffFormat, bounds: DiffBounds, choose: (path
     if (unreadable > 0) notes.push(`# ${unreadable} your role may not read, not shown.`);
     return `${notes.join('\n')}\n${shown.join('')}${format === 'Stat' && files > 0 ? statSummary(files, added, removed) : ''}`;
   };
-  return { visit, render };
+  // Older hosts supply complete pairs.
+  const visit = (pair: FilePair): void => {
+    if (select(pair.path) !== undefined) accept(pair, fileDiff(pair));
+  };
+  return { visit, render, review: { select, accept } };
 }
 
 /** The patterns, each relative to the working directory; one under it may be given whole. */
@@ -139,6 +147,6 @@ export const diffTool: AgentTool<DiffHost> = agentTool<DiffInput, DiffHost>(desc
   const parsed = input.paths.kind === 'Some' ? patternsOf(input.paths.value, call.parameters.workingDirectory) : undefined;
   if (parsed !== undefined && !parsed.ok) return { kind: 'Failed', message: parsed.error };
   const answer = diffAnswer(input.format, host.diffSettings.bounds, chooser(call, parsed === undefined ? none : some(parsed.value), host.diffSettings.hidden));
-  const since = await host.ownChanges(call, input.against, answer.visit);
+  const since = await host.ownChanges(call, input.against, answer.visit, answer.review);
   return since.ok ? { kind: 'Succeeded', content: textPayload(answer.render(since.value)) } : { kind: 'Failed', message: since.error };
 });

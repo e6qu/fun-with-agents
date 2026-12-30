@@ -300,6 +300,12 @@ that provides its interpreter. Running `chmod +x build.sh` in Docker also appear
 `fwa diff` and both export formats, even if the script text stays the same. Import
 tracks the owner execute bit, as Git does. It does not copy ownership or ACLs.
 
+Use `fwa diff --stat` for counts without building a patch. The agent can
+also narrow its `diff` tool to `paths` globs. Hidden files, files outside
+the globs and files the role cannot read are skipped before the tool asks
+for contents. If another conversation changes the comparison during review,
+retry the diff. The two conversations still have separate histories.
+
 `export --to` reads changed files in pieces of at most 256 KiB and stages
 them on disk. Leave room on the destination volume for the changed file
 contents and one temporary copy of the largest file. `export --patch` uses

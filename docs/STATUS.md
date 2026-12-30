@@ -520,8 +520,10 @@ repeated. What is not verified at all is under [not verified](#not-verified).
 - **`typecheck`** runs on Node, Deno and the browser; on Cloudflare and wasmtime its description and
   every call say why not. With `files` its options are fixed; only `project` reads options. It must
   fit under `deadlines.runTool`.
-- **`diff`**: hidden and unreadable files are counted, never named; binary files are named, never
-  shown. A snapshot a rewind dropped should be refused with the workspace's reason (no test).
+- **`diff`** counts hidden and unreadable files without fetching their contents.
+  It names binary files and streams added and deleted text for statistics. Comparing two
+  changed texts still requires one pair in memory. A snapshot a rewind dropped should
+  be refused with the workspace's reason (no test).
 
 ### Context, memory and stores
 
