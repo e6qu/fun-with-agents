@@ -890,6 +890,80 @@ test('PJ1: executable changes survive patch and directory export, including mode
   } finally { await opened.workspace.terminate(); }
 });
 
+test('PJ1: directory export reads eligible changed bytes once in bounded ranges and refuses mixed versions', async () => {
+  const parent = tempDirectory('export-ranges');
+  const source = join(parent, 'repo');
+  const block = 256 * 1024;
+  const body = 'a'.repeat(block) + 'b'.repeat(block) + 'end';
+  write(source, 'data', 'original');
+  write(source, 'deleted', 'old');
+  write(source, '.gitignore', '*.tmp\n');
+  const opened = await open(join(parent, 'session'), config, scriptedProvider('anthropic', []).provider);
+  try {
+    await importInto(opened, source);
+    const layer = mainState(opened).layer;
+    const project = opened.session.project;
+    const fs = opened.workspace.fs.bind(opened.workspace);
+    const save = async (name: string, value: string, executable = false) => {
+      const result = await fs({ kind: 'Write', layer, path: workspacePath('/workspace/' + name), content: textPayload(value),
+        mode: executable ? 'ImportExecutable' : 'ImportRegular', guard: { kind: 'Unguarded' }, protected: [] });
+      assert.equal(result.kind, 'Written');
+    };
+    await save('data', body);
+    await save('empty', '');
+    await save('z', 'last');
+    await save('.env', 'private');
+    await save('ignored.tmp', 'ignored');
+    assert.equal((await fs({ kind: 'Remove', layer, path: workspacePath('/workspace/deleted'), recursive: false, protected: [] })).kind, 'Removed');
+    const reads: [string, number, number][] = [];
+    let fault = '';
+    opened.workspace.fs = async request => {
+      const reply = await fs(request);
+      if (request.kind !== 'Read') return reply;
+      assert.equal(request.range.kind, 'Bytes');
+      const { offset, length } = request.range;
+      reads.push([request.path, offset, length]);
+      if (request.path === '/workspace/data' && offset === 0) {
+        if (fault === 'peer') await save('data', body.toUpperCase());
+        if (fault === 'chmod') await save('data', body, true);
+        if (fault === 'short' && reply.kind === 'ReadDone') return { ...reply, content: textPayload('short') };
+      }
+      if (request.path === '/workspace/z') {
+        if (fault === 'late') await save('data', body, true);
+        if (fault === 'extra') await save('extra', 'peer');
+      }
+      return reply;
+    };
+    const exportDirectory = () => exportTo(project, source, LIMITS, GUARD);
+    for (fault of ['peer', 'chmod', 'short', 'late']) {
+      const result = await exportDirectory();
+      assert.ok(!result.ok && /workspace changed/.test(result.error), JSON.stringify(result));
+      assert.equal(readFileSync(join(source, 'data'), 'utf8'), 'original');
+      assert.deepEqual(readdirSync(source).sort(), ['.gitignore', 'data', 'deleted']);
+      await save('data', body);
+    }
+    fault = '';
+    reads.length = 0;
+    const saved = await exportDirectory();
+    assert.ok(saved.ok, JSON.stringify(saved));
+    assert.deepEqual(reads, [
+      ['/workspace/data', 0, block], ['/workspace/data', block, block], ['/workspace/data', block * 2, 3], ['/workspace/z', 0, 4],
+    ]);
+    assert.deepEqual(readdirSync(source).sort(), ['.gitignore', 'data', 'empty', 'z']);
+    assert.equal(readFileSync(join(source, 'data'), 'utf8'), body);
+    assert.equal(lstatSync(join(source, 'empty')).size, 0);
+    assert.equal(readFileSync(join(source, 'z'), 'utf8'), 'last');
+
+    // A peer adds a path after all the planned bytes have been read.
+    fault = 'extra';
+    const patch = join(parent, 'existing.patch');
+    write(parent, 'existing.patch', 'previous');
+    const rejected = await exportPatch(project, patch, GUARD);
+    assert.ok(!rejected.ok && /workspace changed/.test(rejected.error));
+    assert.equal(readFileSync(patch, 'utf8'), 'previous');
+  } finally { await opened.workspace.terminate(); }
+});
+
 test('PJ1: a change after export planning publishes neither a partial checkout nor a stale patch', async () => {
   const parent = tempDirectory('export-drift');
   const source = join(parent, 'repo');
@@ -908,9 +982,9 @@ test('PJ1: a change after export planning publishes neither a partial checkout n
     };
     await save('a', 'first');
     await save('z', 'last');
-    const each = project.eachPair.bind(project);
+    const each = project.exportFiles.bind(project);
     let change = async () => save('z', 'peer');
-    project.eachPair = async (...args) => {
+    project.exportFiles = async (...args) => {
       const result = await each(...args);
       await change();
       return result;

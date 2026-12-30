@@ -48,9 +48,9 @@ export function checkLean(work: string, windows: Window[], writes: WriteCheck[],
   assert.equal(mounts.length, 81);
   for (const m of mounts) assert.equal(lines.shift(), String(m.accepted), `cache decision for ${m.rows}`);
   assert.equal(mounts.filter(m => m.accepted).length, 4);
-  assert.equal(exports.length, 36);
+  assert.equal(exports.length, 72);
   for (const e of exports) assert.equal(lines.shift(), String(e.accepted), `export decision for ${e.rows}`);
-  assert.equal(exports.filter(e => e.accepted).length, 4);
+  assert.equal(exports.filter(e => e.accepted).length, 8);
   assert.ok(pins.some(p => p.history === '1,1:1,2:1,1:3,1:1'));
   for (const p of pins) assert.equal(lines.shift(), p.base, `comparison base for ${p.history}`);
   assert.ok(prefixes.some(p => p.applied === 0) && prefixes.some(p => p.applied > 0));

@@ -293,10 +293,19 @@ that provides its interpreter. Running `chmod +x build.sh` in Docker also appear
 `fwa diff` and both export formats, even if the script text stays the same. Import
 tracks the owner execute bit, as Git does. It does not copy ownership or ACLs.
 
-For `export --to`, leave room on the destination volume for the changed file contents
-and one temporary copy of the largest file. Keep the checkout idle during export.
-If another conversation changes the files between the two workspace reads, review
-`fwa diff` and retry. Each file is replaced separately. After an interruption,
+`export --to` reads changed files in pieces of at most 256 KiB and stages
+them on disk. Leave room on the destination volume for the changed file
+contents and one temporary copy of the largest file. `export --patch` uses
+the same bounded reads but assembles one file pair in memory to encode a
+Git patch. Upgrade long-running sandbox workers with the host for the
+`DiffFiles` request used by both commands.
+
+Keep the checkout idle during export. Both commands recheck the workspace
+change list after reading the files. If a conversation changes a file, its
+mode or the set of changed paths during staging, review `fwa diff` and retry.
+The final check takes a snapshot of metadata and releases the workspace.
+Later changes belong to a future export. Each checkout file is replaced
+separately. After an interruption,
 repeat the same command with the same session and destination. It skips completed
 files and checks any recorded temporary file before removing it. If the file has
 been replaced, the command leaves it alone. Inspect the reported path and move

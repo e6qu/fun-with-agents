@@ -32,21 +32,24 @@ export { hiddenPatterns } from '@fwa/core';
 const READ_PIECE = 1 << 20;
 
 /** The SHA-256 of a regular file, read in pieces, never following a link at its last part. */
-function hashFile(path: string): { readonly hash: Sha256; readonly size: number; readonly executable: boolean } {
+export function hashFile(path: string) {
   const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
+    const initial = fstatSync(descriptor);
+    if (!initial.isFile()) throw new Error(`${path} is not a regular file`);
     const hash = createHash('sha256');
-    const piece = Buffer.alloc(READ_PIECE);
+    const piece = Buffer.alloc(Math.min(READ_PIECE, initial.size + 1));
     let size = 0;
     for (;;) {
-      const read = readSync(descriptor, piece, 0, READ_PIECE, null);
+      const read = readSync(descriptor, piece, 0, piece.length, null);
       if (read === 0) break;
       hash.update(piece.subarray(0, read));
       size += read;
     }
     const digest = hash.digest('hex');
     if (!Sha256.is(digest)) throw new Error('sha256 produced a malformed digest');
-    return { hash: digest, size, executable: Boolean(fstatSync(descriptor).mode & 0o100) };
+    const { mode } = fstatSync(descriptor);
+    return { hash: digest, size, executable: Boolean(mode & 0o100), mode };
   } finally {
     closeSync(descriptor);
   }
@@ -175,7 +178,12 @@ export function importLeavesOut(root: string, path: string): Option<string> {
   let rules: readonly IgnoreRule[] = [];
   for (let index = 0; index < parts.length; index++) {
     const base = parts.slice(0, index).join('/');
-    const ignoreFile = join(root, ...parts.slice(0, index), '.gitignore');
+    const parent = join(root, ...parts.slice(0, index));
+    // Stop before looking for rules through a link. The destination
+    // check will reject a non-directory ancestor before publication.
+    const stat = index ? lstatSync(parent, { throwIfNoEntry: false }) : undefined;
+    if (stat && !stat.isDirectory()) break;
+    const ignoreFile = join(parent, '.gitignore');
     try {
       if (lstatSync(ignoreFile).isFile()) rules = [...rules, ...parseIgnore(base, readFileSync(ignoreFile, 'utf8'))];
     } catch {
