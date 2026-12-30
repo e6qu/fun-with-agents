@@ -22,8 +22,9 @@ import type { SandboxSettings } from './pure/sandbox-rules.ts';
  * 8: stream native shell changes through private content-addressed staging.
  * 9: native permission changes can retain the original file chunks.
  * 10: checked import pieces, file-version diffs and native copy and range publication.
+ * 11: byte slices without a whole-file line count for partial transfers.
  */
-export const SANDBOX_PROTOCOL = 10;
+export const SANDBOX_PROTOCOL = 11;
 
 export const REALM_LINE = 'R';
 export const SANDBOX_LINE = 'S';

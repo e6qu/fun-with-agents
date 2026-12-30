@@ -10,7 +10,7 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, read
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { WorkspacePath, textPayload } from '@fwa/core';
+import { WorkspacePath, fileDiff, some, textPayload, utf8Encode } from '@fwa/core';
 import type { WorkspaceMove } from '@fwa/core';
 import { exportGuard, exportPatch, exportTo, hiddenPatterns, importSource, openSqliteStore, readListed, scanDirectory } from '@fwa/host-node';
 import type { ImportLimits, Scan } from '@fwa/host-node';
@@ -980,7 +980,7 @@ test('PJ1: directory export reads eligible changed bytes once in bounded ranges 
     opened.workspace.fs = async request => {
       const reply = await fs(request);
       if (request.kind !== 'Read') return reply;
-      assert.equal(request.range.kind, 'Bytes');
+      assert.equal(request.range.kind, 'Slice');
       const { offset, length } = request.range;
       reads.push([request.path, offset, length]);
       if (request.path === '/workspace/data' && offset === 0) {
@@ -1182,6 +1182,79 @@ test('turn review hides protected names and distinguishes an exact fit from a sp
     assert.ok(clipped.ok && !clipped.value.complete);
     assert.equal(clipped.value.diff.length, client.MAX_TURN_DIFF_CHARS - 1);
     assert.ok(clipped.value.diff === header + prefix);
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('large modified files preserve the full diff, hunk positions and counts through checked slices', async () => {
+  const parent = tempDirectory('review-window');
+  const source = join(parent, 'source');
+  const block = 256 * 1024;
+  const line = 'a'.repeat(127) + '\n';
+  const head = line.repeat(2048);
+  const tail = line.repeat(2048) + 'last';
+  const cases: [string, string, string][] = [
+    ['insert', head + tail, head + 'new\n' + tail],
+    ['delete', 'new\n' + tail, tail],
+    ['change', head + 'old\n' + tail, head + 'new\n' + tail],
+    ['wide', head + 'a\nb\nc\n' + tail, head + 'A\nb\nC\n' + tail],
+    ['partial', head + 'end\n', head + 'end'],
+    ['join', head + 'end\n', head + 'appendend\n'],
+    ['prefix', 'old' + tail, 'new' + tail],
+    ['empty', '', head],
+    ['unicode', 'x'.repeat(block - 1) + '😀', 'x'.repeat(block - 1) + '😁'],
+    ['binary', head + 'old\n\0', head + 'new\n\0'],
+  ];
+  for (const [name, before] of cases) write(source, name, before);
+  const opened = await open(join(parent, 'session'), config, scriptedProvider('anthropic', []).provider);
+  try {
+    await importInto(opened, source);
+    await opened.session.settled();
+    const project = opened.session.project;
+    const base = project.importBase();
+    assert.ok(base.ok);
+    const { layer, move } = base.value;
+    const fs = opened.workspace.fs.bind(opened.workspace);
+    const save = async (name: string, value: string) => {
+      const result = await fs({ kind: 'Write', layer, path: workspacePath('/workspace/' + name),
+        content: textPayload(value), mode: 'ImportRegular', guard: { kind: 'Unguarded' }, protected: [] });
+      assert.equal(result.kind, 'Written');
+    };
+    const expected = new Map<string, ReturnType<typeof fileDiff>>();
+    for (const [name, before, after] of cases) {
+      await save(name, after);
+      expected.set(name, fileDiff({ path: name, change: 'Modified', before: some(utf8Encode(before)), after: some(utf8Encode(after)) }));
+    }
+    let change = false;
+    opened.workspace.fs = async request => {
+      if (request.kind === 'Read') {
+        assert.equal(request.range.kind, 'Slice');
+        assert.ok(request.range.length > 0 && request.range.length <= block);
+        // A peer edits the current version after the initial forward scan.
+        if (change && request.layer === layer && request.path === '/workspace/change' && request.range.offset % block !== 0) {
+          change = false;
+          await save('change', 'different');
+        }
+      }
+      return fs(request);
+    };
+    for (const limit of [0, 100, Infinity]) {
+      const done = await project.review(layer, move.sealed, {
+        select: () => limit,
+        accept: ({ path }, result) => {
+          const full = expected.get(path);
+          assert.ok(full, path);
+          assert.deepEqual(result.counts, full.counts, path);
+          assert.ok(result.text === full.text.slice(0, limit), path + ' at ' + limit);
+        },
+      });
+      assert.deepEqual(done, { ok: true, value: cases.length });
+    }
+    change = true;
+    const stale = await project.review(layer, move.sealed, { select: name => name === 'change' ? 0 : undefined,
+      accept: () => assert.fail('a stale version was used') });
+    assert.ok(!stale.ok && /workspace changed during diff/.test(stale.error) && !change);
   } finally {
     await opened.workspace.terminate();
   }

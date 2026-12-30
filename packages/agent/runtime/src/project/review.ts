@@ -1,5 +1,6 @@
-// Review one planned COW change at a time. Only a text-to-text edit
-// requires both complete texts for the line comparison.
+// Review one planned COW change at a time. Large text edits trim
+// matching lines before the line comparison.
+import { REVIEW_PIECE_BYTES, TextScan, windowDiff } from './window.ts';
 import { client } from '@fwa/codec';
 import { concatBytes, none, ok, oneSidedDiff, reviewDiff, some } from '@fwa/core';
 import type { DiffFile, FilePair, FileReview, Option, Result } from '@fwa/core';
@@ -40,38 +41,14 @@ interface TextBody {
 }
 
 async function body(project: Project, version: ExportVersion, limit: number): Promise<Result<TextBody | undefined, string>> {
-  // Preserve a leading BOM like core.textOf. Flush at EOF so an unfinished
-  // UTF-8 sequence is binary even when it follows the displayed prefix.
-  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  let text = '';
-  let lines = 0;
-  let last = 10;
-  let binary = false;
+  const scan = new TextScan();
+  let valid = true;
   const read = await project.readVersion(version, bytes => {
-    if (bytes.includes(0)) {
-      binary = true;
-      return false;
-    }
-    let part: string;
-    try {
-      part = decoder.decode(bytes, { stream: true });
-    } catch {
-      binary = true;
-      return false;
-    }
-    if (text.length < limit) text += part.slice(0, limit - text.length);
-    for (let i = bytes.indexOf(10); i !== -1; i = bytes.indexOf(10, i + 1)) lines++;
-    last = bytes[bytes.length - 1] ?? last;
-    return true;
+    valid = scan.push(bytes, limit);
+    return valid;
   }, 'diff');
   if (!read.ok) return read;
-  if (binary) return ok(undefined);
-  try {
-    decoder.decode();
-  } catch {
-    return ok(undefined);
-  }
-  return ok({ text, lines: last === 10 ? lines : lines + 1 });
+  return ok(valid && scan.finish() ? { text: scan.text, lines: scan.lines } : undefined);
 }
 
 export async function reviewFile(project: Project, file: ExportFile, limit: number): Promise<Result<FileReview, string>> {
@@ -79,6 +56,7 @@ export async function reviewFile(project: Project, file: ExportFile, limit: numb
   const { before, after } = file;
   if (before && after) {
     if (before.hash === after.hash && before.size === after.size) return ok(reviewDiff(meta, '', '', true, limit));
+    if (before.size + after.size > REVIEW_PIECE_BYTES) return windowDiff(project, meta, before, after, limit);
     const a = await body(project, before, Infinity);
     if (!a.ok) return a;
     if (!a.value) return ok(reviewDiff(meta, undefined, undefined, false, limit));

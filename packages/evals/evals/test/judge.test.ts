@@ -168,7 +168,7 @@ test('MA12, K4: a check whose deadline passes while the judge’s files are read
   let read: Promise<unknown> = Promise.resolve();
   workspace.fs = (request) => {
     // The judge reads the changed files from their start, a bounded number of bytes: that read is held until its deadline has passed.
-    if (request.kind === 'Read' && request.range.kind === 'Bytes' && request.path === '/workspace/lib/greet.py') {
+    if (request.kind === 'Read' && request.range.kind === 'Slice' && request.path === '/workspace/lib/greet.py') {
       const reply = released.then(() => fs(request));
       read = reply;
       return reply;

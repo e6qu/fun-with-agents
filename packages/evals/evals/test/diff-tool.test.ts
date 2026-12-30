@@ -351,7 +351,7 @@ test('diff selects before reading and streams stats across UTF-8 boundaries', as
     opened.workspace.fs = async request => {
       const reply = await fs(request);
       if (request.kind === 'Read') {
-        assert.equal(request.range.kind, 'Bytes');
+        assert.equal(request.range.kind, 'Slice');
         reads.push([request.path, request.range.offset, request.range.length]);
         if (drift && request.path === '/workspace/large.txt' && request.range.offset > 0) await save('blob.bin', 'changed');
       }

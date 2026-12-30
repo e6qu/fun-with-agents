@@ -6,6 +6,7 @@
 // layer operations are idempotent under their keys (O4), and the message that
 // tells the agent is committed in the same transaction that closes the record.
 
+import { REVIEW_PIECE_BYTES } from './window.ts';
 import { descriptor, readPair, reviewFile, sameVersions } from './review.ts';
 export { sameVersions } from './review.ts';
 import { Count, IMPORT_PIECE_BYTES, OCTET_STREAM, WorkspacePath, describeFsError, err, protectsPath, hashBytes, isNonEmpty, latestImport, listTurns, manifestDigest, nearestRewindable, ok } from '@fwa/core';
@@ -383,22 +384,35 @@ export class Project {
   }
 
   async readVersion(file: ExportVersion, visit: (piece: Uint8Array) => boolean, operation: 'diff' | 'export'): Promise<Result<null, ProjectError>> {
-    const { path, layer, size } = file;
-    if (this.relative(path) === undefined || !Number.isSafeInteger(size) || size < 0) return err('invalid export file');
-    for (let offset = 0; offset < size;) {
-      const length = Math.min(256 * 1024, size - offset);
-      const reply = await this.host.workspace.fs({ kind: 'Read', layer, path, range: { kind: 'Bytes', offset, length } });
-      if (reply.kind !== 'ReadDone' || reply.info.path !== path || reply.info.kind !== 'File' ||
-          reply.info.content.kind !== 'FileContent' || reply.info.content.hash !== file.hash ||
-          reply.info.mode !== file.mode || reply.info.size !== size || reply.content.bytes.length !== length) {
-        if (operation === 'diff') return err('workspace changed during diff, retry the comparison');
-        const detail = reply.kind === 'FsFailed' ? ': ' + describeFsError(reply.error) : '';
-        return err(`workspace changed during export at ${path}${detail}, nothing was written`);
-      }
-      if (!visit(reply.content.bytes)) break;
+    return this.readSpan(file, 0, file.size, visit, operation);
+  }
+
+  async readSpan(file: ExportVersion, start: number, end: number, visit: (piece: Uint8Array) => boolean, operation: 'diff' | 'export' = 'diff'): Promise<Result<null, ProjectError>> {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start > end ||
+        end > file.size || !Number.isSafeInteger(file.size) || this.relative(file.path) === undefined) return err('invalid file range');
+    for (let offset = start; offset < end;) {
+      const length = Math.min(REVIEW_PIECE_BYTES, end - offset);
+      const piece = await this.readPiece(file, offset, length, operation);
+      if (!piece.ok) return piece;
+      if (!visit(piece.value)) break;
       offset += length;
     }
     return ok(null);
+  }
+
+  async readPiece(file: ExportVersion, offset: number, length: number, operation: 'diff' | 'export' = 'diff'): Promise<Result<Uint8Array, ProjectError>> {
+    const { path, layer, size } = file;
+    if (this.relative(path) === undefined || !Number.isSafeInteger(size) || !Number.isSafeInteger(offset) ||
+        !Number.isSafeInteger(length) || offset < 0 || length < 1 || length > REVIEW_PIECE_BYTES || offset > size - length) return err('invalid file range');
+    const reply = await this.host.workspace.fs({ kind: 'Read', layer, path, range: { kind: 'Slice', offset, length } });
+    if (reply.kind !== 'ReadDone' || reply.info.path !== path || reply.info.kind !== 'File' ||
+        reply.info.content.kind !== 'FileContent' || reply.info.content.hash !== file.hash ||
+        reply.info.mode !== file.mode || reply.info.size !== size || reply.content.bytes.length !== length) {
+      if (operation === 'diff') return err('workspace changed during diff, retry the comparison');
+      const detail = reply.kind === 'FsFailed' ? ': ' + describeFsError(reply.error) : '';
+      return err(`workspace changed during export at ${path}${detail}, nothing was written`);
+    }
+    return ok(reply.content.bytes);
   }
 
   /** Complete pairs for SDK callers and Git patch encoding. */

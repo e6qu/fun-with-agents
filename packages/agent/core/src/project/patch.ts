@@ -134,11 +134,11 @@ export function unifiedHunks(before: string, after: string): string {
   return renderHunks(lineEdits(before, after), Infinity);
 }
 
-function renderHunks(edits: readonly Edit[], limit: number): string {
+function renderHunks(edits: readonly Edit[], limit: number, skipped = 0): string {
   const oldBefore: number[] = [];
   const newBefore: number[] = [];
-  let olds = 0;
-  let news = 0;
+  let olds = skipped;
+  let news = skipped;
   for (const edit of edits) {
     oldBefore.push(olds);
     newBefore.push(news);
@@ -281,28 +281,44 @@ function heading(file: DiffFile) {
   return { header, modes, a, b };
 }
 
-/** A file added or removed has just one hunk. The line count comes from
- * the complete file even when only a prefix is needed for display. */
-export function oneSidedDiff(file: DiffFile, prefix: string, lines: number, limit: number): FileReview {
-  const added = file.change === 'Added' ? lines : 0;
-  const removed = file.change === 'Removed' ? lines : 0;
-  const counts: LineCounts = { kind: 'Text', added, removed };
+/** A prefix of a run of lines. When clipped, the prefix already
+ * contains enough code units to fill the whole answer on its own. */
+interface LineRun {
+  readonly prefix: string;
+  readonly lines: number;
+}
+
+function signed(run: LineRun, sign: string): string {
+  if (!run.lines) return '';
+  const ended = run.prefix.endsWith('\n');
+  const body = ended ? run.prefix.slice(0, -1) : run.prefix;
+  return sign + body.replaceAll('\n', '\n' + sign) + '\n' + (ended ? '' : '\\ No newline at end of file\n');
+}
+
+/** One replacement hunk with up to CONTEXT_LINES on either side. */
+export function replacementDiff(file: DiffFile, skipped: number, head: LineRun, before: LineRun, after: LineRun, tail: LineRun, limit: number): FileReview {
+  const counts: LineCounts = { kind: 'Text', added: after.lines, removed: before.lines };
   if (!limit) return { text: '', counts };
   const { header, a, b } = heading(file);
   let text = `${header}--- ${a}\n+++ ${b}\n`;
-  if (lines) {
-    text += `@@ -${range(0, removed)} +${range(0, added)} @@\n`;
-    const sign = added ? '+' : '-';
-    const body = prefix.endsWith('\n') ? prefix.slice(0, -1) : prefix;
-    text += sign + body.replaceAll('\n', '\n' + sign) + '\n';
-    if (!prefix.endsWith('\n')) text += '\\ No newline at end of file\n';
+  if (before.lines || after.lines) {
+    const context = head.lines + tail.lines;
+    text += `@@ -${range(skipped, context + before.lines)} +${range(skipped, context + after.lines)} @@\n`;
+    text += signed(head, ' ') + signed(before, '-') + signed(after, '+') + signed(tail, ' ');
   }
   return { text: text.slice(0, limit), counts };
 }
 
+/** A file added or removed has just one hunk. */
+export function oneSidedDiff(file: DiffFile, prefix: string, lines: number, limit: number): FileReview {
+  const empty = { prefix: '', lines: 0 };
+  const run = { prefix, lines };
+  return replacementDiff(file, 0, empty, file.change === 'Removed' ? run : empty, file.change === 'Added' ? run : empty, empty, limit);
+}
+
 /** Undefined denotes binary data. Identical versions can report a
  * permission change without decoding either body. */
-export function reviewDiff(file: DiffFile, before: string | undefined, after: string | undefined, identical: boolean, limit: number): FileReview {
+export function reviewDiff(file: DiffFile, before: string | undefined, after: string | undefined, identical: boolean, limit: number, skipped = 0): FileReview {
   const { header, modes, a, b } = heading(file);
   if (identical) return { text: modes ? header.slice(0, limit) : '', counts: { kind: 'Text', added: 0, removed: 0 } };
   if (before === undefined || after === undefined) {
@@ -316,7 +332,7 @@ export function reviewDiff(file: DiffFile, before: string | undefined, after: st
     if (edit.kind === 'Remove') removed++;
   }
   const start = `${header}--- ${a}\n+++ ${b}\n`;
-  const text = start.length >= limit ? start.slice(0, limit) : start + renderHunks(edits, limit - start.length);
+  const text = start.length >= limit ? start.slice(0, limit) : start + renderHunks(edits, limit - start.length, skipped);
   return { text, counts: { kind: 'Text', added, removed } };
 }
 

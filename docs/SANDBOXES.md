@@ -258,9 +258,10 @@ depends on the executor and the configured grace period (design 7.1).
 
 ### Restarting a named sandbox
 
-Restart the broker and reconnect clients on the same build. Protocol 10
-requires support for streamed imports, file version checks on export and
-Docker range and copy requests. Update remote workers alongside the broker.
+Restart the broker and reconnect clients on the same build. Protocol 11
+adds `Slice` reads so transferring a byte range no longer needs a file-wide
+line count. Partial slices report `PartialBytes`. The existing `Bytes` request
+continues to include line counts for partial reads. Update remote workers alongside the broker.
 Imported files arrive on a private fork. The workspace records unfinished
 files on disk and verifies the scanned checksum before accepting the last
 piece. If another member changes the tree while a copy runs, the import is

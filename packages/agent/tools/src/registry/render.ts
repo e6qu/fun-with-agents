@@ -35,6 +35,7 @@ export function renderFsReplyForModel(reply: FsReply): Payload {
       if (decoded.kind === 'NotUtf8') {
         return textPayload(`[binary file: ${reply.info.size} bytes, content hash ${reply.info.content.kind === 'FileContent' ? reply.info.content.hash : 'none'}]`);
       }
+      if (reply.coverage.kind === 'PartialBytes') return textPayload(`${decoded.text}\n[partial read]`);
       if (reply.coverage.kind === 'Partial') {
         return textPayload(`${decoded.text}\n[partial read: the file has ${reply.coverage.totalLines} lines]`);
       }

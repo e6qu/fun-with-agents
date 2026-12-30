@@ -555,7 +555,10 @@ test('native publication shares unchanged chunks across a COW snapshot with a sm
   const extra = Number(scalar(store, 'SELECT sum(length(data)) FROM chunks')) - initial;
   assert.ok(extra > 0 && extra <= size, String(extra));
   for (const layer of [snapshot.sealed, snapshot.opened]) {
-    const reply = fs.handle({ kind: 'Read', layer, path: target, range: { kind: 'Bytes', offset: size * count - 1, length: 1 } });
+    const before = fs.cacheStats();
+    const reply = fs.handle({ kind: 'Read', layer, path: target, range: { kind: 'Slice', offset: size * count - 1, length: 1 } });
+    const after = fs.cacheStats();
+    assert.equal(after.hits + after.misses - before.hits - before.misses, 1, 'a one-byte slice loads just the covering chunk');
     assert.equal(reply.kind, 'ReadDone');
     assert.equal(reply.content.bytes[0], layer === snapshot.sealed ? 21 : 42);
   }

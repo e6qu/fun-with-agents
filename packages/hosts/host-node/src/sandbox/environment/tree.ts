@@ -63,7 +63,7 @@ export async function checkout(client: RealmClient, request: ExecRequest, root: 
     for (let offset = 0; offset < info.size; offset += PIECE) {
       signal.throwIfAborted();
       const length = Math.min(PIECE, info.size - offset);
-      const read = await client.fs({ kind: 'Read', layer, path, range: { kind: 'Bytes', offset, length } });
+      const read = await client.fs({ kind: 'Read', layer, path, range: { kind: 'Slice', offset, length } });
       if (read.kind !== 'ReadDone' || read.content.bytes.length !== length || info.content.kind !== 'FileContent' ||
           read.info.content.kind !== 'FileContent' || info.content.hash !== read.info.content.hash ||
           read.info.mode !== info.mode || read.info.size !== info.size || read.info.path !== path) {

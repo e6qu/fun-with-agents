@@ -39,6 +39,11 @@ export type ReadRange =
   | { readonly kind: 'Lines'; readonly from: number; readonly count: number }
   | { readonly kind: 'Bytes'; readonly offset: number; readonly length: number };
 
+/** Internal transfers can skip the file-wide line count of a partial
+ * Bytes read. Keep Slice out of recorded agent tool operations. */
+export type WorkspaceReadRange = ReadRange
+  | { readonly kind: 'Slice'; readonly offset: number; readonly length: number };
+
 export type WriteMode = 'Create' | 'Overwrite' | 'CreateOrOverwrite';
 
 export type EditOccurrence = 'ExactlyOne' | 'All';
@@ -114,7 +119,7 @@ export type FsRequest =
       readonly executable: boolean;
       readonly content: Payload;
     }
-  | { readonly kind: 'Read'; readonly layer: LayerId; readonly path: WorkspacePath; readonly range: ReadRange }
+  | { readonly kind: 'Read'; readonly layer: LayerId; readonly path: WorkspacePath; readonly range: WorkspaceReadRange }
   /**
    * `protected`: the read-only zones of the agent that asks (18.4, 30.1). A
    * file where a zone lets the agent only add files is written only when none
@@ -237,8 +242,8 @@ export type FsReply =
       readonly kind: 'ReadDone';
       readonly info: EntryInfo;
       readonly content: Payload;
-      /** `Partial` when the range did not cover the whole file. */
-      readonly coverage: { readonly kind: 'Whole' } | { readonly kind: 'Partial'; readonly totalLines: number };
+      /** A partial Slice carries no line count. */
+      readonly coverage: { readonly kind: 'Whole' } | { readonly kind: 'PartialBytes' } | { readonly kind: 'Partial'; readonly totalLines: number };
     }
   | { readonly kind: 'ImportProgress'; readonly received: number }
   | { readonly kind: 'Written'; readonly change: FileChange }
