@@ -14,27 +14,18 @@ const K = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
-export function sha256Bytes(data: Uint8Array): Uint8Array {
+/** Feed complete blocks directly, saving only the unconsumed suffix.
+ * The final digest includes all bytes supplied so far. */
+export function sha256Stream() {
   const h = new Uint32Array([
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
   ]);
-  const bitLenHi = Math.floor(data.length / 0x20000000);
-  const bitLenLo = (data.length << 3) >>> 0;
-  const padded = new Uint8Array((((data.length + 9 + 63) >> 6) << 6) >>> 0);
-  padded.set(data);
-  padded[data.length] = 0x80;
-  const n = padded.length;
-  padded[n - 8] = (bitLenHi >>> 24) & 255;
-  padded[n - 7] = (bitLenHi >>> 16) & 255;
-  padded[n - 6] = (bitLenHi >>> 8) & 255;
-  padded[n - 5] = bitLenHi & 255;
-  padded[n - 4] = (bitLenLo >>> 24) & 255;
-  padded[n - 3] = (bitLenLo >>> 16) & 255;
-  padded[n - 2] = (bitLenLo >>> 8) & 255;
-  padded[n - 1] = bitLenLo & 255;
-
   const w = new Uint32Array(64);
-  for (let off = 0; off < n; off += 64) {
+  const tail = new Uint8Array(64);
+  let length = 0;
+  let finished = false;
+
+  function compress(padded: Uint8Array, off: number): void {
     for (let i = 0; i < 16; i++) {
       const j = off + i * 4;
       w[i] =
@@ -81,15 +72,51 @@ export function sha256Bytes(data: Uint8Array): Uint8Array {
     h[6] = ((h[6] ?? 0) + g) >>> 0;
     h[7] = ((h[7] ?? 0) + hh) >>> 0;
   }
-  const out = new Uint8Array(32);
-  for (let i = 0; i < 8; i++) {
-    const v = h[i] ?? 0;
-    out[i * 4] = v >>> 24;
-    out[i * 4 + 1] = (v >>> 16) & 255;
-    out[i * 4 + 2] = (v >>> 8) & 255;
-    out[i * 4 + 3] = v & 255;
+
+  function update(data: Uint8Array): void {
+    if (finished) throw new Error('sha256 already finalized');
+    const pending = length % 64;
+    length += data.length;
+    let offset = 0;
+    if (pending) {
+      offset = Math.min(64 - pending, data.length);
+      tail.set(data.subarray(0, offset), pending);
+      if (pending + offset < 64) return;
+      compress(tail, 0);
+    }
+    for (; offset + 64 <= data.length; offset += 64) compress(data, offset);
+    if (offset < data.length) tail.set(data.subarray(offset));
   }
-  return out;
+
+  function digest(): Uint8Array {
+    if (finished) throw new Error('sha256 already finalized');
+    finished = true;
+    const pending = length % 64;
+    const padded = new Uint8Array(pending < 56 ? 64 : 128);
+    padded.set(tail.subarray(0, pending));
+    padded[pending] = 0x80;
+    const view = new DataView(padded.buffer);
+    view.setUint32(padded.length - 8, Math.floor(length / 0x20000000));
+    view.setUint32(padded.length - 4, length << 3);
+    for (let off = 0; off < padded.length; off += 64) compress(padded, off);
+    const out = new Uint8Array(32);
+    for (let i = 0; i < 8; i++) {
+      const v = h[i] ?? 0;
+      out[i * 4] = v >>> 24;
+      out[i * 4 + 1] = (v >>> 16) & 255;
+      out[i * 4 + 2] = (v >>> 8) & 255;
+      out[i * 4 + 3] = v & 255;
+    }
+    return out;
+  }
+
+  return { update, digest };
+}
+
+export function sha256Bytes(data: Uint8Array): Uint8Array {
+  const stream = sha256Stream();
+  stream.update(data);
+  return stream.digest();
 }
 
 export function sha256Hex(data: Uint8Array): string {

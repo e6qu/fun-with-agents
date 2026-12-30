@@ -17,6 +17,9 @@ import {
   err,
   patchExistingPaths,
   hashBytes,
+  IMPORT_PIECE_BYTES,
+  sha256Stream,
+  toHex,
   none,
   OCTET_STREAM,
   ok,
@@ -452,7 +455,7 @@ export class WorkspaceFs {
     const current = this.layerById(tree);
     if (current.kind === 'None' || current.value.sealed) throw corrupt('missing shared working tree');
     const live = current.value;
-    if (action === 'Publish' && live.parent.kind === 'Some' && live.parent.value === row.parent.value &&
+    if (action === 'Publish' && !this.incompleteImport(row.key) && live.parent.kind === 'Some' && live.parent.value === row.parent.value &&
         this.sql('SELECT 1 FROM entries WHERE layer_id = ? LIMIT 1').get([live.key]).kind === 'None') {
       // The staged layer becomes the sealed import. Recreate the empty
       // writable tree above it, keeping the tree id and pinning the import
@@ -947,6 +950,14 @@ export class WorkspaceFs {
     const size = offset + bytes.length;
     if (size > this.maxFileBytes) throw new InvalidPiece(`${path} holds at least ${size} bytes; a file may hold ${this.maxFileBytes}`);
     if (target === STAGING && last.kind === 'None') this.stageDirectory(roots, WorkspacePath.parent(path));
+    this.appendChunks(target, path, last, bytes);
+    if (piece.end === 'Last') {
+      const hash = contentHash(this.chunkHashes(target, path));
+      this.putEntry(target, path, { kind: 'File', mode: FILE_MODE, size, mtime: this.now(), hash: some(hash) });
+    }
+  }
+
+  private appendChunks(target: LayerKey | Scratch, path: WorkspacePath, last: Option<ChunkRow>, bytes: Uint8Array): void {
     // Every chunk but the last was cut by its content; the last was cut where the piece ended, so it is cut again with what follows.
     let start = 0;
     let content = bytes;
@@ -960,10 +971,64 @@ export class WorkspaceFs {
       content = content.subarray(length);
       start += length;
     }
-    if (piece.end === 'Last') {
-      const hash = contentHash(this.chunkHashes(target, path));
-      this.putEntry(target, path, { kind: 'File', mode: FILE_MODE, size, mtime: this.now(), hash: some(hash) });
+  }
+
+  private incompleteImport(top: LayerKey): string | undefined {
+    const row = this.sql('SELECT value FROM meta WHERE key = ?').get(['import_piece:' + top]);
+    return row.kind === 'Some' ? textAt(row.value, 0) : undefined;
+  }
+
+  // One file at a time per draft. A partial write survives a worker restart
+  // with its marker. It may be continued or discarded, never published.
+  private importPiece(request: Extract<FsRequest, { kind: 'ImportPiece' }>): FsResult<FsReply> {
+    const { path, layer, key, size, hash, offset, content } = request;
+    const invalid = (detail: string): FsResult<FsReply> => err({ kind: 'InvalidRange', detail });
+    const opened = this.repliedTo(key);
+    if (opened.kind !== 'Some' ||
+        !((/^import-[0-9]+:seal$/.test(key) && opened.value.kind === 'Snapshotted') ||
+          (/^s[0-9]+-import-[0-9]+:stage$/.test(key) && opened.value.kind === 'Forked')) ||
+        opened.value.opened !== layer) return invalid('invalid import draft');
+    const writable = this.writableChain(layer);
+    if (!writable.ok) return writable;
+    const chain = writable.value;
+    const { top } = chain;
+    const bytes = content.bytes;
+    if (!isCount(size) || !isCount(offset) || bytes.length > IMPORT_PIECE_BYTES ||
+        offset + bytes.length > size || (bytes.length === 0 && size !== 0)) return invalid('invalid import piece');
+    if (size > this.maxFileBytes) return err({ kind: 'TooLarge', path, size, limit: this.maxFileBytes });
+    const mode = request.executable ? 0o755 : FILE_MODE;
+    const marker = (n: number) => `${key}:${n}:${size}:${mode}:${hash}:${path}`;
+    const partial = this.incompleteImport(top);
+    const found = this.find(chain, path);
+    if (offset === 0) {
+      if (partial !== undefined) return invalid('unfinished import file');
+      if (found.kind === 'Present' && found.node.kind !== 'File') return err({ kind: 'NotAFile', path });
+      const parent = this.parentDirectory(chain, path);
+      if (!parent.ok) return parent;
+      this.clearTopFile(top, path, this.rowsAt(chain, path));
+    } else if (partial !== marker(offset) || found.kind !== 'Present' || found.layer !== top ||
+               found.node.kind !== 'File' || found.node.size !== offset || found.node.mode !== mode) {
+      return invalid('import piece does not continue the staged file');
     }
+    const last = this.lastChunkRow(top, path);
+    if ((last.kind === 'Some' ? last.value.start + last.value.length : 0) !== offset) return invalid('invalid import offset');
+    this.appendChunks(top, path, last, bytes);
+    const received = offset + bytes.length;
+    const record = 'import_piece:' + top;
+    if (received < size) {
+      this.sql('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run([record, marker(received)]);
+    } else {
+      // The manifest is a raw byte digest, independent of COW chunk cuts.
+      const digest = sha256Stream();
+      this.eachChunk(top, path, size, chunk => {
+        digest.update(chunk);
+        return 'Continue';
+      });
+      if (toHex(digest.digest()) !== hash) return invalid(`${path} changed while it was being imported`);
+      this.sql('DELETE FROM meta WHERE key = ?').run([record]);
+    }
+    this.putEntry(top, path, { kind: 'File', mode, size: received, mtime: this.now(), hash: none });
+    return ok({ kind: 'ImportProgress', received });
   }
 
   private repliedTo(key: string): Option<FsReply> {
@@ -1036,6 +1101,8 @@ export class WorkspaceFs {
     switch (request.kind) {
       case 'Read':
         return this.read(request.layer, request.path, request.range);
+      case 'ImportPiece':
+        return this.importPiece(request);
       case 'Write': {
         const chain = this.writableChain(request.layer);
         if (!chain.ok) return chain;
@@ -1201,6 +1268,7 @@ export class WorkspaceFs {
       case 'SnapshotRetained': {
         const chain = this.writableChain(request.layer);
         if (!chain.ok) return chain;
+        if (this.incompleteImport(chain.value.top)) return err({ kind: 'InvalidRange', detail: 'unfinished import file' });
         this.seal(chain.value.top);
         const opened = this.openLayer(chain.value.top, request.label);
         return opened.ok ? ok({ kind: 'Snapshotted', sealed: request.layer, opened: opened.value }) : opened;
@@ -1274,6 +1342,7 @@ export class WorkspaceFs {
       case 'Seal': {
         const chain = this.chainOf(request.layer);
         if (!chain.ok) return chain;
+        if (this.incompleteImport(chain.value.top)) return err({ kind: 'InvalidRange', detail: 'unfinished import file' });
         this.seal(chain.value.top);
         return ok({ kind: 'Sealed', layer: request.layer });
       }
@@ -2291,6 +2360,7 @@ export class WorkspaceFs {
   private snapshotShared(tree: LayerId, label: string): FsResult<FsReply> {
     const chain = this.writableChain(tree);
     if (!chain.ok) return chain;
+    if (this.incompleteImport(chain.value.top)) return err({ kind: 'InvalidRange', detail: 'unfinished import file' });
     this.seal(chain.value.top);
     const opened = this.openLayer(chain.value.top, label);
     if (!opened.ok) return opened;
@@ -2542,6 +2612,7 @@ export class WorkspaceFs {
   }
 
   private dropLayer(key: LayerKey): void {
+    this.sql('DELETE FROM meta WHERE key = ?').run(['import_piece:' + key]);
     let afterPath = '';
     let afterStart = -1;
     for (;;) {

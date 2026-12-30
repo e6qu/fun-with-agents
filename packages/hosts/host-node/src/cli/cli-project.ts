@@ -13,7 +13,7 @@ import { MAIN_AGENT } from '@fwa/runtime';
 import type { TurnView } from '@fwa/runtime';
 import { piSessionText } from '../interop/pi/pi-session.ts';
 import { exportConversation, exportGuard, exportPatch, exportTo } from '../project/export.ts';
-import { hiddenPatterns, readListed, scanDirectory } from '../project/scan.ts';
+import { hiddenPatterns, importSource, scanDirectory } from '../project/scan.ts';
 import type { NodeSession } from '../session/open-session.ts';
 
 /** What one of these commands was asked to do, its arguments checked. */
@@ -84,12 +84,10 @@ function describeTurn(view: TurnView): string {
 export async function importDirectory(opened: NodeSession, from: string, note: (line: string) => void): Promise<Result<string, string>> {
   const scanned = scanDirectory(from, opened.config.project.import, hiddenPatterns(opened.config.project.protectedPaths));
   if (!scanned.ok) return err(`nothing was imported: ${scanned.error}`);
-  const { root, entries, digest, bytes, skipped, hidden } = scanned.value;
+  const { root, digest, skipped, hidden } = scanned.value;
   for (const left of skipped) note(`# left out: ${left}`);
   for (const left of hidden) note(`# left out, hidden by project.protectedPaths: ${left}`);
-  const imported = await opened.session.project.importFiles({
-    source: root, entries, digest, bytes, read: async (path, executable) => readListed(root, path, executable),
-  });
+  const imported = await opened.session.project.importFiles(importSource(scanned.value));
   if (!imported.ok) return err(imported.error);
   return ok(`imported ${imported.value.files} files (${imported.value.bytes} bytes) from ${root} into ${opened.config.workingDirectory}; sha256 of the list of files ${digest}`);
 }

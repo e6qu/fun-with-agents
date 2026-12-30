@@ -288,6 +288,13 @@ fwa export --patch changes.patch --config examples/config.claude.json --dir ./se
 fwa export --to ~/code/app --config examples/config.claude.json --dir ./session
 ```
 
+`fwa import` and `fwa mcp serve --project` read regular file contents in
+pieces of at most 256 KiB. They wait for each piece to reach the workspace
+before reading more. Keep the source directory idle during the copy. If the
+bytes or executable status differ from the scan, the import fails and the
+previous workspace stays available. A restart discards a partial upload.
+After an interruption, check `fwa diff` before starting another import.
+
 An imported executable script such as `./build.sh` can run directly in a Docker image
 that provides its interpreter. Running `chmod +x build.sh` in Docker also appears in
 `fwa diff` and both export formats, even if the script text stays the same. Import

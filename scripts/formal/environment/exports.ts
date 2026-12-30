@@ -7,7 +7,7 @@ import { textPayload } from '../../../packages/agent/core/src/index.ts';
 import { path } from '../../../packages/agent/core/test/support.ts';
 import { DEFAULT_EXAMPLE, exampleConfig, scriptedProvider } from '../../../packages/evals/evals/src/index.ts';
 import { mainState, open } from '../../../packages/evals/evals/test/support.ts';
-import { exportGuard, exportTo, readListed, scanDirectory } from '../../../packages/hosts/host-node/src/index.ts';
+import { exportGuard, exportTo, importSource, scanDirectory } from '../../../packages/hosts/host-node/src/index.ts';
 
 // 0 absent, 1/2 original bytes, 3/4 replacement bytes, 5 unrelated bytes.
 // Even nonzero versions are executable.
@@ -40,7 +40,7 @@ export async function observeExports(work: string) {
     const scan = scanDirectory(source, limits, guard.hidden);
     assert.ok(scan.ok);
     const project = opened.session.project;
-    const imported = await project.importFiles({ ...scan.value, source, read: async (name, executable) => readListed(source, name, executable) });
+    const imported = await project.importFiles(importSource(scan.value));
     assert.ok(imported.ok);
     for (const name of ['a', 'b']) {
       const reply = await opened.workspace.fs({ kind: 'Write', layer: mainState(opened).layer, path: path('/workspace/' + name),

@@ -1,6 +1,7 @@
 // Runs the conformance suite against the Node backend, and checks S4 against
 // a real process kill.
 
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { spawn, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
@@ -9,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 
-import { Count, none, hashBytes, octetPayload, LayerId, Millis, textPayload, utf8Decode, WorkspacePath } from '@fwa/core';
+import { Count, none, hashBytes, sha256Stream, toHex, octetPayload, LayerId, Millis, textPayload, utf8Decode, WorkspacePath } from '@fwa/core';
 import { realmRequest } from '@fwa/ports';
 import { ProcessRunner } from '../src/realm/process-runner.ts';
 import { serveRealm } from '../src/realm/realm-serve.ts';
@@ -735,6 +736,72 @@ test('native swaps pin both originals and roll back all references on a rejected
   }
   assert.equal(scalar(reopened, 'SELECT count(*) FROM file_chunks WHERE layer_id < 0'), 0);
   assert.equal(scalar(reopened, 'SELECT count(*) FROM chunks'), 2);
+  assert.equal(scalar(reopened, 'SELECT count(*) FROM chunks c WHERE refcount != (SELECT count(*) FROM file_chunks WHERE hash = c.hash)'), 0);
+  reopened.close();
+});
+
+test('incremental file hashes agree with Node across partial blocks and padding boundaries', () => {
+  for (const size of [0, 1, 55, 56, 63, 64, 65, 119, 120, 127, 128, 129, 262143, 262144, 262145]) {
+    const data = Uint8Array.from({ length: size }, (_, i) => (i * 13 + (i >>> 8)) % 251);
+    const expected = createHash('sha256').update(data).digest('hex');
+    assert.equal(hashBytes(data), expected);
+    const stream = sha256Stream();
+    for (let i = 0; i < size;) {
+      const n = Math.min(size - i, (i * 31 + 1) % 147 + 1);
+      const piece = data.slice(i, i + n);
+      stream.update(piece);
+      piece.fill(0);
+      stream.update(new Uint8Array());
+      i += n;
+    }
+    assert.equal(toHex(stream.digest()), expected);
+    assert.throws(() => stream.update(data), /finalized/);
+    assert.throws(() => stream.digest(), /finalized/);
+  }
+});
+
+test('an unfinished file belongs to its import draft and blocks sealing across restarts', () => {
+  const file = freshDatabase();
+  const store = openNodeBlockStore(file);
+  const settings = options(store);
+  const { fs, root } = WorkspaceFs.create(settings);
+  const key = 'import-1:seal';
+  const base = fs.handle({ kind: 'Snapshot', layer: root, key, label: 'before' });
+  assert.equal(base.kind, 'Snapshotted');
+  const layer = base.opened;
+  const target = path('/large');
+  const data = Uint8Array.from({ length: 460123 }, (_, i) => (i * 37 + (i >>> 8)) % 251);
+  const first = { kind: 'ImportPiece', key, layer, path: target, size: data.length, hash: hashBytes(data),
+    executable: true, offset: 0, content: octetPayload(data.subarray(0, 220000)) } as const;
+  const second = { ...first, offset: 220000, content: octetPayload(data.subarray(220000)) };
+  assert.equal(fs.handle({ ...first, key: 'import-2:seal' }).kind, 'FsFailed');
+  assert.equal(fs.handle({ ...first, layer: root }).kind, 'FsFailed');
+  assert.equal(fs.handle({ ...first, content: octetPayload(data) }).kind, 'FsFailed');
+  assert.equal(fs.handle(second).kind, 'FsFailed');
+  assert.deepEqual(fs.handle(first), { kind: 'ImportProgress', received: second.offset });
+  store.close();
+
+  const reopened = openNodeBlockStore(file);
+  const next = WorkspaceFs.open({ ...settings, store: reopened });
+  const close = { kind: 'Snapshot', key: 'import-1:close', layer, label: 'after' } as const;
+  assert.equal(next.handle(close).kind, 'FsFailed');
+  assert.equal(next.handle({ kind: 'Seal', layer }).kind, 'FsFailed');
+  assert.equal(next.handle(first).kind, 'FsFailed');
+  assert.equal(next.handle({ ...second, path: path('/other') }).kind, 'FsFailed');
+  assert.equal(next.handle({ ...second, offset: second.offset - 1 }).kind, 'FsFailed');
+  assert.equal(next.handle({ ...second, executable: false }).kind, 'FsFailed');
+  const damaged = data.slice(second.offset);
+  damaged[0] = damaged[0]! ^ 1;
+  assert.equal(next.handle({ ...second, content: octetPayload(damaged) }).kind, 'FsFailed');
+  assert.equal(next.handle(close).kind, 'FsFailed');
+  assert.deepEqual(next.handle(second), { kind: 'ImportProgress', received: data.length });
+  assert.equal(next.handle(second).kind, 'FsFailed');
+  assert.equal(next.handle(close).kind, 'Snapshotted');
+  const read = next.handle({ kind: 'Read', layer, path: target, range: { kind: 'Whole' } });
+  assert.equal(read.kind, 'ReadDone');
+  assert.equal(read.info.mode, 0o755);
+  assert.deepEqual(read.content.bytes, data);
+  assert.equal(scalar(reopened, "SELECT count(*) FROM meta WHERE key LIKE 'import_piece:%'"), 0);
   assert.equal(scalar(reopened, 'SELECT count(*) FROM chunks c WHERE refcount != (SELECT count(*) FROM file_chunks WHERE hash = c.hash)'), 0);
   reopened.close();
 });

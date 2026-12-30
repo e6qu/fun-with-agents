@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WorkspacePath, none, utf8Decode } from '@fwa/core';
 import { MAIN_AGENT } from '@fwa/runtime';
-import { hiddenPatterns, nodeHost, openNodeSession, readListed, scanDirectory, silentTelemetry } from '@fwa/host-node';
+import { hiddenPatterns, nodeHost, openNodeSession, importSource, scanDirectory, silentTelemetry } from '@fwa/host-node';
 import type { NodeSession } from '@fwa/host-node';
 import { normalizePackageName } from '@fwa/python/install';
 import type { PyodideLock } from '@fwa/python/install';
@@ -162,7 +162,7 @@ class Study {
     await this.idle();
     const config = this.#opened.config;
     const scan = scanDirectory(directory, config.project.import, hiddenPatterns(config.project.protectedPaths));
-    const imported = scan.ok ? await this.#opened.session.project.importFiles({ ...scan.value, source: scan.value.root, read: async (path) => readListed(scan.value.root, path) }) : scan;
+    const imported = scan.ok ? await this.#opened.session.project.importFiles(importSource(scan.value)) : scan;
     this.#opened.session.send('The files are imported. Continue.', 'Next');
     if (!imported.ok) return { error: imported.error };
     return { files: scan.ok ? scan.value.entries.length : 0 };

@@ -7,7 +7,8 @@ Visibility ==
   /\ s.first = s.last
   /\ s.first = Authorized
   /\ s.other = IF s.peer = 0 THEN 0 ELSE 1
-  /\ s.copied = IF s.attempts = 0 THEN s.writes ELSE 0
+  /\ s.copied = IF s.attempts = 0 THEN s.writes + s.partial ELSE 0
+  /\ s.pending = IF s.attempts = 0 THEN s.partial ELSE 0
 Durability ==
   /\ s.receipt = Authorized
   /\ s.pins = Authorized

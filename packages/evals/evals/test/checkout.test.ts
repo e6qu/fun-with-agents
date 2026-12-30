@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { WorkspacePath, textPayload } from '@fwa/core';
 import type { WorkspaceMove } from '@fwa/core';
-import { exportGuard, exportPatch, exportTo, hiddenPatterns, openSqliteStore, readListed, scanDirectory } from '@fwa/host-node';
+import { exportGuard, exportPatch, exportTo, hiddenPatterns, importSource, openSqliteStore, readListed, scanDirectory } from '@fwa/host-node';
 import type { ImportLimits, Scan } from '@fwa/host-node';
 import { agentProcess, letGoOfSessionDirectory } from '@fwa/host-node/testing';
 import { ClientService, NoticeFanout, describeConfigError, parseConfig } from '@fwa/runtime';
@@ -706,6 +706,7 @@ for (const dieAt of ['before:Snapshot:1', 'after:Snapshot:1', 'after:Fork:1', 'w
 
 for (const [dieAt, kept] of [
   ['after:Write:1', false],
+  ['after:ImportPiece:1', false],
   ['after:Rewind:1', false],
   ['before:Snapshot:2', true],
   ['after:Fork:1', true],
@@ -714,7 +715,7 @@ for (const [dieAt, kept] of [
     const directory = join(tempDirectory('import-kill'), 'session');
     // Inside the session's directory, so that on Deno the driver may read it with the permissions the agent has.
     const source = join(directory, 'host');
-    write(source, 'one.txt', 'one\n');
+    write(source, 'one.txt', dieAt === 'after:ImportPiece:1' ? 'x'.repeat(262145) : 'one\n');
     write(source, 'two/two.txt', 'two\n');
     const reached = await moveUntilKilled(directory, [], 'import', source, dieAt);
     assert.equal(reached.at(-1), dieAt);
@@ -887,6 +888,65 @@ test('PJ1: executable changes survive patch and directory export, including mode
       assert.equal(lstatSync(join(source, 'binary')).mode & 0o777, 0o700);
       assert.equal(lstatSync(join(source, 'build')).mode & 0o777, 0o600);
     }
+  } finally { await opened.workspace.terminate(); }
+});
+
+test('PJ1: a streamed import bounds each request, preserves modes and abandons a changed source', async () => {
+  const parent = tempDirectory('import-pieces');
+  const source = join(parent, 'repo');
+  const data = join(source, 'data');
+  const block = 256 * 1024;
+  const body = 'a'.repeat(block) + 'b'.repeat(block) + 'end';
+  write(source, 'data', body);
+  write(source, 'empty', '');
+  chmodSync(data, 0o700);
+  const opened = await open(join(parent, 'session'), config, scriptedProvider('anthropic', []).provider);
+  try {
+    const scan = scanned(source);
+    const project = opened.session.project;
+    const run = () => project.importFiles(importSource(scan));
+    const fs = opened.workspace.fs.bind(opened.workspace);
+    const pieces: [string, number, number][] = [];
+    let change = false;
+    opened.workspace.fs = async request => {
+      assert.notEqual(request.kind, 'Write');
+      const reply = await fs(request);
+      if (request.kind === 'ImportPiece') {
+        pieces.push([request.path, request.offset, request.content.bytes.length]);
+        if (change && request.path === '/workspace/data' && request.offset === block * 2) chmodSync(data, 0o600);
+      }
+      return reply;
+    };
+    // Same size and mode, different bytes. The workspace must reject it.
+    write(source, 'data', body.toUpperCase());
+    const bad = await run();
+    assert.ok(!bad.ok && /changed while it was being imported/.test(bad.error), JSON.stringify(bad));
+    await opened.session.settled();
+    assert.ok(!project.importBase().ok);
+    await assert.rejects(readFile(opened, '/workspace/data'), /NotFound/);
+    write(source, 'data', body);
+    change = true;
+    const late = await run();
+    assert.ok(!late.ok && /changed while it was being imported/.test(late.error), JSON.stringify(late));
+    await opened.session.settled();
+    assert.ok(!project.importBase().ok);
+    change = false;
+    chmodSync(data, 0o700);
+    pieces.length = 0;
+    const result = await run();
+    assert.ok(result.ok, JSON.stringify(result));
+    await opened.session.settled();
+    assert.deepEqual(pieces, [
+      ['/workspace/data', 0, block], ['/workspace/data', block, block], ['/workspace/data', block * 2, 3], ['/workspace/empty', 0, 0],
+    ]);
+    const info = await fs({ kind: 'Stat', path: workspacePath('/workspace/data'), layer: mainState(opened).layer });
+    assert.ok(info.kind === 'Statted' && info.info.mode === 0o755);
+    assert.equal(await readFile(opened, '/workspace/data'), body);
+    assert.equal(await readFile(opened, '/workspace/empty'), '');
+    let read = false;
+    const invalid = await project.importFiles({ ...scan, source, entries: [{ ...scan.entries[0]!, path: '../escape' }],
+      read: async () => { read = true; return new Uint8Array(); } });
+    assert.ok(!invalid.ok && !read && !project.unfinished());
   } finally { await opened.workspace.terminate(); }
 });
 

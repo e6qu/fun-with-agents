@@ -21,8 +21,9 @@ import type { SandboxSettings } from './pure/sandbox-rules.ts';
  * 7: an import writes executable status and content in the same operation.
  * 8: stream native shell changes through private content-addressed staging.
  * 9: native permission changes can retain the original file chunks.
+ * 10: checked import pieces, file-version diffs and native copy and range publication.
  */
-export const SANDBOX_PROTOCOL = 9;
+export const SANDBOX_PROTOCOL = 10;
 
 export const REALM_LINE = 'R';
 export const SANDBOX_LINE = 'S';

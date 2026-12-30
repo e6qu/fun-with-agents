@@ -258,10 +258,13 @@ depends on the executor and the configured grace period (design 7.1).
 
 ### Restarting a named sandbox
 
-Restart the broker and reconnect clients on the same build. Protocol 9 lets
-Docker retain the original chunks for a permission change. The broker and
-clients must agree on this operation before joining a shared workspace. If another member changes the
-tree while a copy runs, the import is dropped. Retry when the tree is idle.
+Restart the broker and reconnect clients on the same build. Protocol 10
+requires support for streamed imports, file version checks on export and
+Docker range and copy requests. Update remote workers alongside the broker.
+Imported files arrive on a private fork. The workspace records unfinished
+files on disk and verifies the scanned checksum before accepting the last
+piece. If another member changes the tree while a copy runs, the import is
+dropped. Retry when the tree is idle.
 A pre-upgrade import interrupted during an in-place copy may have left some
 files in the shared tree. The recovery message flags these for inspection.
 Automatic rollback could erase another member's changes.
