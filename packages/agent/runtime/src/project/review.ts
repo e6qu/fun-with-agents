@@ -1,8 +1,18 @@
 // Review one planned COW change at a time. Only a text-to-text edit
 // requires both complete texts for the line comparison.
+import { client } from '@fwa/codec';
 import { concatBytes, none, ok, oneSidedDiff, reviewDiff, some } from '@fwa/core';
 import type { DiffFile, FilePair, FileReview, Option, Result } from '@fwa/core';
 import type { ExportFile, ExportVersion, Project } from './project.ts';
+
+// A bounded request includes one extra code unit to detect overflow.
+// Avoid ending the API result halfway through a UTF-16 surrogate pair.
+export function diffPreview(text: string): { diff: string; complete: boolean } {
+  const end = client.MAX_TURN_DIFF_CHARS;
+  if (text.length <= end) return { diff: text, complete: true };
+  const last = text.charCodeAt(end - 1);
+  return { diff: text.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end), complete: false };
+}
 
 export function descriptor(file: ExportFile): DiffFile {
   return {

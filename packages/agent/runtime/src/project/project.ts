@@ -324,7 +324,10 @@ export class Project {
     const reply = await this.host.workspace.fs({ kind: 'Diff', layer, against });
     if (reply.kind === 'FsFailed') return err(this.layerProblem(describeFsError(reply.error)));
     if (reply.kind !== 'Diffed') throw new Error(`the workspace answered a diff with ${reply.kind}`);
-    return ok(reply.changes.filter((change) => this.relative(change.path) !== undefined));
+    return ok(reply.changes.filter(change => {
+      const path = this.relative(change.path);
+      return path !== undefined && !this.hidden(path);
+    }));
   }
 
   /** One coherent list, including mode-only changes, without transferring file bodies. */

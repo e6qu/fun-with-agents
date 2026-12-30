@@ -1150,3 +1150,39 @@ test('PJ1: a legacy import without executable flags keeps existing host permissi
     }
   } finally { await opened.workspace.terminate(); }
 });
+
+test('turn review hides protected names and distinguishes an exact fit from a split character', async () => {
+  const scripted = scriptedProvider('anthropic', [reply(say('Done.'))]);
+  const opened = await open(tempDirectory('turn-preview'), config, scripted.provider);
+  try {
+    opened.session.send('Start a turn.', 'Next');
+    await settled(opened);
+    const clients = service(opened);
+    const layer = mainState(opened).layer;
+    const save = async (name: string, value: string) => {
+      const result = await opened.workspace.fs({ kind: 'Write', layer, path: workspacePath('/workspace/' + name),
+        content: textPayload(value), mode: 'CreateOrOverwrite', protected: [], guard: { kind: 'Unguarded' } });
+      assert.equal(result.kind, 'Written');
+    };
+    await save('.env', 'private\n');
+    await save('a', 'probe\n');
+    const listed = await clients.turns();
+    assert.deepEqual(listed.turns[0]?.changes, { kind: 'Known', files: [{ path: '/workspace/a', change: 'Added' }] });
+    const first = await clients.turnDiff(1);
+    assert.ok(first.ok);
+    assert.ok(!first.value.diff.includes('private') && first.value.diff.endsWith('+probe\n'));
+    const header = first.value.diff.slice(0, -'probe\n'.length);
+    const prefix = 'x'.repeat(client.MAX_TURN_DIFF_CHARS - header.length - 1);
+    await save('a', prefix + '\n');
+    const exact = await clients.turnDiff(1);
+    assert.ok(exact.ok && exact.value.complete);
+    assert.equal(exact.value.diff.length, client.MAX_TURN_DIFF_CHARS);
+    await save('a', prefix + '😀\n');
+    const clipped = await clients.turnDiff(1);
+    assert.ok(clipped.ok && !clipped.value.complete);
+    assert.equal(clipped.value.diff.length, client.MAX_TURN_DIFF_CHARS - 1);
+    assert.ok(clipped.value.diff === header + prefix);
+  } finally {
+    await opened.workspace.terminate();
+  }
+});

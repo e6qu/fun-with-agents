@@ -9,6 +9,7 @@
 
 import { ActorId, WorkspacePath, describeFsError, err, none, ok, parseTraceparent } from '@fwa/core';
 import type { DirectoryState, FsReply, ModelRef, Option, Result, TraceContext } from '@fwa/core';
+import { diffPreview } from '../project/review.ts';
 import { client } from '@fwa/codec';
 import { DIRECTORY, MAIN_AGENT } from '../session/session.ts';
 import type { Session, SessionNotice } from '../session/session.ts';
@@ -414,8 +415,7 @@ export class ClientService {
     await this.session.settled();
     const diff = await this.session.project.turnDiff(turn, client.MAX_TURN_DIFF_CHARS + 1);
     if (!diff.ok) return err({ kind: 'NotFound', detail: diff.error });
-    const complete = diff.value.length <= client.MAX_TURN_DIFF_CHARS;
-    return ok({ turn, diff: complete ? diff.value : diff.value.slice(0, client.MAX_TURN_DIFF_CHARS), complete });
+    return ok({ turn, ...diffPreview(diff.value) });
   }
 
   /** The user's terminals (32.5): what the log holds, and commands run, stopped and waited for. */
