@@ -7,12 +7,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { deflateSync } from 'node:zlib';
-import { MISSING_BLOB, err, filePatch, hashBytes, isNonEmpty, manifestChanges, ok, protectsPath, textOf } from '@fwa/core';
-import type { FilePair, ProjectProtectedPath, Result, Sha256 } from '@fwa/core';
+import { MISSING_BLOB, err, filePatch, isNonEmpty, manifestChanges, ok, textOf } from '@fwa/core';
+import type { FilePair, ProjectProtectedPath, Result } from '@fwa/core';
 import { fields, parseJson, string } from '@fwa/codec';
 import type { Project } from '@fwa/runtime';
-import { hiddenPatterns, importLeavesOut, isGitName, readListed, scanDirectory } from './scan.ts';
+import { hashFile, hiddenPatterns, importLeavesOut, isGitName, scanDirectory } from './scan.ts';
 import type { ImportLimits } from './scan.ts';
+import { patchPair, prepare, stageFiles } from './export-plan.ts';
+import type { Planned, Version } from './export-plan.ts';
 
 /** The id git gives a blob: the SHA-1 of `blob <size>\0` and the content. */
 export function gitBlobId(bytes: Uint8Array): string {
@@ -42,7 +44,11 @@ export function pairPatch(pair: FilePair): string {
 
 function writeAll(descriptor: number, bytes: Uint8Array): void {
   let offset = 0;
-  while (offset < bytes.length) offset += writeSync(descriptor, bytes, offset, bytes.length - offset);
+  while (offset < bytes.length) {
+    const n = writeSync(descriptor, bytes, offset, bytes.length - offset);
+    if (!n) throw new Error('incomplete export write');
+    offset += n;
+  }
 }
 
 // A crash can leave a partly written sibling in the checkout. Without a
@@ -156,68 +162,8 @@ export interface Exported {
 
 const IN_GIT = 'it is in a .git directory, which an import never copies';
 
-/** Whether a ReadOnly or Hidden entry covers `path`, in any letter case, as the workspace's zones read them. */
-const matchesAny = (patterns: readonly string[], path: string): boolean => patterns.some((pattern) => protectsPath(pattern, path));
-
-interface Version {
-  readonly hash: Sha256;
-  readonly executable: boolean;
-}
-
-interface Planned {
-  readonly path: string;
-  readonly before: Version | undefined;
-  readonly after: Version | undefined;
-}
-
-function plan(pair: FilePair): Planned {
-  return {
-    path: pair.path,
-    before: pair.before.kind === 'Some' ? { hash: hashBytes(pair.before.value), executable: !!pair.beforeExecutable } : undefined,
-    after: pair.after.kind === 'Some' ? { hash: hashBytes(pair.after.value), executable: !!pair.afterExecutable } : undefined,
-  };
-}
-
 function same(a: Version | undefined, b: Version | undefined, legacy = false): boolean {
   return a?.hash === b?.hash && (legacy || a?.executable === b?.executable);
-}
-
-// A peer can still change a shared tree during export. Check protection
-// and capture the exact versions in one pass. The second pass writes
-// only into a private staging file until the entire plan matches.
-async function prepare(project: Project, guard: ExportGuard) {
-  const base = project.importBase();
-  if (!base.ok) return base;
-  const { layer, move, manifest } = base.value;
-  const readOnly: string[] = [];
-  const hidden: string[] = [];
-  const plans: Planned[] = [];
-  const listed = await project.eachPair(layer, move.sealed, pair => {
-    if (matchesAny(guard.readOnly, pair.path)) readOnly.push(pair.path);
-    else if (matchesAny(guard.hidden, pair.path)) hidden.push(pair.path);
-    else plans.push(plan(pair));
-  });
-  if (!listed.ok) return listed;
-  if (isNonEmpty(readOnly)) {
-    return err(`the session changed files that project.protectedPaths makes read-only for every role, which no tool or program may do; nothing was written. Read-only:\n  ${readOnly.join('\n  ')}`);
-  }
-  async function stage(visit: (pair: FilePair) => void): Promise<Result<number, string>> {
-    let count = 0;
-    let stale = false;
-    const written = await project.eachPair(layer, move.sealed, pair => {
-      if (stale || matchesAny(guard.hidden, pair.path)) return;
-      const expected = plans[count++];
-      const actual = plan(pair);
-      if (!expected || expected.path !== actual.path || !same(expected.before, actual.before) || !same(expected.after, actual.after)) {
-        stale = true;
-        return;
-      }
-      visit(pair);
-    });
-    if (!written.ok) return written;
-    return stale || count !== plans.length ? err('workspace changed during export, nothing was written. Review the changes and retry') : ok(count);
-  }
-  return ok({ plans, stage, hidden, manifest, move });
 }
 
 /** Writes a checked patch with a single rename. */
@@ -227,16 +173,20 @@ export async function exportPatch(project: Project, file: string, guard: ExportG
   const encoder = new TextEncoder();
   let files = 0;
   const leftOut: string[] = [];
-  const written = await replaceFile(file, descriptor =>
-    checked.value.stage(pair => {
-      if (pair.path.split('/').some(isGitName)) {
-        leftOut.push(`${pair.path}: ${IN_GIT}`);
-        return;
+  const { files: changes, verify } = checked.value;
+  const written = await replaceFile(file, async descriptor => {
+    for (const change of changes) {
+      if (change.path.split('/').some(isGitName)) {
+        leftOut.push(`${change.path}: ${IN_GIT}`);
+        continue;
       }
-      writeAll(descriptor, encoder.encode(pairPatch(pair)));
+      const pair = await patchPair(project, change);
+      if (!pair.ok) return pair;
+      writeAll(descriptor, encoder.encode(pairPatch(pair.value)));
       files++;
-    }),
-  );
+    }
+    return verify();
+  });
   return written.ok ? ok({ files, hidden: checked.value.hidden, leftOut }) : written;
 }
 
@@ -264,8 +214,8 @@ function lookAt(root: string, path: string): Found {
     if (index < parts.length - 1 && !stats.isDirectory()) return { kind: 'Other', what: `${parts.slice(0, index + 1).join('/')} is not a directory` };
     if (index === parts.length - 1 && !stats.isFile()) return { kind: 'Other', what: `${path} is not a regular file` };
     if (index === parts.length - 1) {
-      const executable = Boolean(stats.mode & 0o100);
-      return { kind: 'File', hash: hashBytes(readListed(root, path, executable)), executable, mode: stats.mode };
+      const { hash, executable, mode } = hashFile(at);
+      return { kind: 'File', hash, executable, mode };
     }
   }
   return { kind: 'Other', what: 'empty export path' };
@@ -319,7 +269,7 @@ function nameCollision(root: string, plans: readonly Planned[]): string | undefi
 export async function exportTo(project: Project, directory: string, limits: ImportLimits, guard: ExportGuard): Promise<Result<Exported, string>> {
   const checked = await prepare(project, guard);
   if (!checked.ok) return checked;
-  const { plans, stage, hidden, manifest, move } = checked.value;
+  const { files, verify, hidden, manifest, move } = checked.value;
   let resolved: string;
   try { resolved = realpathSync(directory); }
   catch { return err(`${directory} cannot be compared with the import: the directory is missing or unreadable`); }
@@ -329,57 +279,54 @@ export async function exportTo(project: Project, directory: string, limits: Impo
   if (!scanned.ok) return err(`${directory} cannot be compared with the import: ${scanned.error}`);
   const root = scanned.value.root;
   const leftOut = new Map<string, string>();
-  const planned = plans.filter(({ path }) => {
+  const included = files.filter(({ path }) => {
     const leaves = importLeavesOut(root, path);
     if (leaves.kind === 'Some') leftOut.set(path, leaves.value);
     return leaves.kind === 'None';
   });
-  const conflicts: string[] = [];
-  const exported = new Map(planned.map((plan) => [plan.path, plan]));
-  const scannedByPath = new Map(scanned.value.entries.map(entry => [entry.path, entry]));
-  const imported = new Map(manifest.map(entry => [entry.path, entry]));
-  // Legacy manifests knew only the content, so retain existing permissions.
-  const legacy = (path: string) => imported.has(path) && imported.get(path)?.executable === undefined;
-  const matches = (item: Planned, now: Version | undefined) =>
-    same(now, item.before, legacy(item.path)) || same(now, item.after, legacy(item.path));
-  for (const change of manifestChanges(manifest, scanned.value.entries)) {
-    const path = change.replace(/ \((added|changed|removed)\)$/, '');
-    // A file the export already wrote is not a change of the user's: the export was cut short and is run again.
-    const plan = exported.get(path);
-    const now = scannedByPath.get(path);
-    if (plan !== undefined && (now === undefined ? plan.after === undefined : now.hash === plan.after?.hash && (legacy(path) || now.executable === plan.after.executable))) continue;
-    conflicts.push(change);
-  }
-  for (const plan of planned) {
-    const found = lookAt(root, plan.path);
-    if (found.kind === 'Other') {
-      conflicts.push(found.what);
-      continue;
-    }
-    const now = found.kind === 'File' ? found : undefined;
-    // Files the scan leaves out (ignored ones) are checked here too: the export never writes over what it did not see.
-    if (!matches(plan, now) && !conflicts.some((line) => line.startsWith(`${plan.path} (`))) conflicts.push(`${plan.path} (changed)`);
-  }
-  if (isNonEmpty(conflicts)) {
-    return err(`${directory} changed since it was imported (${move.source}); nothing was written. Changed:\n  ${[...new Set(conflicts)].sort().join('\n  ')}`);
-  }
-  const collision = nameCollision(root, planned);
-  if (collision !== undefined) return err(collision);
-  const result = { files: planned.length, hidden, leftOut: [...leftOut].map(([path, why]) => `${path}: ${why}`) };
-  if (!planned.length) return ok(result);
+  const result = { files: included.length, hidden, leftOut: [...leftOut].map(([path, why]) => `${path}: ${why}`) };
   // Unlink the staging file immediately. A crash releases its disk
   // space, and exporting a large checkout uses one file at a time.
   const path = join(root, `.fwa-stage-${randomUUID()}`);
-  const spool = openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  const spool = included.length ? openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600) : -1;
   try {
-    unlinkSync(path);
-    const sizes: number[] = [];
-    const staged = await stage(pair => {
-      if (leftOut.has(pair.path) || pair.after.kind === 'None') return;
-      sizes.push(pair.after.value.length);
-      writeAll(spool, pair.after.value);
-    });
+    if (spool >= 0) unlinkSync(path);
+    const staged = await stageFiles(project, included, manifest, move.digest, piece => writeAll(spool, piece));
     if (!staged.ok) return staged;
+    const planned = staged.value;
+    const conflicts: string[] = [];
+    const exported = new Map(planned.map((plan) => [plan.path, plan]));
+    const scannedByPath = new Map(scanned.value.entries.map(entry => [entry.path, entry]));
+    const imported = new Map(manifest.map(entry => [entry.path, entry]));
+    // Legacy manifests knew only the content, so retain existing permissions.
+    const legacy = (path: string) => imported.has(path) && imported.get(path)?.executable === undefined;
+    const matches = (item: Planned, now: Version | undefined) =>
+      same(now, item.before, legacy(item.path)) || same(now, item.after, legacy(item.path));
+    for (const change of manifestChanges(manifest, scanned.value.entries)) {
+      const path = change.replace(/ \((added|changed|removed)\)$/, '');
+      // A file the export already wrote is not a change of the user's: the export was cut short and is run again.
+      const plan = exported.get(path);
+      const now = scannedByPath.get(path);
+      if (plan !== undefined && (now === undefined ? plan.after === undefined : now.hash === plan.after?.hash && (legacy(path) || now.executable === plan.after.executable))) continue;
+      conflicts.push(change);
+    }
+    for (const plan of planned) {
+      const found = lookAt(root, plan.path);
+      if (found.kind === 'Other') {
+        conflicts.push(found.what);
+        continue;
+      }
+      const now = found.kind === 'File' ? found : undefined;
+      // Files the scan leaves out (ignored ones) are checked here too: the export never writes over what it did not see.
+      if (!matches(plan, now) && !conflicts.some((line) => line.startsWith(`${plan.path} (`))) conflicts.push(`${plan.path} (changed)`);
+    }
+    if (isNonEmpty(conflicts)) {
+      return err(`${directory} changed since it was imported (${move.source}); nothing was written. Changed:\n  ${[...new Set(conflicts)].sort().join('\n  ')}`);
+    }
+    const collision = nameCollision(root, planned);
+    if (collision !== undefined) return err(collision);
+    const verified = await verify();
+    if (!verified.ok) return verified;
 
     // Check every destination again after the asynchronous reads. A
     // concurrent edit must not be mistaken for an interrupted export.
@@ -390,8 +337,6 @@ export async function exportTo(project: Project, directory: string, limits: Impo
       if (!matches(item, now) || importLeavesOut(root, item.path).kind === 'Some') return err(`${item.path} changed during export, nothing was written`);
     }
 
-    let offset = 0;
-    let index = 0;
     const piece = Buffer.alloc(65536);
     for (const item of planned) {
       const target = join(root, ...item.path.split('/'));
@@ -403,31 +348,32 @@ export async function exportTo(project: Project, directory: string, limits: Impo
         if (now) unlinkSync(target);
         continue;
       }
-      const size = sizes[index++];
-      if (size === undefined) throw new Error('incomplete staged export');
-      if (same(now, item.after, legacy(item.path))) {
-        offset += size;
-        continue;
-      }
+      if (same(now, item.after, legacy(item.path))) continue;
       let mode = now?.mode;
       if (mode !== undefined && !legacy(item.path) && item.after.executable !== now?.executable) {
         mode = item.after.executable ? mode | 0o100 | ((mode & 0o044) >> 2) : mode & ~0o111;
       }
       mkdirSync(dirname(target), { recursive: true });
+      const expected = item.after.hash;
       const published = await replaceFile(target, async descriptor => {
-        let remaining = size;
+        const hash = createHash('sha256');
+        let remaining = item.size;
+        let offset = item.offset;
         while (remaining > 0) {
           const n = readSync(spool, piece, 0, Math.min(piece.length, remaining), offset);
           if (!n) throw new Error('short read from staged export');
-          writeAll(descriptor, piece.subarray(0, n));
+          const bytes = piece.subarray(0, n);
+          hash.update(bytes);
+          writeAll(descriptor, bytes);
           remaining -= n;
           offset += n;
         }
+        if (hash.digest('hex') !== expected) return err(`staged contents changed for ${item.path}, left untouched`);
         return ok(null);
       }, mode, item.after.executable, { project, root, expected: now });
       if (!published.ok) return published;
     }
     project.recordExportScratch(root, '');
     return ok(result);
-  } finally { closeSync(spool); }
+  } finally { if (spool >= 0) closeSync(spool); }
 }

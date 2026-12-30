@@ -21,6 +21,19 @@ export interface EntryInfo {
   readonly content: { readonly kind: 'FileContent'; readonly hash: Sha256 } | { readonly kind: 'NoContent' };
 }
 
+/** Metadata of both regular-file sides, observed in one workspace transaction. */
+export interface WorkspaceFileVersion {
+  readonly hash: Sha256;
+  readonly size: number;
+  readonly mode: number;
+}
+
+export interface WorkspaceFileDelta {
+  readonly path: WorkspacePath;
+  readonly before: Option<WorkspaceFileVersion>;
+  readonly after: Option<WorkspaceFileVersion>;
+}
+
 export type ReadRange =
   | { readonly kind: 'Whole' }
   | { readonly kind: 'Lines'; readonly from: number; readonly count: number }
@@ -149,6 +162,8 @@ export type FsRequest =
   | { readonly kind: 'Rewind'; readonly layer: LayerId; readonly to: LayerId; readonly key: string }
   /** Opens a new writable layer on the sealed layer `base`. */
   | { readonly kind: 'Fork'; readonly base: LayerId; readonly label: string; readonly key: string }
+  /** Both file versions for a guarded export, including sizes and modes. */
+  | { readonly kind: 'DiffFiles'; readonly layer: LayerId; readonly against: LayerId }
   /** Changes in `layer` relative to its ancestor `against`. */
   | { readonly kind: 'Diff'; readonly layer: LayerId; readonly against: LayerId }
   /** Applies the changes of sealed layer `child` (relative to its fork point) to `into`. */
@@ -227,6 +242,7 @@ export type FsReply =
   | { readonly kind: 'Snapshotted'; readonly sealed: LayerId; readonly opened: LayerId }
   | { readonly kind: 'Rewound'; readonly opened: LayerId; readonly dropped: readonly LayerId[] }
   | { readonly kind: 'Forked'; readonly opened: LayerId }
+  | { readonly kind: 'FileVersions'; readonly files: readonly WorkspaceFileDelta[] }
   | { readonly kind: 'Diffed'; readonly changes: readonly FileChange[] }
   | { readonly kind: 'Merged'; readonly changes: readonly FileChange[] }
   | { readonly kind: 'Sealed'; readonly layer: LayerId }

@@ -604,8 +604,9 @@ implementation when modifying the decision.
 
 [The fixture](scripts/formal/environment/exports.ts) imports two files, changes
 their contents and flips their executable flags in opposite directions. It runs
-the real exporter on all 36 pairs of six destination versions. It reads the
-files back to check both successful writes and unchanged refusals.
+the real exporter on all 36 pairs of six destination versions, then repeats
+the matrix with one removal and one creation. The fixture reads the files
+back to check both successful writes and unchanged refusals.
 [The runner](scripts/formal/check-lean.ts) compares each decision with Lean.
 Extend both the version table and the readback check when adding metadata.
 This finite comparison does not prove the TypeScript implementation or model
@@ -613,6 +614,28 @@ filesystem races, links, power loss or multi-file atomicity. The
 [checkout tests](packages/evals/evals/test/checkout.test.ts) separately kill a
 writer during its second replacement, substitute a different temporary file
 and retry after restoring the recorded one.
+
+### Reading a consistent export
+
+`DiffFiles` in [WorkspaceFs](packages/sandbox/workspace-host/src/fs/workspace-fs.ts)
+captures the two sides of each changed file in one transaction. Keep its
+[codec](packages/agent/codec/src/wire/domain.ts) and
+[Project](packages/agent/runtime/src/project/project.ts) in sync. The
+[export plan](packages/hosts/host-node/src/project/export-plan.ts) filters
+protected paths before reading any contents. Each byte range must match
+the path, version hash, size, mode and requested length. Check the original
+list again after the last read to catch late changes and path additions.
+This relies on the workspace supplying the bytes of the version it reports.
+The check does not lock the workspace during host publication.
+
+The copy-on-write version identifies a list of storage chunks. For comparison
+with disk, use the SHA-256 of raw bytes from the verified import manifest or
+compute it incrementally. Directory export writes an unlinked staging file
+and verifies the staged bytes again during replacement. Git patch encoding
+still needs one complete pair. Keep the range and drift tests in
+[checkout.test.ts](packages/evals/evals/test/checkout.test.ts) separate from
+the Lean destination check. They inject short reads, simultaneous edits,
+mode changes and a new path after the last read.
 
 ### Saving native shell changes
 

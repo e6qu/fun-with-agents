@@ -29,6 +29,8 @@ import {
 import type {
   EntryInfo,
   FileChange,
+  WorkspaceFileVersion,
+  WorkspaceFileDelta,
   Retention,
   SnapshotState,
   FilePatch,
@@ -1241,6 +1243,7 @@ export class WorkspaceFs {
         }
         return ok({ kind: 'Forked', opened: opened.value });
       }
+      case 'DiffFiles':
       case 'Diff': {
         const chain = this.chainOf(request.layer);
         if (!chain.ok) return chain;
@@ -1250,6 +1253,20 @@ export class WorkspaceFs {
           return err({ kind: 'NotAnAncestor', layer: request.against, of: request.layer });
         }
         const changes = this.changesSince(chain.value, against.value.key);
+        if (request.kind === 'DiffFiles') {
+          const version = (state: PathState): Option<WorkspaceFileVersion> => {
+            if (state.kind === 'Absent' || state.node.kind !== 'File') return none;
+            const { hash, size, mode } = state.node;
+            return some({ hash, size, mode });
+          };
+          const files: WorkspaceFileDelta[] = [];
+          for (const change of changes) {
+            const before = version(change.before);
+            const after = version(change.after);
+            if (before.kind === 'Some' || after.kind === 'Some') files.push({ path: change.path, before, after });
+          }
+          return ok({ kind: 'FileVersions', files });
+        }
         return ok({ kind: 'Diffed', changes: changes.flatMap(fileChanges) });
       }
       case 'Merge':

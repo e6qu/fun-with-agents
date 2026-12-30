@@ -60,6 +60,29 @@ export async function observeExports(work: string) {
       assert.ok(readdirSync(root).every(file => file === 'a' || file === 'b'));
       observed.push({ rows: `1:${x}:4,2:${y}:3`, accepted: result.ok });
     }
+    // Exercise absence on both sides. One deletion and one creation
+    // can each be pending or already complete after an interrupted export.
+    const layer = mainState(opened).layer;
+    const fs = opened.workspace.fs.bind(opened.workspace);
+    assert.equal((await fs({ kind: 'Write', layer, path: path('/workspace/a'), mode: 'ImportRegular',
+      protected: [], guard: { kind: 'Unguarded' }, content: textPayload('original') })).kind, 'Written');
+    assert.equal((await fs({ kind: 'Remove', layer, path: path('/workspace/b'), recursive: false, protected: [] })).kind, 'Removed');
+    assert.equal((await fs({ kind: 'Write', layer, path: path('/workspace/c'), mode: 'ImportExecutable',
+      protected: [], guard: { kind: 'Unguarded' }, content: textPayload('replacement') })).kind, 'Written');
+    for (const x of contents.keys()) for (const y of contents.keys()) {
+      const root = join(work, `membership-${x}-${y}`);
+      mkdirSync(root);
+      const a = join(root, 'a');
+      const b = join(root, 'b');
+      const c = join(root, 'c');
+      place(a, 1);
+      place(b, x);
+      place(c, y);
+      const result = await exportTo(project, root, limits, guard);
+      assert.deepEqual([version(a), version(b), version(c)], result.ok ? [1, 0, 4] : [1, x, y]);
+      assert.ok(readdirSync(root).every(file => file === 'a' || file === 'b' || file === 'c'));
+      observed.push({ rows: `2:${x}:0,0:${y}:4`, accepted: result.ok });
+    }
     return observed;
   } finally { await opened.workspace.terminate(); }
 }

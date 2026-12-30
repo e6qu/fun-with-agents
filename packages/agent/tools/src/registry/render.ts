@@ -73,6 +73,8 @@ export function renderFsReplyForModel(reply: FsReply): Payload {
       return textPayload(`rewound; ${reply.dropped.length} layer${reply.dropped.length === 1 ? '' : 's'} dropped`);
     case 'Forked':
       return textPayload(`forked layer ${reply.opened}`);
+    case 'FileVersions':
+      return textPayload(reply.files.map(file => file.path).join('\n'));
     case 'Diffed':
       return textPayload(changes(reply.changes, 'no changes'));
     case 'Merged':

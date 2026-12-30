@@ -1489,6 +1489,7 @@ export function makeAgent(parameters: AgentParameters, zero: Millis): Actor<Agen
       case 'Snapshotted':
       case 'Rewound':
       case 'Forked':
+      case 'FileVersions':
       case 'Diffed':
       case 'Sealed':
       case 'SnapshotsDescribed':

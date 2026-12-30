@@ -14,6 +14,7 @@ import type {
   EventSeq,
   FileChange,
   FilePair,
+  WorkspaceFileVersion,
   FsReply,
   FsRequest,
   LayerId,
@@ -105,6 +106,17 @@ export interface TurnView extends TurnRecord {
 
 /** What a rewind or an import that was refused or failed says. */
 export type ProjectError = string;
+
+export interface ExportVersion extends WorkspaceFileVersion {
+  readonly layer: LayerId;
+  readonly path: WorkspacePath;
+}
+
+export interface ExportFile {
+  readonly path: string;
+  readonly before: ExportVersion | undefined;
+  readonly after: ExportVersion | undefined;
+}
 
 export class Project {
   private readonly host: ProjectHost;
@@ -294,6 +306,50 @@ export class Project {
     if (reply.kind === 'FsFailed') return err(this.layerProblem(describeFsError(reply.error)));
     if (reply.kind !== 'Diffed') throw new Error(`the workspace answered a diff with ${reply.kind}`);
     return ok(reply.changes.filter((change) => this.relative(change.path) !== undefined));
+  }
+
+  /** One coherent list, including mode-only changes, without transferring file bodies. */
+  async exportFiles(layer: LayerId, against: LayerId): Promise<Result<readonly ExportFile[], ProjectError>> {
+    const reply = await this.host.workspace.fs({ kind: 'DiffFiles', layer, against });
+    if (reply.kind === 'FsFailed') return err(this.layerProblem(describeFsError(reply.error)));
+    if (reply.kind !== 'FileVersions') throw new Error(`the workspace answered a file diff with ${reply.kind}`);
+    const files: ExportFile[] = [];
+    const seen = new Set<string>();
+    for (const { path, before, after } of reply.files) {
+      const relative = this.relative(path);
+      if (relative === undefined) continue;
+      if (seen.has(relative) || (before.kind === 'None' && after.kind === 'None') ||
+          (before.kind === 'Some' && before.value.size < 0) || (after.kind === 'Some' && after.value.size < 0)) {
+        return err(`invalid export entry for ${path}`);
+      }
+      seen.add(relative);
+      files.push({
+        path: relative,
+        before: before.kind === 'Some' ? { ...before.value, path, layer: against } : undefined,
+        after: after.kind === 'Some' ? { ...after.value, path, layer } : undefined,
+      });
+    }
+    return ok(files);
+  }
+
+  /** Consume each piece before asking the realm for the next. A peer can
+   * overwrite, remove or chmod the file between any two requests. */
+  async readExportFile(file: ExportVersion, visit: (piece: Uint8Array) => void): Promise<Result<null, ProjectError>> {
+    const { path, layer, size } = file;
+    if (this.relative(path) === undefined || !Number.isSafeInteger(size) || size < 0) return err('invalid export file');
+    for (let offset = 0; offset < size;) {
+      const length = Math.min(256 * 1024, size - offset);
+      const reply = await this.host.workspace.fs({ kind: 'Read', layer, path, range: { kind: 'Bytes', offset, length } });
+      if (reply.kind !== 'ReadDone' || reply.info.path !== path || reply.info.kind !== 'File' ||
+          reply.info.content.kind !== 'FileContent' || reply.info.content.hash !== file.hash ||
+          reply.info.mode !== file.mode || reply.info.size !== size || reply.content.bytes.length !== length) {
+        const detail = reply.kind === 'FsFailed' ? ': ' + describeFsError(reply.error) : '';
+        return err(`workspace changed during export at ${path}${detail}, nothing was written`);
+      }
+      visit(reply.content.bytes);
+      offset += length;
+    }
+    return ok(null);
   }
 
   /** Each changed file in turn, with both sides read from the workspace one file at a time. */

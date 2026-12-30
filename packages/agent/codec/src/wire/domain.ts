@@ -130,6 +130,8 @@ import type {
   ExecRequest,
   FieldShape,
   FileChange,
+  WorkspaceFileVersion,
+  WorkspaceFileDelta,
   FileOp,
   Fingerprint,
   FsError,
@@ -324,6 +326,7 @@ export const fsRequest: Codec<FsRequest> = tagged<FsRequest, 'kind'>('kind', {
   Rewind: { layer: layerId, to: layerId, key: string },
   Fork: { base: layerId, label: string, key: string },
   Diff: { layer: layerId, against: layerId },
+  DiffFiles: { layer: layerId, against: layerId },
   Merge: { child: layerId, into: layerId },
   Seal: { layer: layerId },
 });
@@ -378,6 +381,9 @@ export const entryInfo: Codec<EntryInfo> = fields<EntryInfo>({
   content: tagged<EntryInfo['content'], 'kind'>('kind', { FileContent: { hash: sha256 }, NoContent: {} }),
 });
 
+const fileVersion = fields<WorkspaceFileVersion>({ hash: sha256, size: integer, mode: integer });
+const fileDelta = fields<WorkspaceFileDelta>({ path: workspacePath, before: optional(fileVersion), after: optional(fileVersion) });
+
 export const fsReply: Codec<FsReply> = tagged<FsReply, 'kind'>('kind', {
   ReadDone: {
     info: entryInfo,
@@ -403,6 +409,7 @@ export const fsReply: Codec<FsReply> = tagged<FsReply, 'kind'>('kind', {
   Snapshotted: { sealed: layerId, opened: layerId },
   Rewound: { opened: layerId, dropped: list(layerId) },
   Forked: { opened: layerId },
+  FileVersions: { files: list(fileDelta) },
   Diffed: { changes: list(fileChange) },
   Merged: { changes: list(fileChange) },
   Sealed: { layer: layerId },
