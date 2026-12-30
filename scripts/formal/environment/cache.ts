@@ -17,7 +17,7 @@ export function observeMounts() {
       const size = 4 * 1024 * 1024;
       const hash = hashText('original' + slot);
       const declared = change === 'alias' ? 1 - slot : change === 'gap' ? slot + 2 : slot;
-      files.set(key, { slot: declared, hash, size, digest: hashText(key), blocks: [] });
+      files.set(key, { slot: declared, hash, size, digest: hashText(key), raw: hash, blocks: [] });
       const file: Visible = { kind: 'File', path: key, content: { kind: 'FileContent', hash }, size, mtime: millis(0), mode: 0o644 };
       const stored = slot + 1;
       switch (change) {

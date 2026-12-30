@@ -551,6 +551,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
       case 'Git':
       case 'Npm':
       case 'StageEnvironment':
+      case 'ApplyEnvironmentCopies':
       case 'ApplyEnvironmentRanges':
       case 'ApplyEnvironment':
       case 'MountOverlays':

@@ -141,3 +141,32 @@ test('Docker block references are scoped to one visible file, block index and ex
   assert.throws(() => read(size + 3, ['R', 'first', 'B', hash, 'n']), /block data/);
   assert.throws(() => read(268435457, ['END']), /exceeds/);
 });
+
+test('Docker copies require a cached visible source with the exact length and charge each result', () => {
+  const root = '/workspace';
+  const file = '/workspace/data';
+  const other = '/workspace/copy';
+  assert.ok(WorkspacePath.is(root) && WorkspacePath.is(file) && WorkspacePath.is(other));
+  const raw = 'a'.repeat(64);
+  const size = 4194304;
+  const hash = hashBytes(Buffer.from('source'));
+  const info = { kind: 'File', mode: 0o644, path: file, size, mtime: millis(0), digest: 'abc',
+    content: { kind: 'FileContent', hash } } as const;
+  const input = { ...info, raw, blocks: [raw] };
+  const read = (fields: string[], visible: Parameters<typeof unpack>[3] = new Map([[file, input]])) => {
+    const data = Buffer.from(['0', '0', '0', ...fields, 'END', ''].join('\0'));
+    return unpack({ length: data.length, read: (offset, length) => data.subarray(offset, offset + length) }, root, 1024, visible);
+  };
+  const copy = ['L', 'X', 'copy', String(size), raw];
+  const result = read(copy);
+  assert.deepEqual(result.files.get(other), { kind: 'Copy', size, copy: { path: other, from: file, hash } });
+  assert.ok(result.executables.has(other));
+  assert.throws(() => read(copy, new Map()), /reference/);
+  assert.throws(() => read(copy, new Map([[file, info]])), /reference/);
+  assert.throws(() => read(copy, new Map([[other, input]])), /reference/);
+  assert.throws(() => read(['L', 'F', 'copy', '1', raw]), /reference/);
+  assert.throws(() => read(['L', 'F', 'copy', String(size), 'b'.repeat(64)]), /reference/);
+  assert.throws(() => read(['L', 'D', 'copy', String(size), raw]), /reference/);
+  assert.throws(() => read([...copy, ...copy]), /duplicate/);
+  assert.throws(() => read(Array.from({ length: 65 }, (_, i) => ['L', 'F', String(i), String(size), raw]).flat()), /256 MiB/);
+});

@@ -4,9 +4,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, openSync, readSync, unlinkSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { ENVIRONMENT_BLOCK_BYTES } from '@fwa/ports';
-import type { EnvironmentRanges, MountPiece } from '@fwa/ports';
+import type { EnvironmentCopy, EnvironmentRanges, MountPiece } from '@fwa/ports';
 import { Count, WorkspacePath, describeFsError, describeProtectedChange, octetPayload, programMayWrite, programProtected, programSees } from '@fwa/core';
 import type { EntryInfo, ExecRequest, FsRequest } from '@fwa/core';
+import { MIN_FILE } from './cache-plan.ts';
 import type { RealmClient } from '@fwa/runtime';
 
 const MAX_ENTRIES = 10_000;
@@ -14,7 +15,7 @@ const MAX_BYTES = 256 * 1024 * 1024;
 export const MAX_TRANSFER = MAX_BYTES + 32 * 1024 * 1024;
 export const PIECE = ENVIRONMENT_BLOCK_BYTES;
 export class OutputLimit extends Error {}
-export type Visible = EntryInfo & { digest?: string; blocks?: readonly string[] };
+export type Visible = EntryInfo & { digest?: string; raw?: string; blocks?: readonly string[] };
 
 export type Checkout = Awaited<ReturnType<typeof checkout>>;
 export type WriteInput = (data: string | Uint8Array) => Promise<void>;
@@ -23,11 +24,12 @@ export interface CachedFile {
   readonly hash: string;
   readonly size: number;
   readonly digest: string;
+  readonly raw: string;
   readonly blocks: readonly string[];
 }
 
 // Match the bridge's SHA-256 over relative path, NUL and file bytes.
-// Binding the path means a rename or copy always supplies its own bytes.
+// Same-path references use this digest. Copies require a separate visible input.
 function fingerprint(root: WorkspacePath, path: WorkspacePath) {
   return createHash('sha256').update(path.slice(root.length + 1)).update('\0');
 }
@@ -84,14 +86,16 @@ export async function checkout(client: RealmClient, request: ExecRequest, root: 
       }
       const hit = cached?.get(path);
       if (hit) {
-        manifestBytes += 65 * hit.blocks.length;
+        manifestBytes += 65 * (hit.blocks.length + 1);
         if (transfer + manifestBytes > MAX_TRANSFER) throw new Error('Docker checkout exceeds transfer limit');
         info.digest = hit.digest;
+        info.raw = hit.raw;
         info.blocks = hit.blocks;
-        await write(`${info.mode & 0o111 ? 'Y' : 'C'} ${name} ${info.size} ${hit.slot} ${hit.digest}\n`);
+        await write(`${info.mode & 0o111 ? 'Y' : 'C'} ${name} ${info.size} ${hit.slot} ${hit.digest} ${hit.raw}\n`);
         await write(hit.blocks.join('\n') + '\n');
         continue;
       }
+      delete info.raw;
       delete info.blocks;
       await write(`${info.mode & 0o111 ? 'X' : 'F'} ${name} ${info.size}\n`);
       info.digest = await sendFile(path, info, write);
@@ -99,7 +103,8 @@ export async function checkout(client: RealmClient, request: ExecRequest, root: 
     }
     await write('END\n');
   }
-  return { before: list.entries, visible, send, sendFile };
+  const prefix = (path: WorkspacePath) => Buffer.from(path.slice(root.length + 1) + '\0').toString('base64');
+  return { before: list.entries, visible, send, sendFile, prefix };
 }
 
 export interface Source {
@@ -143,6 +148,7 @@ interface Block { offset: number; size: number }
 export type File =
   | (Block & { kind: 'Data'; digest: string })
   | { kind: 'Reuse'; size: number; digest: string }
+  | { kind: 'Copy'; size: number; copy: EnvironmentCopy }
   | { kind: 'Ranges'; size: number; claimedDigest: string; changed: (Block & { destination: number; digest: string })[]; reused: number };
 
 // NUL-terminated fields and length-prefixed raw bytes include newlines,
@@ -179,6 +185,12 @@ export function unpack(source: Source, root: WorkspacePath, outputLimit: number,
     for (let i = 0; i < part.size; i += PIECE) source.read(part.offset + i, Math.min(PIECE, part.size - i)).copy(data, i);
     return data;
   };
+  // The program can request only content that this command was actually
+  // given. Never resolve a reference against the unfiltered listing.
+  const inputs = new Map<string, Visible>();
+  for (const [path, info] of visible) {
+    if (path === info.path && info.kind === 'File' && info.size >= MIN_FILE && info.raw && info.digest && info.blocks) inputs.set(info.raw, info);
+  }
   const executables = new Set<WorkspacePath>();
   const files = new Map<WorkspacePath, File | null>();
   let total = 0;
@@ -187,14 +199,30 @@ export function unpack(source: Source, root: WorkspacePath, outputLimit: number,
     if (record === 'END') break;
     const reuse = record === 'R';
     const ranges = record === 'P';
-    const kind = reuse || ranges ? field() : record;
-    if ((reuse || ranges) && kind === 'D') throw new Error('invalid Docker file reference');
+    const copy = record === 'L';
+    const kind = reuse || ranges || copy ? field() : record;
+    if ((reuse || ranges || copy) && kind === 'D') throw new Error('invalid Docker file reference');
     if (kind !== 'D' && kind !== 'F' && kind !== 'X') throw new Error('unsupported Docker entry, only regular files and directories can be saved');
     const path = root + '/' + field();
     if (!WorkspacePath.is(path) || files.has(path)) throw new Error('invalid or duplicate Docker path');
     if (files.size >= MAX_ENTRIES) throw new Error('Docker result exceeds 10000 entries');
     if (kind === 'D') { files.set(path, null); continue; }
     if (kind === 'X') executables.add(path);
+    if (copy) {
+      const length = field();
+      const raw = field();
+      const input = inputs.get(raw);
+      if (!input || input.content.kind !== 'FileContent' || String(input.size) !== length || !/^[0-9a-f]{64}$/.test(raw)) {
+        throw new Error('invalid Docker copy reference');
+      }
+      const size = input.size;
+      total += size;
+      if (total > MAX_BYTES) throw new Error('Docker result exceeds 256 MiB');
+      const old = visible.get(path);
+      if (old?.raw === raw && old.size === size && old.digest) files.set(path, { kind: 'Reuse', size, digest: old.digest });
+      else files.set(path, { kind: 'Copy', size, copy: { path, from: input.path, hash: input.content.hash } });
+      continue;
+    }
     if (reuse) {
       const digest = field();
       const original = visible.get(path);
@@ -266,6 +294,7 @@ export async function publish(client: RealmClient, request: ExecRequest, root: W
   const batch = randomUUID();
   const reuse: WorkspacePath[] = [];
   const ranges: EnvironmentRanges[] = [];
+  const copies: EnvironmentCopy[] = [];
   let started = false;
   let size = 0;
   let pieces: MountPiece[] = [];
@@ -283,6 +312,10 @@ export async function publish(client: RealmClient, request: ExecRequest, root: W
       if (edit.kind !== 'Write') continue;
       const file = result.files.get(edit.path);
       if (!file) throw new Error('missing Docker file');
+      if (file.kind === 'Copy') {
+        copies.push(file.copy);
+        continue;
+      }
       // A small inline file or an image without sha256sum can also
       // return identical bytes with just an executable-bit change.
       if (file.kind === 'Reuse' || (file.kind === 'Data' && snapshot.visible.get(edit.path)?.digest === file.digest)) {
@@ -312,9 +345,11 @@ export async function publish(client: RealmClient, request: ExecRequest, root: W
         }
       }
     }
-    if (pieces.length) await flush();
+    // Copy-only plans still reserve a unique batch. The realm pins
+    // their source chunks inside the final transaction.
+    if (pieces.length || (copies.length && !started)) await flush();
     signal.throwIfAborted();
-    const reply = await client.applyEnvironment(request.layer, root, snapshot.before, edits, [...result.executables], batch, reuse, ranges);
+    const reply = await client.applyEnvironment(request.layer, root, snapshot.before, edits, [...result.executables], batch, reuse, ranges, copies);
     if (reply.kind === 'Patched') started = false;
     return reply;
   } finally {
@@ -345,7 +380,7 @@ export function editsFor(request: ExecRequest, visible: ReadonlyMap<WorkspacePat
       edits.push({ kind: 'MakeDirectory', path, layer });
     } else {
       const hash = old?.content.kind === 'FileContent' ? old.content.hash : undefined;
-      if (bytes.kind !== 'Ranges' && hash && old && Boolean(old.mode & 0o111) === executables.has(path) && old.digest === bytes.digest) continue;
+      if (bytes.kind !== 'Ranges' && bytes.kind !== 'Copy' && hash && old && Boolean(old.mode & 0o111) === executables.has(path) && old.digest === bytes.digest) continue;
       check(path, !hash);
       edits.push({ kind: 'Write', path, layer, content: octetPayload(new Uint8Array()), protected: access.protected,
         mode: hash ? 'Overwrite' : 'Create', guard: hash ? { kind: 'ReadAs', hash } : { kind: 'Unread' } });
