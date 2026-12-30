@@ -667,6 +667,29 @@ still needs one complete pair. Keep the range and drift tests in
 the Lean destination check. They inject short reads, simultaneous edits,
 mode changes and a new path after the last read.
 
+### Reviewing workspace changes
+
+`Project.review` uses the same version checks as export. Against an empty
+base it gets metadata with one recursive `List`. For a new consumer,
+implement `DiffReview.select` to skip a path with `undefined`, request counts
+with `0` or limit patch text in UTF-16 code units. Buffer `accept` results
+until the final version check succeeds. The tool asks for one extra unit
+and checks UTF-8 bytes before including a whole patch. The API asks for one
+extra unit to distinguish an exact fit from a truncated answer.
+
+[Review](packages/agent/runtime/src/project/review.ts) assumes ordered
+metadata and stable chunk hashes for a given version. It reads at most
+256 KiB per request. A partial byte read can also trigger a line scan in
+the workspace for read coverage. Added and deleted files retain only the
+requested prefix. Two changed texts still need a full pair for line
+comparison, and an unbounded CLI patch holds the output. The final check
+catches a changed comparison, including changes to filtered paths. It
+does not lock out later edits. The [diff tests](packages/evals/evals/test/diff-tool.test.ts)
+record the actual requests and change an earlier file during review.
+The [core tests](packages/agent/core/test/checkout.test.ts) compare streamed
+prefixes with the full renderer. These are implementation tests, outside
+the scope of the export and recovery proofs.
+
 ### Saving native shell changes
 
 Run `pnpm run test:docker` with `alpine:latest` installed locally or set

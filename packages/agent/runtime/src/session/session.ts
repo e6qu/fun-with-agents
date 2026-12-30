@@ -104,6 +104,7 @@ import { createImprovement } from '../improve/service.ts';
 import type { Improvement } from '../improve/service.ts';
 import type { ImproveHost } from '../improve/tools.ts';
 import type { ActorBinding } from './runner.ts';
+import { diffPreview } from '../project/review.ts';
 import { Project } from '../project/project.ts';
 import { ownChanges } from '../project/own-diff.ts';
 import { Terminals } from '../terminal/terminals.ts';
@@ -293,6 +294,7 @@ export class Session {
     });
     this.toolHost = this.makeToolHost();
     this.project = new Project({
+      hidden: hiddenPatterns(deps.config.project.protectedPaths),
       store: deps.store,
       workspace: deps.workspace,
       timers: deps.timers,
@@ -983,10 +985,9 @@ export class Session {
     const layer = this.stateOf(actor).layer;
     const base = this.agentBase(actor);
     if (!base.ok) return ok({ kind: 'NoBase', conversation: actor, layer, reason: base.error });
-    const diff = await this.project.unified(layer, base.value);
+    const diff = await this.project.unified(layer, base.value, client.MAX_TURN_DIFF_CHARS + 1);
     if (!diff.ok) return err(diff.error);
-    const complete = diff.value.length <= client.MAX_TURN_DIFF_CHARS;
-    return ok({ kind: 'Diff', conversation: actor, layer, base: base.value, diff: complete ? diff.value : diff.value.slice(0, client.MAX_TURN_DIFF_CHARS), complete });
+    return ok({ kind: 'Diff', conversation: actor, layer, base: base.value, ...diffPreview(diff.value) });
   }
 
   /**
@@ -1924,7 +1925,7 @@ export class Session {
       },
       typecheck: (call, target) => this.runTypecheck(call, target),
       diffSettings: { bounds: config.diff, hidden: hiddenPatterns(config.project.protectedPaths) },
-      ownChanges: (call, against, visit) => ownChanges({ project: this.project, events: () => this.read(call.agent, 0, call.seq), forkBase: () => this.agentBase(call.agent) }, call, against, visit),
+      ownChanges: (call, against, visit, review) => ownChanges({ project: this.project, events: () => this.read(call.agent, 0, call.seq), forkBase: () => this.agentBase(call.agent) }, call, against, visit, review),
       // G7: an agent reads only its own conversation.
       searchHistory: (agent, query, limit) =>
         store

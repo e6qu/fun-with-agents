@@ -13,7 +13,7 @@ import { fields, parseJson, string } from '@fwa/codec';
 import type { Project } from '@fwa/runtime';
 import { hashFile, hiddenPatterns, importLeavesOut, isGitName, scanDirectory } from './scan.ts';
 import type { ImportLimits } from './scan.ts';
-import { patchPair, prepare, stageFiles } from './export-plan.ts';
+import { prepare, stageFiles } from './export-plan.ts';
 import type { Planned, Version } from './export-plan.ts';
 
 /** The id git gives a blob: the SHA-1 of `blob <size>\0` and the content. */
@@ -180,7 +180,7 @@ export async function exportPatch(project: Project, file: string, guard: ExportG
         leftOut.push(`${change.path}: ${IN_GIT}`);
         continue;
       }
-      const pair = await patchPair(project, change);
+      const pair = await project.readPair(change);
       if (!pair.ok) return pair;
       writeAll(descriptor, encoder.encode(pairPatch(pair.value)));
       files++;

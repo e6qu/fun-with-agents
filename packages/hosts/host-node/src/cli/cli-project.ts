@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import process from 'node:process';
-import { err, fileDiff, ok, statLine, statSummary } from '@fwa/core';
+import { err, ok, statLine, statSummary } from '@fwa/core';
 import type { FileChange, Option, Result } from '@fwa/core';
 import { MAIN_AGENT } from '@fwa/runtime';
 import type { TurnView } from '@fwa/runtime';
@@ -116,17 +116,20 @@ export async function projectCommand(opened: NodeSession, command: ProjectComman
       let files = 0;
       let added = 0;
       let removed = 0;
-      const stat = await project.eachPair(base.value.layer, base.value.move.sealed, (pair) => {
-        files++;
-        const lines = fileDiff(pair).counts;
-        if (lines.kind === 'Text') {
-          added += lines.added;
-          removed += lines.removed;
-        }
-        process.stdout.write(statLine(pair.path, lines));
+      const rows: string[] = [];
+      const stat = await project.review(base.value.layer, base.value.move.sealed, {
+        select: path => project.hidden(path) ? undefined : 0,
+        accept: (file, { counts }) => {
+          files++;
+          if (counts.kind === 'Text') {
+            added += counts.added;
+            removed += counts.removed;
+          }
+          rows.push(statLine(file.path, counts));
+        },
       });
       if (!stat.ok) return failed(stat.error);
-      process.stdout.write(statSummary(files, added, removed));
+      process.stdout.write(rows.join('') + statSummary(files, added, removed));
       return 0;
     }
     case 'ExportPatch': {

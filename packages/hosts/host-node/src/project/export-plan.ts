@@ -1,8 +1,9 @@
 // The workspace hash identifies a COW version. The checkout uses SHA-256
 // of raw bytes, which is deliberately a separate comparison.
 import { createHash } from 'node:crypto';
-import { Sha256, concatBytes, err, isNonEmpty, manifestDigest, none, ok, protectsPath, some } from '@fwa/core';
-import type { FilePair, ManifestEntry, Option, Result } from '@fwa/core';
+import { Sha256, err, isNonEmpty, manifestDigest, ok, protectsPath } from '@fwa/core';
+import type { ManifestEntry, Result } from '@fwa/core';
+import { sameVersions } from '@fwa/runtime';
 import type { ExportFile, ExportVersion, Project } from '@fwa/runtime';
 import type { ExportGuard } from './export.ts';
 
@@ -17,10 +18,6 @@ export interface Planned {
   readonly after: Version | undefined;
   readonly size: number;
   readonly offset: number;
-}
-
-function unchanged(a: ExportVersion | undefined, b: ExportVersion | undefined): boolean {
-  return a?.hash === b?.hash && a?.size === b?.size && a?.mode === b?.mode;
 }
 
 export async function prepare(project: Project, guard: ExportGuard) {
@@ -46,34 +43,10 @@ export async function prepare(project: Project, guard: ExportGuard) {
   async function verify(): Promise<Result<null, string>> {
     const current = await project.exportFiles(layer, move.sealed);
     if (!current.ok) return current;
-    if (current.value.length !== originalFiles.length || current.value.some((file, i) => {
-      const expected = originalFiles[i];
-      return !expected || expected.path !== file.path || !unchanged(expected.before, file.before) || !unchanged(expected.after, file.after);
-    })) return err('workspace changed during export, nothing was written. Review the changes and retry');
+    if (!sameVersions(originalFiles, current.value)) return err('workspace changed during export, nothing was written. Review the changes and retry');
     return ok(null);
   }
   return ok({ files, verify, hidden, manifest, move });
-}
-
-// Only the Git patch encoder needs a complete pair. Even here the
-// workspace connection carries bounded pieces of the planned version.
-export async function patchPair(project: Project, file: ExportFile): Promise<Result<FilePair, string>> {
-  async function read(version: ExportVersion | undefined): Promise<Result<Option<Uint8Array>, string>> {
-    if (!version) return ok(none);
-    const pieces: Uint8Array[] = [];
-    const loaded = await project.readExportFile(version, piece => pieces.push(piece));
-    return loaded.ok ? ok(some(pieces.length === 1 ? pieces[0]! : concatBytes(pieces))) : loaded;
-  }
-  const before = await read(file.before);
-  if (!before.ok) return before;
-  const after = await read(file.after);
-  if (!after.ok) return after;
-  return ok({
-    path: file.path, change: !file.before ? 'Added' : !file.after ? 'Removed' : 'Modified',
-    before: before.value, after: after.value,
-    beforeExecutable: Boolean(file.before && file.before.mode & 0o111),
-    afterExecutable: Boolean(file.after && file.after.mode & 0o111),
-  });
 }
 
 export async function stageFiles(project: Project, files: readonly ExportFile[], manifest: readonly ManifestEntry[],

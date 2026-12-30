@@ -9,11 +9,12 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { WorkspacePath, octetPayload, textPayload } from '@fwa/core';
 import { exportGuard, readListed, scanDirectory } from '@fwa/host-node';
 import { describeConfigError, parseConfig } from '@fwa/runtime';
 import { hostToolRegistry } from '@fwa/host-node/assemble';
 import { DEFAULT_EXAMPLE, call, exampleConfig, reply, respondingProvider, say, scriptedProvider, scriptedProviderByAgent } from '../src/index.ts';
-import { log, open, readFile, settled, tempDirectory, toolResults } from './support.ts';
+import { log, mainState, open, readFile, settled, tempDirectory, toolResults } from './support.ts';
 import type { Opened } from './support.ts';
 
 const config = exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory' });
@@ -311,6 +312,76 @@ test('30.3, 32.3: a subagent\'s Base is its parent\'s layer when it was started;
       "# Changed since your parent's layer when you started: 1 file(s), +1 -0 lines.\n lib/x.txt | 1 +\n 1 file changed, 1 insertion(+), 0 deletions(-)\n",
     );
     assert.equal(results[2], 'Error: only the main agent has turns; use Base or Snapshot');
+  } finally {
+    await opened.workspace.terminate();
+  }
+});
+
+test('diff selects before reading and streams stats across UTF-8 boundaries', async () => {
+  const scripted = scriptedProvider('anthropic', [
+    reply(call('d1', 'diff', { against: { kind: 'Base' }, paths: ['*.txt', '*.bin', '.env'], format: 'Stat' })),
+    reply(say('Reviewed.')),
+  ]);
+  const opened = await open(tempDirectory('diff-stream'), config, scripted.provider);
+  try {
+    await importFiles(opened, { 'build.txt': 'unchanged\n' });
+    await opened.session.settled();
+    const layer = mainState(opened).layer;
+    const project = opened.session.project;
+    const base = project.importBase();
+    assert.ok(base.ok);
+    const against = base.value.move.sealed;
+    const fs = opened.workspace.fs.bind(opened.workspace);
+    const block = 256 * 1024;
+    const save = async (name: string, value: string | Uint8Array) => {
+      const path = WorkspacePath.parse('/workspace/' + name);
+      assert.ok(path.ok);
+      const result = await fs({ kind: 'Write', layer, path: path.value, content: typeof value === 'string' ? textPayload(value) : octetPayload(value),
+        mode: name === 'build.txt' ? 'ImportExecutable' : 'ImportRegular', guard: { kind: 'Unguarded' }, protected: [] });
+      assert.equal(result.kind, 'Written');
+    };
+    await save('build.txt', 'unchanged\n');
+    await save('.env', 'private\n');
+    await save('excluded.log', 'outside the filter\n');
+    await save('blob.bin', new Uint8Array(block + 1));
+    await save('invalid.bin', new Uint8Array([0x61, 0xf0]));
+    await save('large.txt', '\ufeff' + 'x'.repeat(block - 4) + '😀\nlast');
+    const reads: [string, number, number][] = [];
+    let drift = false;
+    opened.workspace.fs = async request => {
+      const reply = await fs(request);
+      if (request.kind === 'Read') {
+        assert.equal(request.range.kind, 'Bytes');
+        reads.push([request.path, request.range.offset, request.range.length]);
+        if (drift && request.path === '/workspace/large.txt' && request.range.offset > 0) await save('blob.bin', 'changed');
+      }
+      return reply;
+    };
+    opened.session.send('Review the text files and binaries.', 'Next');
+    await settled(opened);
+    const stat = body(toolResults(scripted.requests[1]!.items)[0]);
+    assert.match(stat, /4 file\(s\), \+2 -0 lines/);
+    assert.match(stat, /1 hidden by project.protectedPaths/);
+    assert.match(stat, /build.txt \| 0 /);
+    assert.match(stat, /invalid.bin \| Bin/);
+    assert.deepEqual(reads, [
+      ['/workspace/blob.bin', 0, block],
+      ['/workspace/invalid.bin', 0, 2],
+      ['/workspace/large.txt', 0, block],
+      ['/workspace/large.txt', block, 8],
+    ]);
+    const full = await project.unified(layer, against);
+    assert.ok(full.ok);
+    assert.ok(full.value.includes('+\ufeffx') && full.value.includes('😀\n+last'));
+    assert.ok(!full.value.includes('private') && !full.value.includes('.env'));
+    reads.length = 0;
+    const clipped = await project.unified(layer, against, 32);
+    assert.deepEqual(clipped, { ok: true, value: full.value.slice(0, 32) });
+    assert.deepEqual(reads, [['/workspace/blob.bin', 0, block]]);
+    drift = true;
+    const stale = await project.unified(layer, against);
+    assert.ok(!stale.ok);
+    assert.match(stale.error, /workspace changed during diff/);
   } finally {
     await opened.workspace.terminate();
   }

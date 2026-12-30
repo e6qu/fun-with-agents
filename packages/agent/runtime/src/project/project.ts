@@ -6,12 +6,15 @@
 // layer operations are idempotent under their keys (O4), and the message that
 // tells the agent is committed in the same transaction that closes the record.
 
-import { IMPORT_PIECE_BYTES, OCTET_STREAM, WorkspacePath, describeFsError, err, fileDiff, hashBytes, isNonEmpty, latestImport, listTurns, manifestDigest, nearestRewindable, none, ok, some } from '@fwa/core';
+import { descriptor, readPair, reviewFile, sameVersions } from './review.ts';
+export { sameVersions } from './review.ts';
+import { Count, IMPORT_PIECE_BYTES, OCTET_STREAM, WorkspacePath, describeFsError, err, protectsPath, hashBytes, isNonEmpty, latestImport, listTurns, manifestDigest, nearestRewindable, ok } from '@fwa/core';
 import type {
   AgentEvent,
   AgentMessage,
   AgentState,
   EventSeq,
+  DiffReview,
   FileChange,
   FilePair,
   WorkspaceFileVersion,
@@ -72,6 +75,7 @@ export interface ProjectHost {
   readonly workspace: Workspace;
   readonly timers: Timers;
   readonly workingDirectory: WorkspacePath;
+  readonly hidden?: readonly string[];
   /** The main agent's state, as its runner has it now. */
   readonly state: () => AgentState;
   /** The main agent's whole log. */
@@ -293,14 +297,14 @@ export class Project {
   }
 
   /** The unified diff of one turn's changes, as `fwa turns <n>` shows it. */
-  async turnDiff(turn: number): Promise<Result<string, ProjectError>> {
+  async turnDiff(turn: number, maxChars = Infinity): Promise<Result<string, ProjectError>> {
     const records = this.turnRecords();
     const record = records.find((candidate) => candidate.turn === turn);
     if (record === undefined) return err(`there is no turn ${turn}; \`fwa turns\` lists them`);
     const snapshot = snapshotOf(await this.snapshots(records), record);
     const span = this.turnSpan(record, snapshot);
     if (!span.ok) return err(`turn ${turn}: ${span.error}`);
-    return this.unified(span.value.layer, span.value.against);
+    return this.unified(span.value.layer, span.value.against, maxChars);
   }
 
   /** The latest import, and the layer the agent writes now: what `fwa diff` and `fwa export` compare. */
@@ -320,11 +324,33 @@ export class Project {
     const reply = await this.host.workspace.fs({ kind: 'Diff', layer, against });
     if (reply.kind === 'FsFailed') return err(this.layerProblem(describeFsError(reply.error)));
     if (reply.kind !== 'Diffed') throw new Error(`the workspace answered a diff with ${reply.kind}`);
-    return ok(reply.changes.filter((change) => this.relative(change.path) !== undefined));
+    return ok(reply.changes.filter(change => {
+      const path = this.relative(change.path);
+      return path !== undefined && !this.hidden(path);
+    }));
   }
 
   /** One coherent list, including mode-only changes, without transferring file bodies. */
-  async exportFiles(layer: LayerId, against: LayerId): Promise<Result<readonly ExportFile[], ProjectError>> {
+  async exportFiles(layer: LayerId, against: LayerId | undefined): Promise<Result<readonly ExportFile[], ProjectError>> {
+    if (against === undefined) {
+      // No import. List the tree in one request so a concurrent edit
+      // cannot mix the paths of one version with the stats of another.
+      const depth = Number.MAX_SAFE_INTEGER;
+      if (!Count.is(depth)) throw new Error('invalid listing depth');
+      const listed = await this.host.workspace.fs({ kind: 'List', layer, path: this.host.workingDirectory, depth });
+      if (listed.kind === 'FsFailed') return err(this.layerProblem(describeFsError(listed.error)));
+      if (listed.kind !== 'Listed') throw new Error(`the workspace answered a list with ${listed.kind}`);
+      const files: ExportFile[] = [];
+      const seen = new Set<string>();
+      for (const entry of listed.entries) {
+        if (entry.kind !== 'File') continue;
+        const path = this.relative(entry.path);
+        if (!path || seen.has(path) || entry.content.kind !== 'FileContent' || entry.size < 0) return err('invalid workspace listing');
+        seen.add(path);
+        files.push({ path, before: undefined, after: { layer, path: entry.path, hash: entry.content.hash, mode: entry.mode, size: entry.size } });
+      }
+      return ok(files);
+    }
     const reply = await this.host.workspace.fs({ kind: 'DiffFiles', layer, against });
     if (reply.kind === 'FsFailed') return err(this.layerProblem(describeFsError(reply.error)));
     if (reply.kind !== 'FileVersions') throw new Error(`the workspace answered a file diff with ${reply.kind}`);
@@ -350,6 +376,13 @@ export class Project {
   /** Consume each piece before asking the realm for the next. A peer can
    * overwrite, remove or chmod the file between any two requests. */
   async readExportFile(file: ExportVersion, visit: (piece: Uint8Array) => void): Promise<Result<null, ProjectError>> {
+    return this.readVersion(file, piece => {
+      visit(piece);
+      return true;
+    }, 'export');
+  }
+
+  async readVersion(file: ExportVersion, visit: (piece: Uint8Array) => boolean, operation: 'diff' | 'export'): Promise<Result<null, ProjectError>> {
     const { path, layer, size } = file;
     if (this.relative(path) === undefined || !Number.isSafeInteger(size) || size < 0) return err('invalid export file');
     for (let offset = 0; offset < size;) {
@@ -358,60 +391,69 @@ export class Project {
       if (reply.kind !== 'ReadDone' || reply.info.path !== path || reply.info.kind !== 'File' ||
           reply.info.content.kind !== 'FileContent' || reply.info.content.hash !== file.hash ||
           reply.info.mode !== file.mode || reply.info.size !== size || reply.content.bytes.length !== length) {
+        if (operation === 'diff') return err('workspace changed during diff, retry the comparison');
         const detail = reply.kind === 'FsFailed' ? ': ' + describeFsError(reply.error) : '';
         return err(`workspace changed during export at ${path}${detail}, nothing was written`);
       }
-      visit(reply.content.bytes);
+      if (!visit(reply.content.bytes)) break;
       offset += length;
     }
     return ok(null);
   }
 
-  /** Each changed file in turn, with both sides read from the workspace one file at a time. */
-  async eachPair(layer: LayerId, against: LayerId, visit: (pair: FilePair) => Promise<void> | void): Promise<Result<number, ProjectError>> {
-    const changes = await this.changes(layer, against);
-    if (!changes.ok) return changes;
-    let count = 0;
-    for (const change of changes.value) {
-      const path = this.relative(change.path);
-      if (path === undefined) continue;
-      if (change.kind === 'DirectoryAdded' || change.kind === 'DirectoryRemoved') continue;
-      const before = change.kind === 'Added' ? undefined : await this.readAll(against, change.path);
-      const after = change.kind === 'Removed' ? undefined : await this.readAll(layer, change.path);
-      await visit({
-        path, change: change.kind,
-        before: before ? some(before.bytes) : none, after: after ? some(after.bytes) : none,
-        beforeExecutable: before?.executable ?? false, afterExecutable: after?.executable ?? false,
-      });
-      count++;
-    }
-    return ok(count);
+  /** Complete pairs for SDK callers and Git patch encoding. */
+  readPair(file: ExportFile): Promise<Result<FilePair, ProjectError>> {
+    return readPair(this, file, 'export');
   }
 
-  /** Each file of `layer` under the working directory, as added: the layer against the empty workspace. */
-  async eachFile(layer: LayerId, visit: (pair: FilePair) => Promise<void> | void): Promise<Result<number, ProjectError>> {
-    const listed = await this.host.workspace.fs({ kind: 'Glob', layer, base: this.host.workingDirectory, pattern: '**' });
-    if (listed.kind === 'FsFailed') return err(this.layerProblem(describeFsError(listed.error)));
-    if (listed.kind !== 'Globbed') throw new Error(`the workspace answered a glob with ${listed.kind}`);
+  async eachPair(layer: LayerId, against: LayerId | undefined, visit: (pair: FilePair) => Promise<void> | void): Promise<Result<number, ProjectError>> {
+    const files = await this.exportFiles(layer, against);
+    if (!files.ok) return files;
+    for (const file of files.value) {
+      const pair = await readPair(this, file, 'diff');
+      if (!pair.ok) return pair;
+      await visit(pair.value);
+    }
+    return ok(files.value.length);
+  }
+
+  /** Each file of the layer compared with the empty workspace. */
+  eachFile(layer: LayerId, visit: (pair: FilePair) => Promise<void> | void): Promise<Result<number, ProjectError>> {
+    return this.eachPair(layer, undefined, visit);
+  }
+
+  hidden(path: string): boolean {
+    return this.host.hidden?.some(pattern => protectsPath(pattern, path)) ?? false;
+  }
+
+  /** Buffer the answer until success. A peer can change an earlier file
+   * after its final piece, including a file that needed no reads. */
+  async review(layer: LayerId, against: LayerId | undefined, review: DiffReview): Promise<Result<number, ProjectError>> {
+    const files = await this.exportFiles(layer, against);
+    if (!files.ok) return files;
     let count = 0;
-    for (const path of listed.paths) {
-      const relative = this.relative(path);
-      if (relative === undefined) continue;
-      const info = await this.ask({ kind: 'Stat', layer, path }, `reading ${path}`);
-      if (info.kind !== 'Statted') throw new Error(`the workspace answered a stat with ${info.kind}`);
-      if (info.info.kind !== 'File') continue;
-      const after = await this.readAll(layer, path);
-      await visit({ path: relative, change: 'Added', before: none, after: some(after.bytes), afterExecutable: after.executable });
+    for (const file of files.value) {
+      const limit = review.select(file.path);
+      if (limit === undefined) continue;
+      const result = await reviewFile(this, file, limit);
+      if (!result.ok) return result;
+      review.accept(descriptor(file), result.value);
       count++;
+    }
+    if (count) {
+      const current = await this.exportFiles(layer, against);
+      if (!current.ok) return current;
+      if (!sameVersions(files.value, current.value)) return err('workspace changed during diff, retry the comparison');
     }
     return ok(count);
   }
 
   /** The unified diff between two layers, binary files named but not shown. */
-  async unified(layer: LayerId, against: LayerId): Promise<Result<string, ProjectError>> {
+  async unified(layer: LayerId, against: LayerId, maxChars = Infinity): Promise<Result<string, ProjectError>> {
     let out = '';
-    const done = await this.eachPair(layer, against, (pair) => {
-      out += fileDiff(pair).text;
+    const done = await this.review(layer, against, {
+      select: path => out.length >= maxChars || this.hidden(path) ? undefined : maxChars - out.length,
+      accept: (_file, { text }) => { out += text; },
     });
     return done.ok ? ok(out) : done;
   }
@@ -725,12 +767,6 @@ export class Project {
   private workspacePath(relative: string): Result<WorkspacePath, string> {
     const resolved = WorkspacePath.resolve(this.host.workingDirectory, relative);
     return resolved.ok ? ok(resolved.value) : err(`${relative} is not a path the workspace can hold: expected ${resolved.error.expected}`);
-  }
-
-  private async readAll(layer: LayerId, path: WorkspacePath) {
-    const reply = await this.ask({ kind: 'Read', layer, path, range: { kind: 'Whole' } }, `reading ${path}`);
-    if (reply.kind !== 'ReadDone') throw new Error(`the workspace answered a read with ${reply.kind}`);
-    return { bytes: reply.content.bytes, executable: Boolean(reply.info.mode & 0o111) };
   }
 }
 

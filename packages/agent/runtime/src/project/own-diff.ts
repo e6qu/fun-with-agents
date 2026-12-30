@@ -3,7 +3,7 @@
 // and the turn diffs use. Nothing here writes.
 
 import { agentSnapshots, err, latestImport, ok } from '@fwa/core';
-import type { AgentEvent, AgentSnapshot, FilePair, LayerId, Result } from '@fwa/core';
+import type { AgentEvent, AgentSnapshot, DiffReview, FilePair, LayerId, Result } from '@fwa/core';
 import type { CallContext, DiffAgainst } from '@fwa/tools';
 import type { Project } from './project.ts';
 
@@ -17,12 +17,13 @@ export interface OwnDiffHost {
 }
 
 /** Visits the files the calling agent's layer changed since `against`; answers what that was, in words. */
-export async function ownChanges(host: OwnDiffHost, call: CallContext, against: DiffAgainst, visit: (pair: FilePair) => void): Promise<Result<string, string>> {
+export async function ownChanges(host: OwnDiffHost, call: CallContext, against: DiffAgainst, visit: (pair: FilePair) => void, review?: DiffReview): Promise<Result<string, string>> {
   const found = await comparedWith(host, call, against);
   if (!found.ok) return found;
   const [since, base] = found.value;
   // Nothing imported: every file of the layer is new.
-  const walked = base === undefined ? await host.project.eachFile(call.layer, visit) : await host.project.eachPair(call.layer, base, visit);
+  const walked = review ? await host.project.review(call.layer, base, review)
+    : await host.project.eachPair(call.layer, base, visit);
   return walked.ok ? ok(since) : err(`cannot compare with ${since}: ${walked.error}`);
 }
 

@@ -131,7 +131,10 @@ function hunkLine(prefix: string, line: string): string {
 
 /** The hunks of a unified diff of two texts; empty when they are equal. */
 export function unifiedHunks(before: string, after: string): string {
-  const edits = lineEdits(before, after);
+  return renderHunks(lineEdits(before, after), Infinity);
+}
+
+function renderHunks(edits: readonly Edit[], limit: number): string {
   const oldBefore: number[] = [];
   const newBefore: number[] = [];
   let olds = 0;
@@ -159,7 +162,10 @@ export function unifiedHunks(before: string, after: string): string {
     const oldCount = lines.filter((edit) => edit.kind !== 'Add').length;
     const newCount = lines.filter((edit) => edit.kind !== 'Remove').length;
     out += `@@ -${range(oldBefore[from] ?? 0, oldCount)} +${range(newBefore[from] ?? 0, newCount)} @@\n`;
-    for (const edit of lines) out += hunkLine(edit.kind === 'Same' ? ' ' : edit.kind === 'Remove' ? '-' : '+', edit.line);
+    for (const edit of lines) {
+      out += hunkLine(edit.kind === 'Same' ? ' ' : edit.kind === 'Remove' ? '-' : '+', edit.line);
+      if (out.length >= limit) return out.slice(0, limit);
+    }
   }
   return out;
 }
@@ -241,10 +247,13 @@ export function filePatch(file: PatchFile, status: ExecutableStatus = {}): strin
 
 // What changed between two layers, as `fwa diff`, the turn diffs and the `diff` tool show it.
 
-/** One changed file, by its path under the working directory, with both sides' content. */
-export interface FilePair extends ExecutableStatus {
+/** One changed file, by its path under the working directory. */
+export interface DiffFile extends ExecutableStatus {
   readonly path: string;
   readonly change: 'Added' | 'Modified' | 'Removed';
+}
+
+export interface FilePair extends DiffFile {
   readonly before: Option<Uint8Array>;
   readonly after: Option<Uint8Array>;
 }
@@ -252,30 +261,76 @@ export interface FilePair extends ExecutableStatus {
 /** Lines added and removed in one file, as `git diff --stat` counts them; `Binary` for a file that is not text. */
 export type LineCounts = { readonly kind: 'Text'; readonly added: number; readonly removed: number } | { readonly kind: 'Binary' };
 
-/** One file's part of a unified diff, and the lines it adds and removes, from one comparison of the two sides. */
-export function fileDiff(pair: FilePair): { readonly text: string; readonly counts: LineCounts } {
-  const before = pair.before.kind === 'Some' ? textOf(pair.before.value) : '';
-  const after = pair.after.kind === 'Some' ? textOf(pair.after.value) : '';
-  const a = pair.before.kind === 'Some' ? `a/${pair.path}` : '/dev/null';
-  const b = pair.after.kind === 'Some' ? `b/${pair.path}` : '/dev/null';
-  const modes = pair.change === 'Modified' || pair.beforeExecutable || pair.afterExecutable ? modeLines(pair.change, pair) : '';
-  const header = `diff --git ${quotePath('a/', pair.path)} ${quotePath('b/', pair.path)}\n${modes}`;
+export interface FileReview {
+  readonly text: string;
+  readonly counts: LineCounts;
+}
+
+/** Select before reading. Undefined skips a path, zero requests counts
+ * alone, and any positive limit bounds the UTF-16 units of patch text. */
+export interface DiffReview {
+  readonly select: (path: string) => number | undefined;
+  readonly accept: (file: DiffFile, review: FileReview) => void;
+}
+
+function heading(file: DiffFile) {
+  const a = file.change === 'Added' ? '/dev/null' : `a/${file.path}`;
+  const b = file.change === 'Removed' ? '/dev/null' : `b/${file.path}`;
+  const modes = file.change === 'Modified' || file.beforeExecutable || file.afterExecutable ? modeLines(file.change, file) : '';
+  const header = `diff --git ${quotePath('a/', file.path)} ${quotePath('b/', file.path)}\n${modes}`;
+  return { header, modes, a, b };
+}
+
+/** A file added or removed has just one hunk. The line count comes from
+ * the complete file even when only a prefix is needed for display. */
+export function oneSidedDiff(file: DiffFile, prefix: string, lines: number, limit: number): FileReview {
+  const added = file.change === 'Added' ? lines : 0;
+  const removed = file.change === 'Removed' ? lines : 0;
+  const counts: LineCounts = { kind: 'Text', added, removed };
+  if (!limit) return { text: '', counts };
+  const { header, a, b } = heading(file);
+  let text = `${header}--- ${a}\n+++ ${b}\n`;
+  if (lines) {
+    text += `@@ -${range(0, removed)} +${range(0, added)} @@\n`;
+    const sign = added ? '+' : '-';
+    const body = prefix.endsWith('\n') ? prefix.slice(0, -1) : prefix;
+    text += sign + body.replaceAll('\n', '\n' + sign) + '\n';
+    if (!prefix.endsWith('\n')) text += '\\ No newline at end of file\n';
+  }
+  return { text: text.slice(0, limit), counts };
+}
+
+/** Undefined denotes binary data. Identical versions can report a
+ * permission change without decoding either body. */
+export function reviewDiff(file: DiffFile, before: string | undefined, after: string | undefined, identical: boolean, limit: number): FileReview {
+  const { header, modes, a, b } = heading(file);
+  if (identical) return { text: modes ? header.slice(0, limit) : '', counts: { kind: 'Text', added: 0, removed: 0 } };
+  if (before === undefined || after === undefined) {
+    return { text: `${header}Binary files ${a} and ${b} differ\n`.slice(0, limit), counts: { kind: 'Binary' } };
+  }
+  const edits = lineEdits(before, after);
+  let added = 0;
+  let removed = 0;
+  for (const edit of edits) {
+    if (edit.kind === 'Add') added++;
+    if (edit.kind === 'Remove') removed++;
+  }
+  const start = `${header}--- ${a}\n+++ ${b}\n`;
+  const text = start.length >= limit ? start.slice(0, limit) : start + renderHunks(edits, limit - start.length);
+  return { text, counts: { kind: 'Text', added, removed } };
+}
+
+/** One file's part of a unified diff, and the lines it adds and removes. */
+export function fileDiff(pair: FilePair): FileReview {
   if (pair.before.kind === 'Some' && pair.after.kind === 'Some') {
     const bytes = pair.after.value;
     if (pair.before.value.length === bytes.length && pair.before.value.every((byte, i) => byte === bytes[i])) {
-      return { text: modes ? header : '', counts: { kind: 'Text', added: 0, removed: 0 } };
+      return reviewDiff(pair, '', '', true, Infinity);
     }
   }
-  // A binary file is named, as `git diff` names one without `--binary`.
-  if (before === undefined || after === undefined) return { text: `${header}Binary files ${a} and ${b} differ\n`, counts: { kind: 'Binary' } };
-  const hunks = unifiedHunks(before, after);
-  let added = 0;
-  let removed = 0;
-  for (const line of hunks.split('\n')) {
-    if (line.startsWith('+')) added++;
-    else if (line.startsWith('-')) removed++;
-  }
-  return { text: `${header}--- ${a}\n+++ ${b}\n${hunks}`, counts: { kind: 'Text', added, removed } };
+  const before = pair.before.kind === 'Some' ? textOf(pair.before.value) : '';
+  const after = pair.after.kind === 'Some' ? textOf(pair.after.value) : '';
+  return reviewDiff(pair, before, after, false, Infinity);
 }
 
 /** One file's line of `git diff --stat`. */
