@@ -302,8 +302,9 @@ tracks the owner execute bit, as Git does. It does not copy ownership or ACLs.
 
 Use `fwa diff --stat` for counts without building a patch. For a small edit
 to a large file the comparison skips unchanged leading and trailing lines.
-It may read parts of the file more than once. Edits far apart can still
-require most of both versions in memory. The agent can
+For edits far apart, it compares pages and loads the lines each hunk
+needs. It may read parts of the file more than once. A full CLI patch
+still holds its output in memory. The agent can
 also narrow its `diff` tool to `paths` globs. Hidden files, files outside
 the globs and files the role cannot read are skipped before the tool asks
 for contents. If another conversation changes the comparison during review,

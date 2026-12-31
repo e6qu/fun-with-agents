@@ -1,6 +1,7 @@
 // Review one planned COW change at a time. Large text edits trim
 // matching lines before the line comparison.
-import { REVIEW_PIECE_BYTES, TextScan, windowDiff } from './window.ts';
+import { REVIEW_PIECE_BYTES } from './line-pages.ts';
+import { TextScan, windowDiff } from './window.ts';
 import { client } from '@fwa/codec';
 import { concatBytes, none, ok, oneSidedDiff, reviewDiff, some } from '@fwa/core';
 import type { DiffFile, FilePair, FileReview, Option, Result } from '@fwa/core';

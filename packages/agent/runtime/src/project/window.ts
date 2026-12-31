@@ -1,11 +1,10 @@
 // A large modified file can contain millions of unchanged lines. Compare
 // bytes first, then give the line diff only the changed span and context.
 // Boundaries are always immediately after LF, at byte zero or at EOF.
-import { CONTEXT_LINES, MAX_EDIT_DISTANCE, err, ok, replacementDiff, reviewDiff } from '@fwa/core';
+import { LinePages, REVIEW_PIECE_BYTES } from './line-pages.ts';
+import { CONTEXT_LINES, MAX_EDIT_DISTANCE, diffChanges, renderChanges, textDiffHeader, err, ok, replacementDiff, reviewDiff } from '@fwa/core';
 import type { DiffFile, FileReview, Result } from '@fwa/core';
 import type { ExportVersion, Project } from './project.ts';
-
-export const REVIEW_PIECE_BYTES = 256 * 1024;
 
 /** Fatal decoding preserves a BOM and rejects unfinished UTF-8 at EOF.
  * A NUL anywhere, including outside a displayed prefix, means binary. */
@@ -14,6 +13,10 @@ export class TextScan {
   private last = 10;
   private breaks = 0;
   text = '';
+
+  get newlines(): number {
+    return this.breaks;
+  }
 
   get lines(): number {
     return this.breaks + Number(this.last !== 10);
@@ -67,7 +70,7 @@ class Edge {
 
 // Match from EOF without consuming a line already matched at the front.
 // The preceding LF belongs to the previous line, even across piece boundaries.
-async function suffix(project: Project, a: ExportVersion, b: ExportVersion, head: Edge): Promise<Result<Edge, string>> {
+async function suffix(project: Pick<Project, 'readPiece' | 'readSpan'>, a: ExportVersion, b: ExportVersion, head: Edge): Promise<Result<Edge, string>> {
   const edge = new Edge();
   const max = Math.min(a.size, b.size) - head.bytes;
   for (let distance = 0; distance < max;) {
@@ -92,7 +95,7 @@ async function suffix(project: Project, a: ExportVersion, b: ExportVersion, head
   return ok(edge);
 }
 
-async function prefix(project: Project, file: ExportVersion, start: number, end: number, limit: number): Promise<Result<string, string>> {
+async function prefix(project: Pick<Project, 'readPiece' | 'readSpan'>, file: ExportVersion, start: number, end: number, limit: number): Promise<Result<string, string>> {
   if (!limit || start === end) return ok('');
   const scan = new TextScan();
   let valid = true;
@@ -105,7 +108,9 @@ async function prefix(project: Project, file: ExportVersion, start: number, end:
   return ok(scan.text);
 }
 
-export async function windowDiff(project: Project, file: DiffFile, a: ExportVersion, b: ExportVersion, limit: number): Promise<Result<FileReview, string>> {
+export async function windowDiff(project: Pick<Project, 'readPiece' | 'readSpan'>, file: DiffFile, a: ExportVersion, b: ExportVersion, limit: number): Promise<Result<FileReview, string>> {
+  const leftPages = new LinePages(project, a);
+  const rightPages = new LinePages(project, b);
   const head = new Edge();
   const old = new TextScan();
   const current = new TextScan();
@@ -121,6 +126,8 @@ export async function windowDiff(project: Project, file: DiffFile, a: ExportVers
     const right = await load(b);
     if (!right.ok) return right;
     if (!current.push(right.value, 0)) return binary();
+    if (left.value.length) leftPages.record(old.newlines);
+    if (right.value.length) rightPages.record(current.newlines);
     if (matching) {
       const length = Math.min(left.value.length, right.value.length);
       let i = 0;
@@ -157,11 +164,22 @@ export async function windowDiff(project: Project, file: DiffFile, a: ExportVers
       { prefix: last.value, lines: tail.lines - tail.skipped }, limit));
   }
 
-  const start = limit ? head.skipBytes : head.bytes;
-  const trim = limit ? tail.skipBytes : tail.bytes;
-  const before = await prefix(project, a, start, a.size - trim, Infinity);
-  if (!before.ok) return before;
-  const after = await prefix(project, b, start, b.size - trim, Infinity);
-  if (!after.ok) return after;
-  return ok(reviewDiff(file, before.value, after.value, false, limit, head.skipped));
+  const search = diffChanges(head.lines, removed, added);
+  let step = search.next();
+  while (!step.done) {
+    const { x, y, max } = step.value;
+    const same = await leftPages.match(rightPages, x, y, max);
+    if (!same.ok) return same;
+    step = search.next(same.value);
+  }
+  const render = renderChanges(textDiffHeader(file), step.value, old.lines, limit);
+  let part = render.next();
+  while (!part.done) {
+    const run = part.value;
+    const page = run.added ? rightPages : leftPages;
+    const value = await page.text(run.start, run.lines, run.limit);
+    if (!value.ok) return value;
+    part = render.next(value.value);
+  }
+  return ok(part.value);
 }

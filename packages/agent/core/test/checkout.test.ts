@@ -101,3 +101,38 @@ test('streamed additions and deletions match every prefix of the full diff and i
     }
   }
 });
+
+test('short patches reconstruct both texts and use the minimum number of line changes', () => {
+  // Independent longest-common-subsequence oracle, including duplicate lines
+  // and ties. With at most four lines, every nonempty diff is one hunk.
+  const inputs: string[][] = [[]];
+  for (let length = 1; length <= 4; length++) {
+    for (let mask = 0; mask < 2 ** length; mask++) {
+      inputs.push(Array.from({ length }, (_, bit) => mask & (1 << bit) ? 'a' : 'b'));
+    }
+  }
+  function longest(a: string[], b: string[]): number {
+    if (!a.length || !b.length) return 0;
+    if (a[0] === b[0]) return 1 + longest(a.slice(1), b.slice(1));
+    return Math.max(longest(a.slice(1), b), longest(a, b.slice(1)));
+  }
+  for (const a of inputs) for (const b of inputs) {
+    const before = a.map(line => line + '\n').join('');
+    const after = b.map(line => line + '\n').join('');
+    const patch = unifiedHunks(before, after);
+    if (before === after) {
+      assert.equal(patch, '');
+      continue;
+    }
+    const body = patch.trimEnd().split('\n').slice(1);
+    assert.deepEqual(body.filter(line => !line.startsWith('+')).map(line => line.slice(1)), a);
+    assert.deepEqual(body.filter(line => !line.startsWith('-')).map(line => line.slice(1)), b);
+    assert.equal(body.filter(line => !line.startsWith(' ')).length, a.length + b.length - 2 * longest(a, b));
+  }
+});
+
+test('the edit distance cap replaces the middle and preserves context and line counts', () => {
+  const before = 'start\n' + 'a\n'.repeat(501) + 'end';
+  const after = 'start\n' + 'b\n'.repeat(501) + 'end';
+  assert.equal(unifiedHunks(before, after), '@@ -1,503 +1,503 @@\n start\n' + '-a\n'.repeat(501) + '+b\n'.repeat(501) + ' end\n\\ No newline at end of file\n');
+});

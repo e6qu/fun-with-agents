@@ -40,17 +40,29 @@ export function textOf(bytes: Uint8Array): string | undefined {
   return decoded.kind === 'Text' ? decoded.text : undefined;
 }
 
-type Edit = { readonly kind: 'Same' | 'Remove' | 'Add'; readonly line: string };
-
-/** Each line with its newline, so a last line without one differs from the same line with one. */
-function splitLines(text: string): string[] {
-  return text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+/** A change starts at these zero-based line offsets in the two files.
+ * Unchanged runs are implicit, even when they span millions of lines. */
+interface Change {
+  readonly x: number;
+  readonly y: number;
+  readonly removed: number;
+  readonly added: number;
 }
 
-/** Myers' O(ND) diff, from the front: the shortest edit script, or undefined beyond `limit` edits. */
-function myers(a: readonly string[], b: readonly string[], limit: number): Edit[] | undefined {
-  const n = a.length;
-  const m = b.length;
+interface Match {
+  readonly x: number;
+  readonly y: number;
+  readonly max: number;
+}
+
+/** Myers' O(ND) search. The caller supplies lengths of exact matching
+ * line runs, so the same search works on arrays and on checked pages.
+ * Neither the trace nor its backtracking allocates per unchanged line. */
+export function* diffChanges(head: number, n: number, m: number): Generator<Match, readonly Change[], number> {
+  const limit = MAX_EDIT_DISTANCE;
+  const replace = [{ x: head, y: head, removed: n, added: m }];
+  if (!n && !m) return [];
+  if (!n || !m || Math.abs(n - m) > limit) return replace;
   const offset = limit + 1;
   const v = new Int32Array(2 * limit + 3);
   const trace: Int32Array[] = [];
@@ -60,63 +72,63 @@ function myers(a: readonly string[], b: readonly string[], limit: number): Edit[
     trace.push(v.slice());
     for (let k = -d; k <= d; k += 2) {
       let x = k === -d || (k !== d && at(v, k - 1) < at(v, k + 1)) ? at(v, k + 1) : at(v, k - 1) + 1;
-      let y = x - k;
-      while (x < n && y < m && a[x] === b[y]) {
-        x++;
-        y++;
+      const max = Math.min(n - x, m - (x - k));
+      if (max > 0) {
+        const same = yield { x: head + x, y: head + x - k, max };
+        if (!Number.isSafeInteger(same) || same < 0 || same > max) throw new Error('diff: invalid matching line count');
+        x += same;
       }
       v[offset + k] = x;
-      if (x >= n && y >= m) {
+      if (x >= n && x - k >= m) {
         found = d;
         break;
       }
     }
   }
-  if (found < 0) return undefined;
-  const edits: Edit[] = [];
+  if (found < 0) return replace;
+  const edits: Change[] = [];
   let x = n;
   let y = m;
-  for (let d = found; d >= 0; d--) {
+  for (let d = found; d > 0; d--) {
     const before = trace[d];
     if (before === undefined) throw new Error('diff: the trace is shorter than the script');
     const k = x - y;
     const previousK = k === -d || (k !== d && at(before, k - 1) < at(before, k + 1)) ? k + 1 : k - 1;
-    const previousX = at(before, previousK);
-    const previousY = previousX - previousK;
-    while (x > previousX && y > previousY) {
-      edits.push({ kind: 'Same', line: a[x - 1] ?? '' });
-      x--;
-      y--;
-    }
-    if (d > 0) {
-      if (x === previousX) edits.push({ kind: 'Add', line: b[y - 1] ?? '' });
-      else edits.push({ kind: 'Remove', line: a[x - 1] ?? '' });
-    }
-    x = previousX;
-    y = previousY;
+    x = at(before, previousK);
+    y = x - previousK;
+    const add = previousK === k + 1;
+    edits.push({ x: head + x, y: head + y, removed: add ? 0 : 1, added: add ? 1 : 0 });
   }
   return edits.reverse();
 }
 
-function lineEdits(before: string, after: string): Edit[] {
+/** Each line with its newline, so a last line without one differs from the same line with one. */
+function splitLines(text: string): string[] {
+  return text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+}
+
+function textDiff(before: string, after: string, header: string, limit: number, skipped: number): FileReview {
   const a = splitLines(before);
   const b = splitLines(after);
-  // The common head and tail cost nothing to find and need not enter the search.
   let head = 0;
   while (head < a.length && head < b.length && a[head] === b[head]) head++;
   let tail = 0;
   while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
-  const middleA = a.slice(head, a.length - tail);
-  const middleB = b.slice(head, b.length - tail);
-  const middle = myers(middleA, middleB, MAX_EDIT_DISTANCE) ?? [
-    ...middleA.map((line): Edit => ({ kind: 'Remove', line })),
-    ...middleB.map((line): Edit => ({ kind: 'Add', line })),
-  ];
-  return [
-    ...a.slice(0, head).map((line): Edit => ({ kind: 'Same', line })),
-    ...middle,
-    ...a.slice(a.length - tail).map((line): Edit => ({ kind: 'Same', line })),
-  ];
+  const search = diffChanges(head, a.length - head - tail, b.length - head - tail);
+  let step = search.next();
+  while (!step.done) {
+    const { x, y, max } = step.value;
+    let same = 0;
+    while (same < max && a[x + same] === b[y + same]) same++;
+    step = search.next(same);
+  }
+  const render = renderChanges(header, step.value, a.length, limit, skipped);
+  let part = render.next();
+  while (!part.done) {
+    const { added, start, lines } = part.value;
+    part = render.next((added ? b : a).slice(start, start + lines).join(''));
+  }
+  return part.value;
 }
 
 function range(before: number, count: number): string {
@@ -125,49 +137,72 @@ function range(before: number, count: number): string {
   return `${before + 1},${count}`;
 }
 
-function hunkLine(prefix: string, line: string): string {
-  return line.endsWith('\n') ? `${prefix}${line}` : `${prefix}${line}\n\\ No newline at end of file\n`;
-}
-
 /** The hunks of a unified diff of two texts; empty when they are equal. */
 export function unifiedHunks(before: string, after: string): string {
-  return renderHunks(lineEdits(before, after), Infinity);
+  return textDiff(before, after, '', Infinity, 0).text;
 }
 
-function renderHunks(edits: readonly Edit[], limit: number, skipped = 0): string {
-  const oldBefore: number[] = [];
-  const newBefore: number[] = [];
-  let olds = skipped;
-  let news = skipped;
-  for (const edit of edits) {
-    oldBefore.push(olds);
-    newBefore.push(news);
-    if (edit.kind !== 'Add') olds++;
-    if (edit.kind !== 'Remove') news++;
+interface RunRequest {
+  readonly added: boolean;
+  readonly start: number;
+  readonly lines: number;
+  readonly limit: number;
+}
+
+/** Group adjacent edits before asking for their text. A stats-only
+ * caller or a clipped preview never has to read the remaining hunks. */
+export function* renderChanges(header: string, changes: readonly Change[], oldLines: number, limit: number, skipped = 0): Generator<RunRequest, FileReview, string> {
+  let added = 0;
+  let removed = 0;
+  for (const change of changes) {
+    added += change.added;
+    removed += change.removed;
   }
-  const changed = edits.flatMap((edit, index) => (edit.kind === 'Same' ? [] : [index]));
-  let out = '';
-  let next = 0;
-  while (next < changed.length) {
-    const first = changed[next] ?? 0;
+  let text = header;
+  let i = 0;
+  while (i < changes.length && text.length < limit) {
+    const first = changes[i];
+    if (!first) break;
     let last = first;
-    next++;
-    while (next < changed.length && (changed[next] ?? 0) - last <= 2 * CONTEXT_LINES) {
-      last = changed[next] ?? last;
-      next++;
+    let end = i + 1;
+    while (end < changes.length) {
+      const next = changes[end];
+      if (!next || next.x - last.x - last.removed >= 2 * CONTEXT_LINES) break;
+      last = next;
+      end++;
     }
-    const from = Math.max(0, first - CONTEXT_LINES);
-    const to = Math.min(edits.length, last + 1 + CONTEXT_LINES);
-    const lines = edits.slice(from, to);
-    const oldCount = lines.filter((edit) => edit.kind !== 'Add').length;
-    const newCount = lines.filter((edit) => edit.kind !== 'Remove').length;
-    out += `@@ -${range(oldBefore[from] ?? 0, oldCount)} +${range(newBefore[from] ?? 0, newCount)} @@\n`;
-    for (const edit of lines) {
-      out += hunkLine(edit.kind === 'Same' ? ' ' : edit.kind === 'Remove' ? '-' : '+', edit.line);
-      if (out.length >= limit) return out.slice(0, limit);
+    const leading = Math.min(CONTEXT_LINES, first.x);
+    const trailing = Math.min(CONTEXT_LINES, oldLines - last.x - last.removed);
+    const from = first.x - leading;
+    const to = last.x + last.removed + trailing;
+    const newFrom = first.y - leading;
+    const newTo = last.y + last.added + trailing;
+    text += `@@ -${range(skipped + from, to - from)} +${range(skipped + newFrom, newTo - newFrom)} @@\n`;
+    let cursor = from;
+    while (i < end && text.length < limit) {
+      const change = changes[i++];
+      if (!change) break;
+      const same = change.x - cursor;
+      if (same) {
+        const prefix = yield { added: false, start: cursor, lines: same, limit: limit - text.length };
+        text += signed({ prefix, lines: same }, ' ');
+      }
+      if (change.removed && text.length < limit) {
+        const prefix = yield { added: false, start: change.x, lines: change.removed, limit: limit - text.length };
+        text += signed({ prefix, lines: change.removed }, '-');
+      }
+      if (change.added && text.length < limit) {
+        const prefix = yield { added: true, start: change.y, lines: change.added, limit: limit - text.length };
+        text += signed({ prefix, lines: change.added }, '+');
+      }
+      cursor = change.x + change.removed;
+    }
+    if (trailing && text.length < limit) {
+      const prefix = yield { added: false, start: cursor, lines: trailing, limit: limit - text.length };
+      text += signed({ prefix, lines: trailing }, ' ');
     }
   }
-  return out;
+  return { text: text.slice(0, limit), counts: { kind: 'Text', added, removed } };
 }
 
 /** A path as git writes it in a patch: quoted, with C escapes, when it has a byte git would quote. */
@@ -324,16 +359,12 @@ export function reviewDiff(file: DiffFile, before: string | undefined, after: st
   if (before === undefined || after === undefined) {
     return { text: `${header}Binary files ${a} and ${b} differ\n`.slice(0, limit), counts: { kind: 'Binary' } };
   }
-  const edits = lineEdits(before, after);
-  let added = 0;
-  let removed = 0;
-  for (const edit of edits) {
-    if (edit.kind === 'Add') added++;
-    if (edit.kind === 'Remove') removed++;
-  }
-  const start = `${header}--- ${a}\n+++ ${b}\n`;
-  const text = start.length >= limit ? start.slice(0, limit) : start + renderHunks(edits, limit - start.length, skipped);
-  return { text, counts: { kind: 'Text', added, removed } };
+  return textDiff(before, after, `${header}--- ${a}\n+++ ${b}\n`, limit, skipped);
+}
+
+export function textDiffHeader(file: DiffFile): string {
+  const { header, a, b } = heading(file);
+  return `${header}--- ${a}\n+++ ${b}\n`;
 }
 
 /** One file's part of a unified diff, and the lines it adds and removes. */

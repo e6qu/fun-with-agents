@@ -690,10 +690,21 @@ and count lines in a forward scan. A reverse pass matches the common suffix
 without crossing the last complete line of the common prefix. This trades
 extra reads for less memory. Every pass checks the planned version. A
 single-line replacement, insertion or deletion needs only the requested
-prefix of each part of the hunk. Other edits use the same Myers comparison
-on the remaining span and up to three lines of context on each side.
-Distant edits can still span most of both files. The unlimited CLI patch
-also holds its output.
+prefix of each part of the hunk. For distant edits, [LinePages](packages/agent/runtime/src/project/line-pages.ts)
+records one cumulative newline count per 256 KiB and caches three pages per
+version. Cached pages include a 32-bit offset for each newline. On a miss
+the checked reader reloads the planned version. The index and cache are
+local to a single file comparison.
+
+The [Myers search](packages/agent/core/src/project/patch.ts) asks for exact
+matching runs. Its two drivers compare decoded lines in memory or validated
+UTF-8 bytes from pages. A final unterminated line only matches at both
+ends of file. Keep the ordering of insertions and deletions stable. Above
+1,000 edits, replace the changed span as before. The renderer requests
+only the runs it will display, with up to three lines of context. Its
+output budget uses UTF-16 code units. An unlimited CLI patch still holds
+the output. The [paging test](packages/agent/runtime/test/line-pages.test.ts)
+generates a million-line gap on demand and fails any whole-span read.
 
 The final check catches a changed comparison, including changes to
 filtered paths. It does not lock out later edits. The
@@ -702,7 +713,8 @@ and limited results and inject an edit between passes. The
 [storage test](packages/sandbox/workspace-host/test/node.test.ts) checks
 the number of chunk lookups for a one-byte read across two snapshots.
 The [core tests](packages/agent/core/test/checkout.test.ts) compare streamed
-prefixes with the full renderer. These are implementation tests, outside
+prefixes with the full renderer and check small edit scripts against an
+independent longest-common-subsequence oracle. These tests are outside
 the scope of the export and recovery proofs.
 
 ### Saving native shell changes

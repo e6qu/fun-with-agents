@@ -523,7 +523,8 @@ repeated. What is not verified at all is under [not verified](#not-verified).
 - **`diff`** counts hidden and unreadable files without fetching their contents.
   It names binary files and streams added and deleted text for statistics. Large
   edits skip unchanged leading and trailing lines before the line comparison.
-  Widely separated edits can still require most of both files in memory.
+  Widely separated edits use a sparse line index and three cached pages per
+  version. The unlimited CLI patch still holds its output in memory.
   A snapshot a rewind dropped should
   be refused with the workspace's reason (no test).
 
