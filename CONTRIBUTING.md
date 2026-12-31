@@ -189,14 +189,19 @@ pnpm run formal
 
 The [formal job](.github/workflows/ci.yml) runs separately from `pnpm run check` on every
 push and pull request. It verifies the SHA-256 of the Linux Lean archive.
-[check.ts](scripts/formal/check.ts) fetches [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0)
-into `.toolchains/tla2tools-1.8.0-<sha256>.jar` on first use and verifies the digest on every run.
+[check.ts](scripts/formal/check.ts) fetches [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4)
+into `.toolchains/tla2tools-1.7.4-<sha256>.jar` on first use and verifies the digest on every run.
 CI caches the verified JAR by the [TLC pin](scripts/formal/tlc-toolchain.ts).
-A warm cache can keep supplying that build when the release tag moves. A cold
-cache still requires the exact pinned bytes. Checksum failure stops the run
-before TLC starts. If verification fails, compare
-the downloaded SHA-256 with the [release metadata](https://api.github.com/repos/tlaplus/tlaplus/releases/tags/v1.8.0)
-and the JAR manifest's `X-Git-Revision` with the upstream tag. Review the change
+A cache on a feature branch may be unavailable to a new branch. Use a
+tagged release whose reviewed JAR stays downloadable on a cold runner.
+The v1.8.0 asset has repeatedly been replaced by rolling builds. Keep
+the checksum check active even on a cache hit.
+
+Check the [release metadata](https://api.github.com/repos/tlaplus/tlaplus/releases/tags/v1.7.4)
+when changing versions. Compare the SHA-256 from the release URL and the
+asset ID endpoint with the published digest when present. For older
+assets GitHub may omit the digest. Verify `X-Git-Tag` and `X-Git-Revision`
+in the JAR manifest against the upstream source. Review the change
 before updating the pin in `scripts/formal/tlc-toolchain.ts`. Record the
 asset ID, build URL and manifest revision there. Keep local and CI checks
 on the same build.
