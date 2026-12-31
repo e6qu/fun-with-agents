@@ -13,6 +13,7 @@ import { MAIN_AGENT } from '@fwa/runtime';
 import type { TurnView } from '@fwa/runtime';
 import { piSessionText } from '../interop/pi/pi-session.ts';
 import { exportConversation, exportGuard, exportPatch, exportTo } from '../project/export.ts';
+import { publishDiff } from '../project/stream-patch.ts';
 import { hiddenPatterns, importSource, scanDirectory } from '../project/scan.ts';
 import type { NodeSession } from '../session/open-session.ts';
 
@@ -26,6 +27,12 @@ export type ProjectCommand =
   | { readonly kind: 'ExportPiSession'; readonly file: string; readonly session: string }
   | { readonly kind: 'Turns'; readonly turn: Option<number> }
   | { readonly kind: 'Rewind'; readonly turn: number };
+
+function stdout(piece: Uint8Array): Promise<void> {
+  return new Promise((resolve, reject) => {
+    process.stdout.write(piece, error => error ? reject(error) : resolve());
+  });
+}
 
 function failed(reason: string): number {
   process.stderr.write(`fwa: ${reason}\n`);
@@ -108,10 +115,8 @@ export async function projectCommand(opened: NodeSession, command: ProjectComman
       const base = project.importBase();
       if (!base.ok) return failed(base.error);
       if (!command.stat) {
-        const diff = await project.unified(base.value.layer, base.value.move.sealed);
-        if (!diff.ok) return failed(diff.error);
-        process.stdout.write(diff.value);
-        return 0;
+        const result = await publishDiff(project, base.value.layer, base.value.move.sealed, stdout);
+        return result.ok ? 0 : failed(result.error);
       }
       let files = 0;
       let added = 0;
@@ -163,10 +168,10 @@ export async function projectCommand(opened: NodeSession, command: ProjectComman
     }
     case 'Turns': {
       if (command.turn.kind === 'Some') {
-        const diff = await project.turnDiff(command.turn.value);
-        if (!diff.ok) return failed(diff.error);
-        process.stdout.write(diff.value);
-        return 0;
+        const span = await project.turnComparison(command.turn.value);
+        if (!span.ok) return failed(span.error);
+        const result = await publishDiff(project, span.value.layer, span.value.against, stdout);
+        return result.ok ? 0 : failed(result.error);
       }
       const turns = await project.turns();
       if (turns.length === 0) process.stderr.write('# no turn was recorded\n');

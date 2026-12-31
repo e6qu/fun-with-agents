@@ -666,8 +666,11 @@ The check does not lock the workspace during host publication.
 The copy-on-write version identifies a list of storage chunks. For comparison
 with disk, use the SHA-256 of raw bytes from the verified import manifest or
 compute it incrementally. Directory export writes an unlinked staging file
-and verifies the staged bytes again during replacement. Git patch encoding
-still needs one complete pair. Keep the range and drift tests in
+and verifies the staged bytes again during replacement. Git patch export uses a private sibling file.
+[The patch writer](packages/hosts/host-node/src/project/stream-patch.ts)
+hashes Git blobs in pieces and rereads the checked result under zlib
+backpressure. Keep partial groups between compressor chunks so only the
+last Git base85 line can contain fewer than 52 input bytes. Keep the range and drift tests in
 [checkout.test.ts](packages/evals/evals/test/checkout.test.ts) separate from
 the Lean destination check. They inject short reads, simultaneous edits,
 mode changes and a new path after the last read.
@@ -707,8 +710,14 @@ UTF-8 bytes from pages. A final unterminated line only matches at both
 ends of file. Keep the ordering of insertions and deletions stable. Above
 1,000 edits, replace the changed span as before. The renderer requests
 only the runs it will display, with up to three lines of context. Its
-output budget uses UTF-16 code units. An unlimited CLI patch still holds
-the output. The [paging test](packages/agent/runtime/test/line-pages.test.ts)
+output budget uses UTF-16 code units. For unlimited CLI and Git output, `hunkParts` yields the same
+layout. `LinePages.visit` feeds bytes directly to the staging writer.
+Carry the start-of-line flag across page boundaries. A split UTF-8
+character must reach the output byte for byte. `publishDiff` waits for the
+final metadata check before sending the unlinked temporary file to stdout,
+then waits for each write before reusing its buffer. Use `stageDiff` only
+with a sink that can discard everything on failure. Callers explicitly
+requesting a complete string or file pair still pay for that allocation. The [paging test](packages/agent/runtime/test/line-pages.test.ts)
 generates a million-line gap on demand and fails any whole-span read.
 
 The final check catches a changed comparison, including changes to

@@ -73,7 +73,7 @@ export async function reviewFile(project: Project, file: ExportFile, limit: numb
     : reviewDiff(meta, undefined, undefined, false, limit));
 }
 
-// The Git patch encoder and explicit pair visitors request complete bytes.
+// Explicit SDK pair visitors request complete bytes.
 export async function readPair(project: Project, file: ExportFile, operation: 'diff' | 'export'): Promise<Result<FilePair, string>> {
   async function read(version: ExportVersion | undefined): Promise<Result<Option<Uint8Array>, string>> {
     if (!version) return ok(none);

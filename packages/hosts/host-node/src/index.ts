@@ -19,6 +19,7 @@ export * from './observability/signal-files.ts';
 export * from './observability/process-signals.ts';
 export * from './project/scan.ts';
 export * from './project/export.ts';
+export { publishDiff } from './project/stream-patch.ts';
 export { LEDGER_FILE, readLedger } from './egress/edge-ledger.ts';
 export type { LedgerEntry } from './egress/edge-ledger.ts';
 export type { ConfigureEgress, EgressConfiguration } from './session/node-config.ts';

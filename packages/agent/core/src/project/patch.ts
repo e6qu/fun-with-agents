@@ -42,7 +42,7 @@ export function textOf(bytes: Uint8Array): string | undefined {
 
 /** A change starts at these zero-based line offsets in the two files.
  * Unchanged runs are implicit, even when they span millions of lines. */
-interface Change {
+export interface DiffChange {
   readonly x: number;
   readonly y: number;
   readonly removed: number;
@@ -58,7 +58,7 @@ interface Match {
 /** Myers' O(ND) search. The caller supplies lengths of exact matching
  * line runs, so the same search works on arrays and on checked pages.
  * Neither the trace nor its backtracking allocates per unchanged line. */
-export function* diffChanges(head: number, n: number, m: number): Generator<Match, readonly Change[], number> {
+export function* diffChanges(head: number, n: number, m: number): Generator<Match, readonly DiffChange[], number> {
   const limit = MAX_EDIT_DISTANCE;
   const replace = [{ x: head, y: head, removed: n, added: m }];
   if (!n && !m) return [];
@@ -86,7 +86,7 @@ export function* diffChanges(head: number, n: number, m: number): Generator<Matc
     }
   }
   if (found < 0) return replace;
-  const edits: Change[] = [];
+  const edits: DiffChange[] = [];
   let x = n;
   let y = m;
   for (let d = found; d > 0; d--) {
@@ -149,18 +149,13 @@ interface RunRequest {
   readonly limit: number;
 }
 
-/** Group adjacent edits before asking for their text. A stats-only
- * caller or a clipped preview never has to read the remaining hunks. */
-export function* renderChanges(header: string, changes: readonly Change[], oldLines: number, limit: number, skipped = 0): Generator<RunRequest, FileReview, string> {
-  let added = 0;
-  let removed = 0;
-  for (const change of changes) {
-    added += change.added;
-    removed += change.removed;
-  }
-  let text = header;
+type HunkPart = string | { readonly sign: ' ' | '+' | '-'; readonly start: number; readonly lines: number };
+
+/** A single layout for previews, CLI output and Git patches. The caller
+ * can fetch just the requested lines or stream them in smaller pieces. */
+export function* hunkParts(changes: readonly DiffChange[], oldLines: number, skipped = 0): Generator<HunkPart> {
   let i = 0;
-  while (i < changes.length && text.length < limit) {
+  while (i < changes.length) {
     const first = changes[i];
     if (!first) break;
     let last = first;
@@ -177,29 +172,36 @@ export function* renderChanges(header: string, changes: readonly Change[], oldLi
     const to = last.x + last.removed + trailing;
     const newFrom = first.y - leading;
     const newTo = last.y + last.added + trailing;
-    text += `@@ -${range(skipped + from, to - from)} +${range(skipped + newFrom, newTo - newFrom)} @@\n`;
+    yield `@@ -${range(skipped + from, to - from)} +${range(skipped + newFrom, newTo - newFrom)} @@\n`;
     let cursor = from;
-    while (i < end && text.length < limit) {
+    while (i < end) {
       const change = changes[i++];
       if (!change) break;
       const same = change.x - cursor;
-      if (same) {
-        const prefix = yield { added: false, start: cursor, lines: same, limit: limit - text.length };
-        text += signed({ prefix, lines: same }, ' ');
-      }
-      if (change.removed && text.length < limit) {
-        const prefix = yield { added: false, start: change.x, lines: change.removed, limit: limit - text.length };
-        text += signed({ prefix, lines: change.removed }, '-');
-      }
-      if (change.added && text.length < limit) {
-        const prefix = yield { added: true, start: change.y, lines: change.added, limit: limit - text.length };
-        text += signed({ prefix, lines: change.added }, '+');
-      }
+      if (same) yield { sign: ' ', start: cursor, lines: same };
+      if (change.removed) yield { sign: '-', start: change.x, lines: change.removed };
+      if (change.added) yield { sign: '+', start: change.y, lines: change.added };
       cursor = change.x + change.removed;
     }
-    if (trailing && text.length < limit) {
-      const prefix = yield { added: false, start: cursor, lines: trailing, limit: limit - text.length };
-      text += signed({ prefix, lines: trailing }, ' ');
+    if (trailing) yield { sign: ' ', start: cursor, lines: trailing };
+  }
+}
+
+/** Stats and clipped previews stop fetching text at the display limit. */
+export function* renderChanges(header: string, changes: readonly DiffChange[], oldLines: number, limit: number, skipped = 0): Generator<RunRequest, FileReview, string> {
+  let added = 0;
+  let removed = 0;
+  for (const change of changes) {
+    added += change.added;
+    removed += change.removed;
+  }
+  let text = header;
+  for (const part of hunkParts(changes, oldLines, skipped)) {
+    if (text.length >= limit) break;
+    if (typeof part === 'string') text += part;
+    else {
+      const prefix = yield { added: part.sign === '+', start: part.start, lines: part.lines, limit: limit - text.length };
+      text += signed({ prefix, lines: part.lines }, part.sign);
     }
   }
   return { text: text.slice(0, limit), counts: { kind: 'Text', added, removed } };
@@ -261,23 +263,31 @@ function modeLines(change: FilePair['change'], status: ExecutableStatus): string
   return before === after ? '' : `old mode ${before}\nnew mode ${after}\n`;
 }
 
-/** One file's part of a patch: `diff --git`, its headers, and its hunks or binary data. */
-export function filePatch(file: PatchFile, status: ExecutableStatus = {}): string {
+export function gitFileHeader(file: DiffFile, hunks: boolean): string {
   const a = quotePath('a/', file.path);
   const b = quotePath('b/', file.path);
+  const header = `diff --git ${a} ${b}\n${modeLines(file.change, file)}`;
+  if (!hunks) return header;
+  return `${header}--- ${file.change === 'Added' ? '/dev/null' : a}\n+++ ${file.change === 'Removed' ? '/dev/null' : b}\n`;
+}
+
+export function gitBinaryHeader(file: DiffFile, beforeId: string, afterId: string, size: number): string {
+  const header = gitFileHeader(file, false);
+  if (beforeId === afterId) return header;
+  const mode = modeLines(file.change, file) ? '' : ' ' + gitMode(file.afterExecutable);
+  return `${header}index ${beforeId}..${afterId}${mode}\nGIT binary patch\nliteral ${size}\n`;
+}
+
+/** One file's part of a patch: `diff --git`, its headers, and its hunks or binary data. */
+export function filePatch(file: PatchFile, status: ExecutableStatus = {}): string {
   const change = file.kind === 'Binary' ? file.change : file.before === undefined ? 'Added' : file.after === undefined ? 'Removed' : 'Modified';
-  const modes = modeLines(change, status);
-  let out = `diff --git ${a} ${b}\n${modes}`;
+  const meta: DiffFile = { ...status, path: file.path, change };
   if (file.kind === 'Binary') {
-    if (file.beforeId === file.afterId) return out;
-    out += `index ${file.beforeId}..${file.afterId}${modes ? '' : ' ' + gitMode(status.afterExecutable)}\n`;
-    return `${out}GIT binary patch\nliteral ${file.size}\n${base85Lines(file.deflated)}\n`;
+    const header = gitBinaryHeader(meta, file.beforeId, file.afterId, file.size);
+    return file.beforeId === file.afterId ? header : `${header}${base85Lines(file.deflated)}\n`;
   }
   const hunks = unifiedHunks(file.before ?? '', file.after ?? '');
-  if (hunks === '') return out;
-  out += `--- ${file.before === undefined ? '/dev/null' : a}\n`;
-  out += `+++ ${file.after === undefined ? '/dev/null' : b}\n`;
-  return out + hunks;
+  return gitFileHeader(meta, hunks !== '') + hunks;
 }
 
 // What changed between two layers, as `fwa diff`, the turn diffs and the `diff` tool show it.

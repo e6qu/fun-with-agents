@@ -2,8 +2,8 @@
 // bytes first, then give the line diff only the changed span and context.
 // Boundaries are always immediately after LF, at byte zero or at EOF.
 import { LinePages, REVIEW_PIECE_BYTES } from './line-pages.ts';
-import { CONTEXT_LINES, MAX_EDIT_DISTANCE, diffChanges, renderChanges, textDiffHeader, err, ok, replacementDiff, reviewDiff } from '@fwa/core';
-import type { DiffFile, FileReview, Result } from '@fwa/core';
+import { MAX_EDIT_DISTANCE, diffChanges, gitFileHeader, hunkParts, renderChanges, textDiffHeader, ok, reviewDiff } from '@fwa/core';
+import type { DiffChange, DiffFile, FileReview, Result } from '@fwa/core';
 import type { ExportVersion, Project } from './project.ts';
 
 /** Fatal decoding preserves a BOM and rejects unfinished UTF-8 at EOF.
@@ -46,31 +46,21 @@ export class TextScan {
   }
 }
 
-/** Counts from one end, retaining only enough offsets for hunk context. */
 class Edge {
   lines = 0;
-  private readonly offsets = [0];
+  bytes = 0;
 
   add(distance: number): void {
-    this.offsets[++this.lines % (CONTEXT_LINES + 1)] = distance;
-  }
-
-  get bytes(): number {
-    return this.offsets[this.lines % (CONTEXT_LINES + 1)] ?? 0;
-  }
-
-  get skipped(): number {
-    return Math.max(0, this.lines - CONTEXT_LINES);
-  }
-
-  get skipBytes(): number {
-    return this.offsets[this.skipped % (CONTEXT_LINES + 1)] ?? 0;
+    this.lines++;
+    this.bytes = distance;
   }
 }
 
+type Reader = Pick<Project, 'readPiece'>;
+
 // Match from EOF without consuming a line already matched at the front.
 // The preceding LF belongs to the previous line, even across piece boundaries.
-async function suffix(project: Pick<Project, 'readPiece' | 'readSpan'>, a: ExportVersion, b: ExportVersion, head: Edge): Promise<Result<Edge, string>> {
+async function suffix(project: Reader, a: ExportVersion, b: ExportVersion, head: Edge): Promise<Result<Edge, string>> {
   const edge = new Edge();
   const max = Math.min(a.size, b.size) - head.bytes;
   for (let distance = 0; distance < max;) {
@@ -95,27 +85,18 @@ async function suffix(project: Pick<Project, 'readPiece' | 'readSpan'>, a: Expor
   return ok(edge);
 }
 
-async function prefix(project: Pick<Project, 'readPiece' | 'readSpan'>, file: ExportVersion, start: number, end: number, limit: number): Promise<Result<string, string>> {
-  if (!limit || start === end) return ok('');
-  const scan = new TextScan();
-  let valid = true;
-  const read = await project.readSpan(file, start, end, bytes => {
-    valid = scan.push(bytes, limit);
-    return valid && scan.text.length < limit;
-  });
-  if (!read.ok) return read;
-  if (!valid || (scan.text.length < limit && !scan.finish())) return err('workspace changed during diff, retry the comparison');
-  return ok(scan.text);
-}
+type Plan =
+  | { kind: 'Binary' | 'Identical' }
+  | { kind: 'Text'; leftPages: LinePages; rightPages: LinePages; oldLines: number; changes: readonly DiffChange[] };
 
-export async function windowDiff(project: Pick<Project, 'readPiece' | 'readSpan'>, file: DiffFile, a: ExportVersion, b: ExportVersion, limit: number): Promise<Result<FileReview, string>> {
+async function plan(project: Reader, a: ExportVersion, b: ExportVersion): Promise<Result<Plan, string>> {
   const leftPages = new LinePages(project, a);
   const rightPages = new LinePages(project, b);
   const head = new Edge();
   const old = new TextScan();
   const current = new TextScan();
   const empty = ok(new Uint8Array(0));
-  const binary = () => ok(reviewDiff(file, undefined, undefined, false, limit));
+  const binary = () => ok({ kind: 'Binary' } as const);
   let matching = true;
   for (let offset = 0; offset < Math.max(a.size, b.size); offset += REVIEW_PIECE_BYTES) {
     const load = (version: ExportVersion) => offset >= version.size ? empty
@@ -139,29 +120,17 @@ export async function windowDiff(project: Pick<Project, 'readPiece' | 'readSpan'
     }
   }
   if (!old.finish() || !current.finish()) return binary();
-  if (matching) return ok(reviewDiff(file, '', '', true, limit));
+  if (matching) return ok({ kind: 'Identical' });
   const end = await suffix(project, a, b, head);
   if (!end.ok) return end;
   const tail = end.value;
   const removed = old.lines - head.lines - tail.lines;
   const added = current.lines - head.lines - tail.lines;
 
-  // These cases have exactly the script the core renderer would produce:
-  // one side empty, two unequal single lines, or even the lower bound on
-  // edit distance exceeds the Myers cap. Stats need no further reads.
+  const layout = (changes: readonly DiffChange[]) => ok({ kind: 'Text' as const, leftPages, rightPages, oldLines: old.lines, changes });
+  // These changes are always one replacement in the core renderer.
   if (!added || !removed || (added === 1 && removed === 1) || Math.abs(added - removed) > MAX_EDIT_DISTANCE) {
-    const context = await prefix(project, a, head.skipBytes, head.bytes, limit);
-    if (!context.ok) return context;
-    const before = await prefix(project, a, head.bytes, a.size - tail.bytes, limit);
-    if (!before.ok) return before;
-    const after = await prefix(project, b, head.bytes, b.size - tail.bytes, limit);
-    if (!after.ok) return after;
-    const last = await prefix(project, a, a.size - tail.bytes, a.size - tail.skipBytes, limit);
-    if (!last.ok) return last;
-    return ok(replacementDiff(file, head.skipped,
-      { prefix: context.value, lines: head.lines - head.skipped },
-      { prefix: before.value, lines: removed }, { prefix: after.value, lines: added },
-      { prefix: last.value, lines: tail.lines - tail.skipped }, limit));
+    return layout([{ x: head.lines, y: head.lines, added, removed }]);
   }
 
   const search = diffChanges(head.lines, removed, added);
@@ -172,7 +141,15 @@ export async function windowDiff(project: Pick<Project, 'readPiece' | 'readSpan'
     if (!same.ok) return same;
     step = search.next(same.value);
   }
-  const render = renderChanges(textDiffHeader(file), step.value, old.lines, limit);
+  return layout(step.value);
+}
+
+export async function windowDiff(project: Reader, file: DiffFile, a: ExportVersion, b: ExportVersion, limit: number): Promise<Result<FileReview, string>> {
+  const planned = await plan(project, a, b);
+  if (!planned.ok) return planned;
+  if (planned.value.kind !== 'Text') return ok(reviewDiff(file, undefined, undefined, planned.value.kind === 'Identical', limit));
+  const { changes, oldLines, leftPages, rightPages } = planned.value;
+  const render = renderChanges(textDiffHeader(file), changes, oldLines, limit);
   let part = render.next();
   while (!part.done) {
     const run = part.value;
@@ -182,4 +159,55 @@ export async function windowDiff(project: Pick<Project, 'readPiece' | 'readSpan'
     part = render.next(value.value);
   }
   return ok(part.value);
+}
+
+/** Write only to private staging. The owner checks the entire plan
+ * again before publishing. Binary Git literals need the host compressor. */
+export async function streamFile(project: Reader, file: DiffFile, before: ExportVersion | undefined, after: ExportVersion | undefined,
+  format: 'Git' | 'Review', write: (piece: Uint8Array) => void): Promise<Result<'Done' | 'Binary', string>> {
+  const existing = before ?? after;
+  if (!existing) throw new Error('a change needs at least one file version');
+  const encode = new TextEncoder();
+  const emit = (text: string) => write(encode.encode(text));
+  // An absent side has no pages. The descriptor preserves its distinction
+  // from an empty file for the mode lines and /dev/null headers.
+  const empty = { ...existing, size: 0 };
+  const identical = before && after && before.hash === after.hash && before.size === after.size;
+  const result = identical ? ok({ kind: 'Identical' } as const) : await plan(project, before ?? empty, after ?? empty);
+  if (!result.ok) return result;
+  const value = result.value;
+  if (value.kind === 'Binary') {
+    if (format === 'Git') return ok('Binary');
+    emit(reviewDiff(file, undefined, undefined, false, Infinity).text);
+    return ok('Done');
+  }
+  if (format === 'Git') emit(gitFileHeader(file, value.kind === 'Text'));
+  else if (value.kind === 'Identical' && before && after) emit(reviewDiff(file, '', '', true, Infinity).text);
+  else emit(textDiffHeader(file));
+  if (value.kind !== 'Text') return ok('Done');
+
+  for (const part of hunkParts(value.changes, value.oldLines)) {
+    if (typeof part === 'string') {
+      emit(part);
+      continue;
+    }
+    const pages = part.sign === '+' ? value.rightPages : value.leftPages;
+    const sign = part.sign.charCodeAt(0);
+    let atStart = true;
+    const sent = await pages.visit(part.start, part.lines, bytes => {
+      // Preserve the original UTF-8 bytes even across split code points.
+      const out = new Uint8Array(bytes.length * 2);
+      let used = 0;
+      for (const byte of bytes) {
+        if (atStart) out[used++] = sign;
+        out[used++] = byte;
+        atStart = byte === 10;
+      }
+      write(out.subarray(0, used));
+      return true;
+    });
+    if (!sent.ok) return sent;
+    if (!atStart) emit('\n\\ No newline at end of file\n');
+  }
+  return ok('Done');
 }

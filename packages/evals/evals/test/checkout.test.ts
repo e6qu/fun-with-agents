@@ -10,9 +10,9 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, read
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { WorkspacePath, fileDiff, some, textPayload, utf8Encode } from '@fwa/core';
+import { WorkspacePath, fileDiff, octetPayload, some, textPayload, utf8Encode } from '@fwa/core';
 import type { WorkspaceMove } from '@fwa/core';
-import { exportGuard, exportPatch, exportTo, hiddenPatterns, importSource, openSqliteStore, readListed, scanDirectory } from '@fwa/host-node';
+import { exportGuard, exportPatch, exportTo, hiddenPatterns, importSource, openSqliteStore, publishDiff, readListed, scanDirectory } from '@fwa/host-node';
 import type { ImportLimits, Scan } from '@fwa/host-node';
 import { agentProcess, letGoOfSessionDirectory } from '@fwa/host-node/testing';
 import { ClientService, NoticeFanout, describeConfigError, parseConfig } from '@fwa/runtime';
@@ -1260,4 +1260,93 @@ test('large modified files preserve the full diff, hunk positions and counts thr
   } finally {
     await opened.workspace.terminate();
   }
+});
+
+test('PJ1: stream a long UTF-8 line and a multi-block Git literal, publishing only a checked comparison', async () => {
+  const parent = tempDirectory('stream-patches');
+  const source = join(parent, 'repo');
+  const patch = join(parent, 'review.patch');
+  const block = 256 * 1024;
+  const text = 'x'.repeat(block - 1) + '😀\n' + 'last'.repeat(block / 4);
+  const bytes = new Uint8Array(2 * block + 17);
+  let seed = 12;
+  for (let i = 1; i < bytes.length; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    bytes[i] = seed >>> 24;
+  }
+  write(source, 'a.txt', 'original\n');
+  write(source, 'gone.bin', new Uint8Array([0, 7]));
+  write(source, 'z.bin', 'old');
+  write(parent, 'review.patch', 'previous');
+  const opened = await open(join(parent, 'session'), config, scriptedProvider('anthropic', []).provider);
+  try {
+    await importInto(opened, source);
+    await opened.session.settled();
+    const project = opened.session.project;
+    const base = project.importBase();
+    assert.ok(base.ok);
+    const { layer, move } = base.value;
+    const fs = opened.workspace.fs.bind(opened.workspace);
+    const save = async (name: string, value: string | Uint8Array) => {
+      const result = await fs({ kind: 'Write', layer, path: workspacePath('/workspace/' + name),
+        content: typeof value === 'string' ? textPayload(value) : octetPayload(value),
+        mode: 'ImportRegular', guard: { kind: 'Unguarded' }, protected: [] });
+      assert.equal(result.kind, 'Written');
+    };
+    await save('a.txt', text);
+    await save('empty', '');
+    await save('new.txt', '\ufefffirst\n\nlast');
+    await save('z.bin', bytes);
+    assert.equal((await fs({ kind: 'Remove', layer, path: workspacePath('/workspace/gone.bin'), recursive: false, protected: [] })).kind, 'Removed');
+    const full = await project.unified(layer, move.sealed);
+    assert.ok(full.ok);
+    project.readPair = async () => assert.fail('requested a whole file pair');
+    project.unified = async () => assert.fail('requested the full diff');
+    let drift = true;
+    let fault = false;
+    let starts = 0;
+    opened.workspace.fs = async request => {
+      const reply = await fs(request);
+      if (request.kind !== 'Read') return reply;
+      assert.equal(request.range.kind, 'Slice');
+      assert.ok(request.range.length <= block);
+      if (request.path === '/workspace/z.bin' && request.layer === layer) {
+        if (drift) {
+          drift = false;
+          await save('a.txt', 'peer change');
+        }
+        // Classification, hashing, then compression.
+        if (fault && request.range.offset === 0 && ++starts === 3 && reply.kind === 'ReadDone') {
+          return { ...reply, content: textPayload('short') };
+        }
+      }
+      return reply;
+    };
+    const stale = await publishDiff(project, layer, move.sealed, async () => assert.fail('stale output escaped'));
+    assert.ok(!stale.ok && /workspace changed/.test(stale.error));
+    await save('a.txt', text);
+    const pieces: Buffer[] = [];
+    const published = await publishDiff(project, layer, move.sealed, async piece => {
+      assert.ok(piece.length <= block);
+      await new Promise(resolve => setTimeout(resolve, 1));
+      pieces.push(Buffer.from(piece));
+    });
+    assert.ok(published.ok && pieces.length >= 3);
+    assert.ok(Buffer.concat(pieces).toString('utf8') === full.value);
+    fault = true;
+    const failed = await exportPatch(project, patch, GUARD);
+    assert.ok(!failed.ok && /workspace changed/.test(failed.error), JSON.stringify(failed));
+    assert.equal(readFileSync(patch, 'utf8'), 'previous');
+    assert.ok(!readdirSync(parent).some(name => name.startsWith('.fwa-export-')));
+    fault = false;
+    const result = await exportPatch(project, patch, GUARD);
+    assert.ok(result.ok, JSON.stringify(result));
+    git(source, 'apply', '--check', patch);
+    git(source, 'apply', patch);
+    assert.ok(readFileSync(join(source, 'a.txt'), 'utf8') === text);
+    assert.equal(readFileSync(join(source, 'new.txt'), 'utf8'), '\ufefffirst\n\nlast');
+    assert.equal(lstatSync(join(source, 'empty')).size, 0);
+    assert.equal(existsSync(join(source, 'gone.bin')), false);
+    assert.ok(readFileSync(join(source, 'z.bin')).equals(bytes));
+  } finally { await opened.workspace.terminate(); }
 });
