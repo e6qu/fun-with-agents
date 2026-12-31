@@ -1198,6 +1198,8 @@ test('large modified files preserve the full diff, hunk positions and counts thr
     ['insert', head + tail, head + 'new\n' + tail],
     ['delete', 'new\n' + tail, tail],
     ['change', head + 'old\n' + tail, head + 'new\n' + tail],
+    ['distant', 'first\n' + head + 'old\n' + tail, 'one\nextra\n' + head + 'new\n' + tail],
+    ['long', 'old\n' + 'x'.repeat(block * 2) + '😀\nlast', 'one\n' + 'x'.repeat(block * 2) + '😀\nend'],
     ['wide', head + 'a\nb\nc\n' + tail, head + 'A\nb\nC\n' + tail],
     ['partial', head + 'end\n', head + 'end'],
     ['join', head + 'end\n', head + 'appendend\n'],

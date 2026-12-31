@@ -6,7 +6,7 @@
 // layer operations are idempotent under their keys (O4), and the message that
 // tells the agent is committed in the same transaction that closes the record.
 
-import { REVIEW_PIECE_BYTES } from './window.ts';
+import { REVIEW_PIECE_BYTES } from './line-pages.ts';
 import { descriptor, readPair, reviewFile, sameVersions } from './review.ts';
 export { sameVersions } from './review.ts';
 import { Count, IMPORT_PIECE_BYTES, OCTET_STREAM, WorkspacePath, describeFsError, err, protectsPath, hashBytes, isNonEmpty, latestImport, listTurns, manifestDigest, nearestRewindable, ok } from '@fwa/core';

@@ -191,12 +191,17 @@ The [formal job](.github/workflows/ci.yml) runs separately from `pnpm run check`
 push and pull request. It verifies the SHA-256 of the Linux Lean archive.
 [check.ts](scripts/formal/check.ts) fetches [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0)
 into `.toolchains/tla2tools-1.8.0-<sha256>.jar` on first use and verifies the digest on every run.
-A release asset can change under the same version. If verification fails, compare
+CI caches the verified JAR by the [TLC pin](scripts/formal/tlc-toolchain.ts).
+A warm cache can keep supplying that build when the release tag moves. A cold
+cache still requires the exact pinned bytes. Checksum failure stops the run
+before TLC starts. If verification fails, compare
 the downloaded SHA-256 with the [release metadata](https://api.github.com/repos/tlaplus/tlaplus/releases/tags/v1.8.0)
 and the JAR manifest's `X-Git-Revision` with the upstream tag. Review the change
-before updating the pin in `check.ts`. Keep local and CI checks on the same build.
+before updating the pin in `scripts/formal/tlc-toolchain.ts`. Record the
+asset ID, build URL and manifest revision there. Keep local and CI checks
+on the same build.
 For upgrades, change the Lean pin and CI archive digest together,
-or the TLC version and digest in `toolsJar` together. Review changes in diagnostic output.
+or the TLC version and digest together. Review changes in diagnostic output.
 All inputs are scripted. No model credentials, inference, user prompts or production data
 are involved. Temporary databases and generated TLA+ files live under `scripts/with-temp.ts`.
 
@@ -690,10 +695,21 @@ and count lines in a forward scan. A reverse pass matches the common suffix
 without crossing the last complete line of the common prefix. This trades
 extra reads for less memory. Every pass checks the planned version. A
 single-line replacement, insertion or deletion needs only the requested
-prefix of each part of the hunk. Other edits use the same Myers comparison
-on the remaining span and up to three lines of context on each side.
-Distant edits can still span most of both files. The unlimited CLI patch
-also holds its output.
+prefix of each part of the hunk. For distant edits, [LinePages](packages/agent/runtime/src/project/line-pages.ts)
+records one cumulative newline count per 256 KiB and caches three pages per
+version. Cached pages include a 32-bit offset for each newline. On a miss
+the checked reader reloads the planned version. The index and cache are
+local to a single file comparison.
+
+The [Myers search](packages/agent/core/src/project/patch.ts) asks for exact
+matching runs. Its two drivers compare decoded lines in memory or validated
+UTF-8 bytes from pages. A final unterminated line only matches at both
+ends of file. Keep the ordering of insertions and deletions stable. Above
+1,000 edits, replace the changed span as before. The renderer requests
+only the runs it will display, with up to three lines of context. Its
+output budget uses UTF-16 code units. An unlimited CLI patch still holds
+the output. The [paging test](packages/agent/runtime/test/line-pages.test.ts)
+generates a million-line gap on demand and fails any whole-span read.
 
 The final check catches a changed comparison, including changes to
 filtered paths. It does not lock out later edits. The
@@ -702,7 +718,8 @@ and limited results and inject an edit between passes. The
 [storage test](packages/sandbox/workspace-host/test/node.test.ts) checks
 the number of chunk lookups for a one-byte read across two snapshots.
 The [core tests](packages/agent/core/test/checkout.test.ts) compare streamed
-prefixes with the full renderer. These are implementation tests, outside
+prefixes with the full renderer and check small edit scripts against an
+independent longest-common-subsequence oracle. These tests are outside
 the scope of the export and recovery proofs.
 
 ### Saving native shell changes
