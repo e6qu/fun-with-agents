@@ -1,7 +1,6 @@
 // Staging and compression for unbounded CLI and Git patch output.
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync, unlinkSync, writeSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createDeflate } from 'node:zlib';
@@ -22,9 +21,10 @@ export function writeAll(descriptor: number, bytes: Uint8Array): void {
 
 /** Stage the entire comparison privately. A peer can change the first
  * file while we read the last. Wait for the consumer before reusing bytes. */
-export async function publishDiff(project: Project, layer: LayerId, against: LayerId,
+export async function publishDiff(project: Project, directory: string, layer: LayerId, against: LayerId,
   publish: (piece: Uint8Array) => Promise<void>): Promise<Result<null, string>> {
-  const name = join(tmpdir(), `.fwa-diff-${randomUUID()}`);
+  // Stay within the Deno launcher's session permissions.
+  const name = join(directory, `.fwa-diff-${randomUUID()}`);
   const fd = openSync(name, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
     unlinkSync(name);

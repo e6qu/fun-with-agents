@@ -305,7 +305,7 @@ to a large file the comparison skips unchanged leading and trailing lines.
 For edits far apart, it compares pages and loads the lines each hunk
 needs. It may read parts of the file more than once. `fwa diff` and
 `fwa turns <n>` stage the patch in a private, unlinked file before
-printing. Leave room for the output on the temporary volume (`TMPDIR`).
+printing. Leave room for the output on the session volume.
 The agent can
 also narrow its `diff` tool to `paths` globs. Hidden files, files outside
 the globs and files the role cannot read are skipped before the tool asks

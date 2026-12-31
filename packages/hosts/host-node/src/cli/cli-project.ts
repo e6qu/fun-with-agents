@@ -100,7 +100,7 @@ export async function importDirectory(opened: NodeSession, from: string, note: (
 }
 
 /** Runs one of the commands on a session that is open and at rest. Returns the exit code. */
-export async function projectCommand(opened: NodeSession, command: ProjectCommand): Promise<number> {
+export async function projectCommand(opened: NodeSession, command: ProjectCommand, directory: string): Promise<number> {
   const project = opened.session.project;
   // A move a crash cut short is finished before anything is read or moved (K2).
   await opened.session.settled();
@@ -115,7 +115,7 @@ export async function projectCommand(opened: NodeSession, command: ProjectComman
       const base = project.importBase();
       if (!base.ok) return failed(base.error);
       if (!command.stat) {
-        const result = await publishDiff(project, base.value.layer, base.value.move.sealed, stdout);
+        const result = await publishDiff(project, directory, base.value.layer, base.value.move.sealed, stdout);
         return result.ok ? 0 : failed(result.error);
       }
       let files = 0;
@@ -170,7 +170,7 @@ export async function projectCommand(opened: NodeSession, command: ProjectComman
       if (command.turn.kind === 'Some') {
         const span = await project.turnComparison(command.turn.value);
         if (!span.ok) return failed(span.error);
-        const result = await publishDiff(project, span.value.layer, span.value.against, stdout);
+        const result = await publishDiff(project, directory, span.value.layer, span.value.against, stdout);
         return result.ok ? 0 : failed(result.error);
       }
       const turns = await project.turns();

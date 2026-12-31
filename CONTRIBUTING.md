@@ -204,7 +204,9 @@ assets GitHub may omit the digest. Verify `X-Git-Tag` and `X-Git-Revision`
 in the JAR manifest against the upstream source. Review the change
 before updating the pin in `scripts/formal/tlc-toolchain.ts`. Record the
 asset ID, build URL and manifest revision there. Keep local and CI checks
-on the same build.
+on the same build. Each TLC invocation uses its own `-metadir` because
+separate mutation runs can start in the same second and leave behind
+identically named state directories.
 For upgrades, change the Lean pin and CI archive digest together,
 or the TLC version and digest together. Review changes in diagnostic output.
 All inputs are scripted. No model credentials, inference, user prompts or production data
@@ -719,7 +721,7 @@ output budget uses UTF-16 code units. For unlimited CLI and Git output, `hunkPar
 layout. `LinePages.visit` feeds bytes directly to the staging writer.
 Carry the start-of-line flag across page boundaries. A split UTF-8
 character must reach the output byte for byte. `publishDiff` waits for the
-final metadata check before sending the unlinked temporary file to stdout,
+final metadata check before sending the unlinked session file to stdout,
 then waits for each write before reusing its buffer. Use `stageDiff` only
 with a sink that can discard everything on failure. Callers explicitly
 requesting a complete string or file pair still pay for that allocation. The [paging test](packages/agent/runtime/test/line-pages.test.ts)

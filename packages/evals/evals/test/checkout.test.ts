@@ -1322,11 +1322,11 @@ test('PJ1: stream a long UTF-8 line and a multi-block Git literal, publishing on
       }
       return reply;
     };
-    const stale = await publishDiff(project, layer, move.sealed, async () => assert.fail('stale output escaped'));
+    const stale = await publishDiff(project, join(parent, 'session'), layer, move.sealed, async () => assert.fail('stale output escaped'));
     assert.ok(!stale.ok && /workspace changed/.test(stale.error));
     await save('a.txt', text);
     const pieces: Buffer[] = [];
-    const published = await publishDiff(project, layer, move.sealed, async piece => {
+    const published = await publishDiff(project, join(parent, 'session'), layer, move.sealed, async piece => {
       assert.ok(piece.length <= block);
       await new Promise(resolve => setTimeout(resolve, 1));
       pieces.push(Buffer.from(piece));
@@ -1349,4 +1349,36 @@ test('PJ1: stream a long UTF-8 line and a multi-block Git literal, publishing on
     assert.equal(existsSync(join(source, 'gone.bin')), false);
     assert.ok(readFileSync(join(source, 'z.bin')).equals(bytes));
   } finally { await opened.workspace.terminate(); }
+});
+
+test('diff and turns stream identical output under the agent process permissions', async () => {
+  const parent = tempDirectory('cli-staged-diff');
+  const source = join(parent, 'repo');
+  const directory = join(parent, 'session');
+  write(source, 'original', 'untouched\n');
+  const opened = await open(directory, config, scriptedProvider('anthropic', [reply(say('Done.'))]).provider);
+  const text = 'x'.repeat(256 * 1024 - 1) + '😀\nlast\n';
+  try {
+    await importInto(opened, source);
+    await opened.session.settled();
+    opened.session.send('Start a turn.', 'Next');
+    await settled(opened);
+    const result = await opened.workspace.fs({ kind: 'Write', layer: mainState(opened).layer, path: workspacePath('/workspace/new'),
+      content: textPayload(text), mode: 'ImportRegular', guard: { kind: 'Unguarded' }, protected: [] });
+    assert.equal(result.kind, 'Written');
+  } finally {
+    await opened.workspace.terminate();
+    letGoOfSessionDirectory(directory);
+  }
+  const configFile = join(directory, 'config.json');
+  const scriptFile = join(directory, 'script.json');
+  writeFileSync(configFile, config);
+  writeFileSync(scriptFile, '[]');
+  const expected = 'diff --git a/new b/new\n--- /dev/null\n+++ b/new\n@@ -0,0 +1,2 @@\n+' + text.replace('\nlast', '\n+last');
+  for (const command of ['diff', 'turn']) {
+    const child = agentProcess(projectDriver, [directory, configFile, scriptFile, 'print', command, 'never'], directory, configFile);
+    const result = execFileSync(child.command, child.args, { timeout: 60_000 });
+    assert.ok(result.equals(Buffer.from(expected)), command);
+    assert.ok(!readdirSync(directory).some(name => name.startsWith('.fwa-diff-')));
+  }
 });

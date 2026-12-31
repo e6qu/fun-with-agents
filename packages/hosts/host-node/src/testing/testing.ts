@@ -13,6 +13,7 @@ import { nodeHost } from '../hosts/node-host.ts';
 import type { RuntimeHost } from '../hosts/runtime-host.ts';
 import type { ObservabilityConfig } from '@fwa/runtime';
 
+export { projectCommand } from '../cli/cli-project.ts';
 export { letGoOfSessionDirectory } from '../session/session-lock.ts';
 
 const onDeno = 'Deno' in globalThis;

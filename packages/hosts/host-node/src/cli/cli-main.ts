@@ -753,7 +753,11 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
 
   if ('project' in line) {
     const { projectCommand } = await import('./cli-project.ts');
-    return finish(await projectCommand(opened, line.project));
+    try {
+      return await projectCommand(opened, line.project, line.directory);
+    } finally {
+      await opened.workspace.terminate();
+    }
   }
   const { command } = line;
   // The images go with the first message sent, and only with it (PJ3). A file that cannot be read stops here, before anything is sent.
