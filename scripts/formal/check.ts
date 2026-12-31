@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { TLC_VERSION, TLC_SHA256 } from './tlc-toolchain.ts';
 import { checkLean } from './check-lean.ts';
 import { observeCancellations } from './cancel/observe.ts';
 import { observeExports } from './environment/exports.ts';
@@ -29,15 +30,12 @@ const rewinds = observeRewinds(work, verbose);
 const cancellations = await observeCancellations(work, verbose);
 
 function toolsJar() {
-  const version = '1.8.0';
-  // Release asset 949717512, built from 52a6ba2d8259ab43c365cc525d4f36e4da2986c9.
-  const expected = '660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8';
   const cache = resolve(source, '../../.toolchains');
-  const jar = join(cache, `tla2tools-${version}-${expected}.jar`);
+  const jar = join(cache, `tla2tools-${TLC_VERSION}-${TLC_SHA256}.jar`);
   const bytes = existsSync(jar) ? readFileSync(jar) : execFileSync('curl', [
-    '-fsSL', '--retry', '3', `https://github.com/tlaplus/tlaplus/releases/download/v${version}/tla2tools.jar`,
+    '-fsSL', '--retry', '3', `https://github.com/tlaplus/tlaplus/releases/download/v${TLC_VERSION}/tla2tools.jar`,
   ], { maxBuffer: 8 * 1024 * 1024 });
-  assert.equal(createHash('sha256').update(bytes).digest('hex'), expected, `bad checksum for ${jar}`);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), TLC_SHA256, `bad checksum for ${jar}. See CONTRIBUTING.md before changing the TLC pin`);
   if (!existsSync(jar)) {
     mkdirSync(cache, { recursive: true });
     writeFileSync(jar, bytes);

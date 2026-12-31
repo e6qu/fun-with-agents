@@ -191,12 +191,17 @@ The [formal job](.github/workflows/ci.yml) runs separately from `pnpm run check`
 push and pull request. It verifies the SHA-256 of the Linux Lean archive.
 [check.ts](scripts/formal/check.ts) fetches [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0)
 into `.toolchains/tla2tools-1.8.0-<sha256>.jar` on first use and verifies the digest on every run.
-A release asset can change under the same version. If verification fails, compare
+CI caches the verified JAR by the [TLC pin](scripts/formal/tlc-toolchain.ts).
+A warm cache can keep supplying that build when the release tag moves. A cold
+cache still requires the exact pinned bytes. Checksum failure stops the run
+before TLC starts. If verification fails, compare
 the downloaded SHA-256 with the [release metadata](https://api.github.com/repos/tlaplus/tlaplus/releases/tags/v1.8.0)
 and the JAR manifest's `X-Git-Revision` with the upstream tag. Review the change
-before updating the pin in `check.ts`. Keep local and CI checks on the same build.
+before updating the pin in `scripts/formal/tlc-toolchain.ts`. Record the
+asset ID, build URL and manifest revision there. Keep local and CI checks
+on the same build.
 For upgrades, change the Lean pin and CI archive digest together,
-or the TLC version and digest in `toolsJar` together. Review changes in diagnostic output.
+or the TLC version and digest together. Review changes in diagnostic output.
 All inputs are scripted. No model credentials, inference, user prompts or production data
 are involved. Temporary databases and generated TLA+ files live under `scripts/with-temp.ts`.
 
