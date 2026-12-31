@@ -132,7 +132,7 @@ test('two agent conversations share files across native and sandbox shells, rest
       const read = first.workspace.fs.bind(first.workspace);
       const inputs = new Map<string, number>();
       first.workspace.fs = request => {
-        if (request.kind === 'Read' && request.range.kind === 'Bytes') {
+        if (request.kind === 'Read' && request.range.kind === 'Slice') {
           inputs.set(request.path, (inputs.get(request.path) ?? 0) + request.range.length);
         }
         return read(request);
@@ -291,7 +291,7 @@ test('Docker round trips a workspace larger than container memory using bounded 
     const fs = workspace.fs.bind(workspace);
     workspace.fs = async request => {
       if (request.kind === 'Read') {
-        assert.equal(request.range.kind, 'Bytes');
+        assert.equal(request.range.kind, 'Slice');
         stats.read += request.range.length;
         stats.maxRead = Math.max(stats.maxRead, request.range.length);
       }

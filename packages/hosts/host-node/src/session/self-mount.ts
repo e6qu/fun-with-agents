@@ -174,7 +174,7 @@ async function listMount(deps: SelfMountDeps, mount: WorkspacePath): Promise<Mou
 async function storedManifest(deps: SelfMountDeps): Promise<Replaced> {
   const parts: Uint8Array[] = [];
   for (let offset = 0; ; offset += MOUNT_PIECE_BYTES) {
-    const reply = await deps.workspace.fs({ kind: 'Read', layer: deps.root, path: MANIFEST, range: { kind: 'Bytes', offset, length: MOUNT_PIECE_BYTES } });
+    const reply = await deps.workspace.fs({ kind: 'Read', layer: deps.root, path: MANIFEST, range: { kind: 'Slice', offset, length: MOUNT_PIECE_BYTES } });
     if (reply.kind !== 'ReadDone') return { kind: 'UnreadableManifest' };
     parts.push(reply.content.bytes);
     if (offset + reply.content.bytes.length >= reply.info.size) break;

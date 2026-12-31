@@ -47,7 +47,7 @@ import type {
   Millis,
   Option,
   ProtectedZone,
-  ReadRange,
+  WorkspaceReadRange,
   Result,
   Sha256,
   SyncFs,
@@ -1486,7 +1486,7 @@ export class WorkspaceFs {
     return ok(changes);
   }
 
-  private read(layerId: LayerId, path: WorkspacePath, range: ReadRange): FsResult<FsReply> {
+  private read(layerId: LayerId, path: WorkspacePath, range: WorkspaceReadRange): FsResult<FsReply> {
     const chain = this.chainOf(layerId);
     if (!chain.ok) return chain;
     const file = this.fileAt(chain.value, path);
@@ -1505,6 +1505,7 @@ export class WorkspaceFs {
         const mediaType = check.end() ? TEXT_PLAIN : OCTET_STREAM;
         return ok({ kind: 'ReadDone', info, content: { mediaType, bytes }, coverage: { kind: 'Whole' } });
       }
+      case 'Slice':
       case 'Bytes': {
         if (!isCount(range.offset) || !isCount(range.length)) {
           return err({ kind: 'InvalidRange', detail: 'offset and length must be non-negative integers' });
@@ -1515,7 +1516,8 @@ export class WorkspaceFs {
           kind: 'ReadDone',
           info,
           content: { mediaType: OCTET_STREAM, bytes },
-          coverage: whole ? { kind: 'Whole' } : { kind: 'Partial', totalLines: this.counted?.hash === node.hash ? this.counted.lines : this.countLines(layer, path, node.size, node.hash) },
+          coverage: whole ? { kind: 'Whole' } : range.kind === 'Slice' ? { kind: 'PartialBytes' }
+            : { kind: 'Partial', totalLines: this.counted?.hash === node.hash ? this.counted.lines : this.countLines(layer, path, node.size, node.hash) },
         });
       }
       case 'Lines': {

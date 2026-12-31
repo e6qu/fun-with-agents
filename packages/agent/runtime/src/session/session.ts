@@ -1165,7 +1165,7 @@ export class Session {
       case 'List':
         return this.deps.workspace.fs({ kind: 'List', layer, path: view.path, depth: count(1) });
       case 'Read':
-        return this.deps.workspace.fs({ kind: 'Read', layer, path: view.path, range: { kind: 'Bytes', offset: view.offset, length: view.length } });
+        return this.deps.workspace.fs({ kind: 'Read', layer, path: view.path, range: { kind: 'Slice', offset: view.offset, length: view.length } });
     }
   }
 
@@ -1531,7 +1531,7 @@ export class Session {
         files.push({ kind: 'NotShown', path, why: 'the limit on what a judge is shown was reached' });
         continue;
       }
-      const reply = await this.deps.workspace.fs({ kind: 'Read', layer: body.layer, path, range: { kind: 'Bytes', offset: 0, length: left } });
+      const reply = await this.deps.workspace.fs({ kind: 'Read', layer: body.layer, path, range: { kind: 'Slice', offset: 0, length: left } });
       if (reply.kind === 'FsFailed') {
         files.push(reply.error.kind === 'NotFound' ? { kind: 'Gone', path } : { kind: 'NotShown', path, why: describeFsError(reply.error) });
         continue;

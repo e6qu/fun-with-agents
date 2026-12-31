@@ -679,13 +679,28 @@ extra unit to distinguish an exact fit from a truncated answer.
 
 [Review](packages/agent/runtime/src/project/review.ts) assumes ordered
 metadata and stable chunk hashes for a given version. It reads at most
-256 KiB per request. A partial byte read can also trigger a line scan in
-the workspace for read coverage. Added and deleted files retain only the
-requested prefix. Two changed texts still need a full pair for line
-comparison, and an unbounded CLI patch holds the output. The final check
-catches a changed comparison, including changes to filtered paths. It
-does not lock out later edits. The [diff tests](packages/evals/evals/test/diff-tool.test.ts)
-record the actual requests and change an earlier file during review.
+256 KiB per request. Use `Slice` for an internal byte transfer. It touches
+only the covering storage chunks and marks partial coverage as `PartialBytes`.
+Keep `Bytes` for reads that need the total line count. The agent tool codec
+does not accept `Slice`. Upgrade the broker and workers together for sandbox
+protocol 11.
+
+[Large edits](packages/agent/runtime/src/project/window.ts) validate UTF-8
+and count lines in a forward scan. A reverse pass matches the common suffix
+without crossing the last complete line of the common prefix. This trades
+extra reads for less memory. Every pass checks the planned version. A
+single-line replacement, insertion or deletion needs only the requested
+prefix of each part of the hunk. Other edits use the same Myers comparison
+on the remaining span and up to three lines of context on each side.
+Distant edits can still span most of both files. The unlimited CLI patch
+also holds its output.
+
+The final check catches a changed comparison, including changes to
+filtered paths. It does not lock out later edits. The
+[checkout tests](packages/evals/evals/test/checkout.test.ts) compare full
+and limited results and inject an edit between passes. The
+[storage test](packages/sandbox/workspace-host/test/node.test.ts) checks
+the number of chunk lookups for a one-byte read across two snapshots.
 The [core tests](packages/agent/core/test/checkout.test.ts) compare streamed
 prefixes with the full renderer. These are implementation tests, outside
 the scope of the export and recovery proofs.

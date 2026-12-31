@@ -28,7 +28,7 @@ import type {
   NonEmptyArray,
   PathGuard,
   Payload,
-  ReadRange,
+  WorkspaceReadRange,
   Retention,
   Sha256,
   SnapshotState,
@@ -238,7 +238,7 @@ function mkdir(fs: WorkspaceFs, layer: LayerId, path: string): void {
   expectReply(fs.handle({ kind: 'MakeDirectory', layer, path: p(path) }), 'DirectoryMade');
 }
 
-function read(fs: WorkspaceFs, layer: LayerId, path: string, range: ReadRange = { kind: 'Whole' }): FsReply {
+function read(fs: WorkspaceFs, layer: LayerId, path: string, range: WorkspaceReadRange = { kind: 'Whole' }): FsReply {
   return fs.handle({ kind: 'Read', layer, path: p(path), range });
 }
 
@@ -451,6 +451,15 @@ export function conformanceCases(makeStore: () => ConformanceStore): readonly Co
     const bytes = expectReply(read(fs, root, '/t', { kind: 'Bytes', offset: 4, length: 3 }), 'ReadDone');
     equal(text(bytes.content.bytes), 'two', 'byte range');
     equal(bytes.coverage, { kind: 'Partial', totalLines: 4 }, 'coverage of a byte range');
+    const piece = expectReply(read(fs, root, '/t', { kind: 'Slice', offset: 4, length: 3 }), 'ReadDone');
+    equal(text(piece.content.bytes), 'two', 'slice');
+    equal(piece.coverage, { kind: 'PartialBytes' }, 'partial without counting lines');
+    const end = expectReply(read(fs, root, '/t', { kind: 'Slice', offset: 99, length: 5 }), 'ReadDone');
+    equal(end.content.bytes.length, 0, 'slice beyond EOF');
+    equal(end.coverage, { kind: 'PartialBytes' }, 'beyond EOF is not whole');
+    const entire = expectReply(read(fs, root, '/t', { kind: 'Slice', offset: 0, length: 100 }), 'ReadDone');
+    equal(entire.coverage, { kind: 'Whole' }, 'slice covering the file');
+    expectError(read(fs, root, '/t', { kind: 'Slice', offset: -1, length: 1 }), 'InvalidRange');
     const tail = expectReply(read(fs, root, '/t', { kind: 'Bytes', offset: 14, length: 100 }), 'ReadDone');
     equal(text(tail.content.bytes), 'four', 'byte range clipped at the end');
     const whole = expectReply(read(fs, root, '/t', { kind: 'Bytes', offset: 0, length: 100 }), 'ReadDone');

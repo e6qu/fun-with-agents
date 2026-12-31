@@ -172,6 +172,7 @@ import type {
   Program,
   Provenance,
   ReadRange,
+  WorkspaceReadRange,
   RoleUse,
   Slot,
   SlotOutcome,
@@ -266,10 +267,14 @@ export const typeShape: Codec<TypeShape> = tagged<TypeShape, 'kind'>('kind', {
   Unknown: {},
 });
 
-const readRange: Codec<ReadRange> = tagged<ReadRange, 'kind'>('kind', {
+const ranges = {
   Whole: {},
   Lines: { from: integer, count: integer },
   Bytes: { offset: integer, length: integer },
+};
+const readRange = tagged<ReadRange, 'kind'>('kind', ranges);
+const workspaceReadRange = tagged<WorkspaceReadRange, 'kind'>('kind', {
+  ...ranges, Slice: { offset: integer, length: integer },
 });
 
 const writeMode = oneOf(['Create', 'Overwrite', 'CreateOrOverwrite']);
@@ -309,7 +314,7 @@ const snapshotState: Codec<SnapshotState> = tagged<SnapshotState, 'kind'>('kind'
 });
 
 export const fsRequest: Codec<FsRequest> = tagged<FsRequest, 'kind'>('kind', {
-  Read: { layer: layerId, path: workspacePath, range: readRange },
+  Read: { layer: layerId, path: workspacePath, range: workspaceReadRange },
   ImportPiece: { key: string, layer: layerId, path: workspacePath, offset: integer, size: integer, hash: sha256, executable: boolean, content: payload },
   Write: { layer: layerId, path: workspacePath, content: payload, mode: oneOf(['Create', 'Overwrite', 'CreateOrOverwrite', 'ImportRegular', 'ImportExecutable']), protected: list(protectedZone), guard: writeGuard },
   Edit: { layer: layerId, path: workspacePath, find: string, replace: string, occurrence: editOccurrence, guard: writeGuard },
@@ -392,6 +397,7 @@ export const fsReply: Codec<FsReply> = tagged<FsReply, 'kind'>('kind', {
     coverage: tagged<Extract<FsReply, { kind: 'ReadDone' }>['coverage'], 'kind'>('kind', {
       Whole: {},
       Partial: { totalLines: integer },
+      PartialBytes: {},
     }),
   },
   ImportProgress: { received: integer },

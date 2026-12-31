@@ -521,8 +521,10 @@ repeated. What is not verified at all is under [not verified](#not-verified).
   every call say why not. With `files` its options are fixed; only `project` reads options. It must
   fit under `deadlines.runTool`.
 - **`diff`** counts hidden and unreadable files without fetching their contents.
-  It names binary files and streams added and deleted text for statistics. Comparing two
-  changed texts still requires one pair in memory. A snapshot a rewind dropped should
+  It names binary files and streams added and deleted text for statistics. Large
+  edits skip unchanged leading and trailing lines before the line comparison.
+  Widely separated edits can still require most of both files in memory.
+  A snapshot a rewind dropped should
   be refused with the workspace's reason (no test).
 
 ### Context, memory and stores
