@@ -110,27 +110,38 @@ export class LinePages {
     return ok(same);
   }
 
-  /** Decode only the lines the renderer requested, up to its remaining
-   * UTF-16 budget. An embedded BOM is part of the text. */
-  async text(start: number, lines: number, limit: number): Promise<Result<string, string>> {
+  /** Visit borrowed slices synchronously. A single line can span pages. */
+  async visit(start: number, lines: number, consume: (bytes: Uint8Array, last: boolean) => boolean): Promise<Result<null, string>> {
     const first = await this.offset(start);
     if (!first.ok) return first;
     const end = await this.offset(start + lines);
     if (!end.ok) return end;
-    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-    let text = '';
     for (let at = first.value; at < end.value;) {
       const read = await this.from(at);
       if (!read.ok) return read;
       const bytes = read.value.subarray(0, end.value - at);
       at += bytes.length;
-      try {
-        text += decoder.decode(bytes, { stream: at < end.value });
-      } catch {
-        return err(changed);
-      }
-      if (text.length >= limit) return ok(text.slice(0, limit));
+      if (!consume(bytes, at === end.value)) break;
     }
+    return ok(null);
+  }
+
+  /** Decode only the lines the renderer requested, up to its remaining
+   * UTF-16 budget. An embedded BOM is part of the text. */
+  async text(start: number, lines: number, limit: number): Promise<Result<string, string>> {
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    let text = '';
+    let valid = true;
+    const result = await this.visit(start, lines, (bytes, last) => {
+      try {
+        text += decoder.decode(bytes, { stream: !last }).slice(0, limit - text.length);
+      } catch {
+        valid = false;
+      }
+      return valid && text.length < limit;
+    });
+    if (!result.ok) return result;
+    if (!valid) return err(changed);
     return ok(text);
   }
 }

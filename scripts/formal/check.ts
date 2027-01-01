@@ -71,7 +71,10 @@ function tlc(jar: string, directory: string, cases: Traces, invariants: string, 
     writeFileSync(join(work, 'Safety.tla'), safety);
     writeFileSync(join(work, 'Conformance.tla'), conformance);
     writeFileSync(join(work, 'Conformance.cfg'), cfg);
-    const result = spawnSync('java', ['-Xmx256m', '-XX:+UseParallelGC', '-cp', jar, 'tlc2.TLC', '-workers', '1', 'Conformance'], {
+    // TLC 1.7.4 names its state directory with second precision. A
+    // rejected mutant can leave it behind for the next invocation.
+    const stateRoot = mkdtempSync(join(work, 'states-'));
+    const result = spawnSync('java', ['-Xmx256m', '-XX:+UseParallelGC', '-cp', jar, 'tlc2.TLC', '-workers', '1', '-metadir', stateRoot, 'Conformance'], {
       cwd: work, encoding: 'utf8', timeout: 60_000,
     });
     if (result.error) throw result.error;

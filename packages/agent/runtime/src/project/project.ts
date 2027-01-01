@@ -6,6 +6,7 @@
 // layer operations are idempotent under their keys (O4), and the message that
 // tells the agent is committed in the same transaction that closes the record.
 
+import { streamFile } from './window.ts';
 import { REVIEW_PIECE_BYTES } from './line-pages.ts';
 import { descriptor, readPair, reviewFile, sameVersions } from './review.ts';
 export { sameVersions } from './review.ts';
@@ -15,6 +16,7 @@ import type {
   AgentMessage,
   AgentState,
   EventSeq,
+  DiffFile,
   DiffReview,
   FileChange,
   FilePair,
@@ -299,13 +301,18 @@ export class Project {
 
   /** The unified diff of one turn's changes, as `fwa turns <n>` shows it. */
   async turnDiff(turn: number, maxChars = Infinity): Promise<Result<string, ProjectError>> {
+    const span = await this.turnComparison(turn);
+    return span.ok ? this.unified(span.value.layer, span.value.against, maxChars) : span;
+  }
+
+  async turnComparison(turn: number): Promise<Result<{ layer: LayerId; against: LayerId }, ProjectError>> {
     const records = this.turnRecords();
     const record = records.find((candidate) => candidate.turn === turn);
     if (record === undefined) return err(`there is no turn ${turn}; \`fwa turns\` lists them`);
     const snapshot = snapshotOf(await this.snapshots(records), record);
     const span = this.turnSpan(record, snapshot);
     if (!span.ok) return err(`turn ${turn}: ${span.error}`);
-    return this.unified(span.value.layer, span.value.against, maxChars);
+    return span;
   }
 
   /** The latest import, and the layer the agent writes now: what `fwa diff` and `fwa export` compare. */
@@ -460,6 +467,29 @@ export class Project {
       if (!sameVersions(files.value, current.value)) return err('workspace changed during diff, retry the comparison');
     }
     return ok(count);
+  }
+
+  /** Stage Git text directly. A binary change needs a host-side literal. */
+  async stagePatch(file: ExportFile, write: (piece: Uint8Array) => void): Promise<Result<DiffFile | undefined, ProjectError>> {
+    const meta = descriptor(file);
+    const reader = { readPiece: (version: ExportVersion, offset: number, length: number) => this.readPiece(version, offset, length, 'export') };
+    const done = await streamFile(reader, meta, file.before, file.after, 'Git', write);
+    if (!done.ok) return done;
+    return ok(done.value === 'Binary' ? meta : undefined);
+  }
+
+  /** The sink must be private until the final version check succeeds. */
+  async stageDiff(layer: LayerId, against: LayerId, write: (piece: Uint8Array) => void): Promise<Result<null, ProjectError>> {
+    const files = await this.exportFiles(layer, against);
+    if (!files.ok) return files;
+    for (const file of files.value) {
+      if (this.hidden(file.path)) continue;
+      const done = await streamFile(this, descriptor(file), file.before, file.after, 'Review', write);
+      if (!done.ok) return done;
+    }
+    const current = await this.exportFiles(layer, against);
+    if (!current.ok) return current;
+    return sameVersions(files.value, current.value) ? ok(null) : err('workspace changed during diff, retry the comparison');
   }
 
   /** The unified diff between two layers, binary files named but not shown. */

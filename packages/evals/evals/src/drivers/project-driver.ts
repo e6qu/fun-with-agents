@@ -13,16 +13,16 @@
 
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
-import { none } from '@fwa/core';
+import { none, some } from '@fwa/core';
 import type { FsReply, FsRequest } from '@fwa/core';
 import { exportGuard, exportTo, hiddenPatterns, openNodeSession, readListed, scanDirectory, silentTelemetry } from '@fwa/host-node';
-import { hostUnderTest } from '@fwa/host-node/testing';
+import { hostUnderTest, projectCommand } from '@fwa/host-node/testing';
 import { MAIN_AGENT } from '@fwa/runtime';
 import { isScript, scriptedProvider } from '../scripted/scripted.ts';
 
 const [directory, configFile, scriptFile, action, argument, dieAt] = process.argv.slice(2);
-if (directory === undefined || configFile === undefined || scriptFile === undefined || argument === undefined || dieAt === undefined || (action !== 'import' && action !== 'rewind' && action !== 'export')) {
-  throw new Error('usage: project-driver <directory> <config file> <script file> import|export <host directory>|rewind <turn> <die-at>');
+if (directory === undefined || configFile === undefined || scriptFile === undefined || argument === undefined || dieAt === undefined || (action !== 'import' && action !== 'rewind' && action !== 'export' && action !== 'print')) {
+  throw new Error('usage: project-driver <directory> <config file> <script file> import|export <host directory>|rewind <turn>|print diff|turn <die-at>');
 }
 const script: unknown = JSON.parse(readFileSync(scriptFile, 'utf8'));
 if (!isScript(script)) throw new Error('the script file does not hold a list of replies');
@@ -49,6 +49,15 @@ const opened = await openNodeSession({
     if (moving && notice.kind === 'Event' && notice.actor === MAIN_AGENT && notice.event.kind === 'workspace_moved') reached('workspace_moved');
   },
 });
+
+// Exercise the real CLI sink with the launcher's restricted permissions.
+if (action === 'print') {
+  const result = await projectCommand(opened, argument === 'diff'
+    ? { kind: 'Diff', stat: false }
+    : { kind: 'Turns', turn: some(1) }, directory);
+  await opened.workspace.terminate();
+  process.exit(result);
+}
 
 // The session's workspace is the one the move asks: each request it makes is a step to die at. Only a test does this.
 const workspace = opened.workspace;

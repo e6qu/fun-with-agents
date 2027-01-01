@@ -189,17 +189,24 @@ pnpm run formal
 
 The [formal job](.github/workflows/ci.yml) runs separately from `pnpm run check` on every
 push and pull request. It verifies the SHA-256 of the Linux Lean archive.
-[check.ts](scripts/formal/check.ts) fetches [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0)
-into `.toolchains/tla2tools-1.8.0-<sha256>.jar` on first use and verifies the digest on every run.
+[check.ts](scripts/formal/check.ts) fetches [TLC](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4)
+into `.toolchains/tla2tools-1.7.4-<sha256>.jar` on first use and verifies the digest on every run.
 CI caches the verified JAR by the [TLC pin](scripts/formal/tlc-toolchain.ts).
-A warm cache can keep supplying that build when the release tag moves. A cold
-cache still requires the exact pinned bytes. Checksum failure stops the run
-before TLC starts. If verification fails, compare
-the downloaded SHA-256 with the [release metadata](https://api.github.com/repos/tlaplus/tlaplus/releases/tags/v1.8.0)
-and the JAR manifest's `X-Git-Revision` with the upstream tag. Review the change
+A cache on a feature branch may be unavailable to a new branch. Use a
+tagged release whose reviewed JAR stays downloadable on a cold runner.
+The v1.8.0 asset has repeatedly been replaced by rolling builds. Keep
+the checksum check active even on a cache hit.
+
+Check the [release metadata](https://api.github.com/repos/tlaplus/tlaplus/releases/tags/v1.7.4)
+when changing versions. Compare the SHA-256 from the release URL and the
+asset ID endpoint with the published digest when present. For older
+assets GitHub may omit the digest. Verify `X-Git-Tag` and `X-Git-Revision`
+in the JAR manifest against the upstream source. Review the change
 before updating the pin in `scripts/formal/tlc-toolchain.ts`. Record the
 asset ID, build URL and manifest revision there. Keep local and CI checks
-on the same build.
+on the same build. Each TLC invocation uses its own `-metadir` because
+separate mutation runs can start in the same second and leave behind
+identically named state directories.
 For upgrades, change the Lean pin and CI archive digest together,
 or the TLC version and digest together. Review changes in diagnostic output.
 All inputs are scripted. No model credentials, inference, user prompts or production data
@@ -666,8 +673,11 @@ The check does not lock the workspace during host publication.
 The copy-on-write version identifies a list of storage chunks. For comparison
 with disk, use the SHA-256 of raw bytes from the verified import manifest or
 compute it incrementally. Directory export writes an unlinked staging file
-and verifies the staged bytes again during replacement. Git patch encoding
-still needs one complete pair. Keep the range and drift tests in
+and verifies the staged bytes again during replacement. Git patch export uses a private sibling file.
+[The patch writer](packages/hosts/host-node/src/project/stream-patch.ts)
+hashes Git blobs in pieces and rereads the checked result under zlib
+backpressure. Keep partial groups between compressor chunks so only the
+last Git base85 line can contain fewer than 52 input bytes. Keep the range and drift tests in
 [checkout.test.ts](packages/evals/evals/test/checkout.test.ts) separate from
 the Lean destination check. They inject short reads, simultaneous edits,
 mode changes and a new path after the last read.
@@ -707,8 +717,14 @@ UTF-8 bytes from pages. A final unterminated line only matches at both
 ends of file. Keep the ordering of insertions and deletions stable. Above
 1,000 edits, replace the changed span as before. The renderer requests
 only the runs it will display, with up to three lines of context. Its
-output budget uses UTF-16 code units. An unlimited CLI patch still holds
-the output. The [paging test](packages/agent/runtime/test/line-pages.test.ts)
+output budget uses UTF-16 code units. For unlimited CLI and Git output, `hunkParts` yields the same
+layout. `LinePages.visit` feeds bytes directly to the staging writer.
+Carry the start-of-line flag across page boundaries. A split UTF-8
+character must reach the output byte for byte. `publishDiff` waits for the
+final metadata check before sending the unlinked session file to stdout,
+then waits for each write before reusing its buffer. Use `stageDiff` only
+with a sink that can discard everything on failure. Callers explicitly
+requesting a complete string or file pair still pay for that allocation. The [paging test](packages/agent/runtime/test/line-pages.test.ts)
 generates a million-line gap on demand and fails any whole-span read.
 
 The final check catches a changed comparison, including changes to

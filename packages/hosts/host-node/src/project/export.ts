@@ -4,7 +4,7 @@
 // git blob, and zlib's deflate for a binary file's literal.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { MISSING_BLOB, err, filePatch, isNonEmpty, manifestChanges, ok, textOf } from '@fwa/core';
@@ -13,6 +13,7 @@ import { fields, parseJson, string } from '@fwa/codec';
 import type { Project } from '@fwa/runtime';
 import { hashFile, hiddenPatterns, importLeavesOut, isGitName, scanDirectory } from './scan.ts';
 import type { ImportLimits } from './scan.ts';
+import { writeAll, writeBinary } from './stream-patch.ts';
 import { prepare, stageFiles } from './export-plan.ts';
 import type { Planned, Version } from './export-plan.ts';
 
@@ -40,15 +41,6 @@ export function pairPatch(pair: FilePair): string {
     size: content.length,
     deflated: new Uint8Array(deflateSync(content)),
   }, pair);
-}
-
-function writeAll(descriptor: number, bytes: Uint8Array): void {
-  let offset = 0;
-  while (offset < bytes.length) {
-    const n = writeSync(descriptor, bytes, offset, bytes.length - offset);
-    if (!n) throw new Error('incomplete export write');
-    offset += n;
-  }
 }
 
 // A crash can leave a partly written sibling in the checkout. Without a
@@ -170,7 +162,6 @@ function same(a: Version | undefined, b: Version | undefined, legacy = false): b
 export async function exportPatch(project: Project, file: string, guard: ExportGuard): Promise<Result<Exported, string>> {
   const checked = await prepare(project, guard);
   if (!checked.ok) return checked;
-  const encoder = new TextEncoder();
   let files = 0;
   const leftOut: string[] = [];
   const { files: changes, verify } = checked.value;
@@ -180,9 +171,13 @@ export async function exportPatch(project: Project, file: string, guard: ExportG
         leftOut.push(`${change.path}: ${IN_GIT}`);
         continue;
       }
-      const pair = await project.readPair(change);
-      if (!pair.ok) return pair;
-      writeAll(descriptor, encoder.encode(pairPatch(pair.value)));
+      const write = (bytes: Uint8Array) => writeAll(descriptor, bytes);
+      const staged = await project.stagePatch(change, write);
+      if (!staged.ok) return staged;
+      if (staged.value) {
+        const binary = await writeBinary(project, change, staged.value, write);
+        if (!binary.ok) return binary;
+      }
       files++;
     }
     return verify();
