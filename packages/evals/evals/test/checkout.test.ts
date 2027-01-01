@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -1113,6 +1113,14 @@ test('PJ1: retry after a kill during the second replacement preserves a complete
     assert.equal(readFileSync(pending, 'utf8'), 'a different file');
     renameSync(pending, join(directory, 'unrelated'));
     renameSync(held, pending);
+    for (const edit of ['x', 'bad', 'extra words']) {
+      writeFileSync(pending, edit);
+      const edited = await exportTo(resumed.session.project, source, LIMITS, GUARD);
+      assert.ok(!edited.ok && /left untouched/.test(edited.error), JSON.stringify(edited));
+      assert.equal(readFileSync(pending, 'utf8'), edit);
+      assert.equal(readFileSync(join(source, 'second'), 'utf8'), 'old');
+    }
+    writeFileSync(pending, 'ne'); // a genuine interrupted prefix of "new"
     const saved = await exportTo(resumed.session.project, source, LIMITS, GUARD);
     assert.ok(saved.ok, JSON.stringify(saved));
     assert.equal(existsSync(join(source, staged)), false);
@@ -1381,4 +1389,116 @@ test('diff and turns stream identical output under the agent process permissions
     assert.ok(result.equals(Buffer.from(expected)), command);
     assert.ok(!readdirSync(directory).some(name => name.startsWith('.fwa-diff-')));
   }
+});
+
+test('PJ1: a patch guards the output from planning through verification and cleans up only its own bytes', async () => {
+  const parent = tempDirectory('export-patch-races');
+  const source = join(parent, 'repo');
+  write(source, 'a', 'old\n');
+  const opened = await open(join(parent, 'session'), config, scriptedProvider('anthropic', []).provider);
+  try {
+    await importInto(opened, source);
+    await opened.session.settled();
+    const project = opened.session.project;
+    const saved = await opened.workspace.fs({ kind: 'Write', layer: mainState(opened).layer, path: workspacePath('/workspace/a'),
+      mode: 'ImportRegular', content: textPayload('new\n'), guard: { kind: 'Unguarded' }, protected: [] });
+    assert.equal(saved.kind, 'Written');
+    const each = project.exportFiles.bind(project);
+    for (const action of ['creation', 'edit', 'mode', 'early', 'replace', 'link', 'hardlink', 'rewrite', 'lost', 'throw', 'success']) {
+      const root = join(parent, action);
+      mkdirSync(root);
+      const output = join(root, 'changes.patch');
+      const held = join(root, 'held');
+      if (action !== 'creation') writeFileSync(output, 'previous');
+      let pass = 0;
+      let temporary = '';
+      project.exportFiles = async (...args) => {
+        const result = await each(...args);
+        if (++pass === 1) {
+          if (action === 'creation' || action === 'edit') writeFileSync(output, 'local');
+          if (action === 'mode') chmodSync(output, 0o400);
+          if (action === 'early') {
+            const name = readdirSync(root).find(file => file.startsWith('.fwa-export-'));
+            assert.ok(name);
+            writeFileSync(join(root, name), 'local');
+          }
+        } else {
+          const name = readdirSync(root).find(file => file.startsWith('.fwa-export-'));
+          assert.ok(name);
+          temporary = join(root, name);
+          if (action === 'hardlink') linkSync(temporary, held);
+          if (action === 'rewrite') writeFileSync(temporary, 'local');
+          if (['link', 'replace', 'lost', 'throw'].includes(action)) {
+            renameSync(temporary, held);
+            if (action === 'link') symlinkSync(held, temporary);
+            else if (action !== 'lost') writeFileSync(temporary, 'local');
+            if (action === 'throw') throw new Error('injected read failure');
+          }
+        }
+        return result;
+      };
+      if (action === 'throw') await assert.rejects(exportPatch(project, output, GUARD), /injected read failure/);
+      else {
+        const result = await exportPatch(project, output, GUARD);
+        assert.equal(result.ok, action === 'success', action + JSON.stringify(result));
+      }
+      assert.equal(pass, 2);
+      if (action === 'success') {
+        git(source, 'apply', '--check', output);
+        assert.equal(lstatSync(output).mode & 0o777, 0o600);
+      } else {
+        assert.equal(readFileSync(output, 'utf8'), action === 'creation' || action === 'edit' ? 'local' : 'previous');
+        if (action === 'mode') assert.equal(lstatSync(output).mode & 0o777, 0o400);
+      }
+      if (action === 'link') assert.ok(lstatSync(temporary).isSymbolicLink());
+      else if (action === 'hardlink') assert.equal(lstatSync(temporary).nlink, 2);
+      else if (['early', 'replace', 'rewrite', 'throw'].includes(action)) assert.equal(readFileSync(temporary, 'utf8'), 'local');
+      else assert.equal(existsSync(temporary), false);
+    }
+  } finally { await opened.workspace.terminate(); }
+});
+
+test('PJ1: a checkout export refuses a moved root, a concurrent retry and an edited staging file', async () => {
+  const parent = tempDirectory('export-root-races');
+  const source = join(parent, 'repo');
+  write(source, 'a', 'old');
+  const opened = await open(join(parent, 'session'), config, scriptedProvider('anthropic', []).provider);
+  try {
+    await importInto(opened, source);
+    await opened.session.settled();
+    const project = opened.session.project;
+    const saved = await opened.workspace.fs({ kind: 'Write', layer: mainState(opened).layer, path: workspacePath('/workspace/a'),
+      mode: 'ImportRegular', content: textPayload('new'), guard: { kind: 'Unguarded' }, protected: [] });
+    assert.equal(saved.kind, 'Written');
+    const each = project.exportFiles.bind(project);
+    let pass = 0;
+    project.exportFiles = async (...args) => {
+      const result = await each(...args);
+      if (++pass === 2) {
+        renameSync(source, join(parent, 'moved'));
+        write(source, 'a', 'old');
+      }
+      return result;
+    };
+    const pending = exportTo(project, source, LIMITS, GUARD);
+    const retry = await exportTo(project, source, LIMITS, GUARD);
+    const result = await pending;
+    assert.ok(!retry.ok && /already in progress/.test(retry.error));
+    assert.ok(!result.ok && /changed during export/.test(result.error));
+    for (const directory of ['moved', 'repo']) assert.equal(readFileSync(join(parent, directory, 'a'), 'utf8'), 'old');
+    const record = project.recordExportScratch.bind(project);
+    let scratch = '';
+    project.recordExportScratch = (root, value) => {
+      record(root, value);
+      if (!value) return;
+      const name = readdirSync(root).find(file => file.startsWith('.fwa-export-'));
+      assert.ok(name);
+      scratch = join(root, name);
+      writeFileSync(scratch, 'user edit');
+    };
+    const edited = await exportTo(project, source, LIMITS, GUARD);
+    assert.ok(!edited.ok && /left untouched/.test(edited.error));
+    assert.equal(readFileSync(scratch, 'utf8'), 'user edit');
+    assert.equal(readFileSync(join(source, 'a'), 'utf8'), 'old');
+  } finally { await opened.workspace.terminate(); }
 });

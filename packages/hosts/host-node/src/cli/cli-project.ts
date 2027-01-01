@@ -100,7 +100,7 @@ export async function importDirectory(opened: NodeSession, from: string, note: (
 }
 
 /** Runs one of the commands on a session that is open and at rest. Returns the exit code. */
-export async function projectCommand(opened: NodeSession, command: ProjectCommand, directory: string): Promise<number> {
+export async function projectCommand(opened: NodeSession, command: ProjectCommand, directory: string, staging?: string): Promise<number> {
   const project = opened.session.project;
   // A move a crash cut short is finished before anything is read or moved (K2).
   await opened.session.settled();
@@ -138,7 +138,7 @@ export async function projectCommand(opened: NodeSession, command: ProjectComman
       return 0;
     }
     case 'ExportPatch': {
-      const written = await exportPatch(project, command.file, exportGuard(opened.config.project.protectedPaths));
+      const written = await exportPatch(project, command.file, exportGuard(opened.config.project.protectedPaths), staging);
       if (!written.ok) return failed(written.error);
       for (const left of written.value.hidden) process.stderr.write(`# left out, hidden by project.protectedPaths: ${left}\n`);
       for (const left of written.value.leftOut) process.stderr.write(`# left out, not written: ${left}\n`);
@@ -161,7 +161,7 @@ export async function projectCommand(opened: NodeSession, command: ProjectComman
       // pi works in the directory it is started in: the user's project, which this process runs in, and not the sandbox's.
       const text = piSessionText(id, process.cwd(), opened.session.read(MAIN_AGENT, 0, Number.MAX_SAFE_INTEGER));
       // Written whole or not at all, like a patch.
-      const written = await exportConversation(command.file, text);
+      const written = await exportConversation(command.file, text, staging);
       if (!written.ok) return failed(written.error);
       process.stdout.write(`wrote the conversation as a pi session to ${command.file}\n`);
       return 0;

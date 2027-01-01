@@ -55,3 +55,24 @@ theorem exportExact (rows : List ExportRow) :
       | inr written =>
         rw [written, reflexive]
         cases r.2.2 == r.1 <;> exact tail
+
+-- Strict replacement is the case in which neither the destination nor
+-- the temporary file allows an alternative version at publication.
+theorem replacementExact (dest current staged observed : Nat) :
+    canPublish [(dest, current, dest), (staged, observed, staged)] = true ↔
+      current = dest ∧ observed = staged := by
+  constructor
+  · intro accepted
+    have h := (exportExact _).mp accepted
+    have d : current = dest ∨ current = dest := h (dest, current, dest) (.head _)
+    have t : observed = staged ∨ observed = staged := h (staged, observed, staged) (.tail _ (.head _))
+    exact ⟨d.elim id id, t.elim id id⟩
+  · intro h
+    apply (exportExact _).mpr
+    intro r mem
+    cases mem with
+    | head => exact Or.inl h.1
+    | tail _ rest =>
+      cases rest with
+      | head => exact Or.inl h.2
+      | tail _ empty => cases empty

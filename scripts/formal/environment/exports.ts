@@ -1,13 +1,13 @@
 // Compare the native exporter's decision with Lean. Observe the actual
 // destination separately so a refusal after a partial write also fails.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { textPayload } from '../../../packages/agent/core/src/index.ts';
 import { path } from '../../../packages/agent/core/test/support.ts';
 import { DEFAULT_EXAMPLE, exampleConfig, scriptedProvider } from '../../../packages/evals/evals/src/index.ts';
 import { mainState, open } from '../../../packages/evals/evals/test/support.ts';
-import { exportGuard, exportTo, importSource, scanDirectory } from '../../../packages/hosts/host-node/src/index.ts';
+import { exportGuard, exportPatch, exportTo, importSource, scanDirectory } from '../../../packages/hosts/host-node/src/index.ts';
 
 // 0 absent, 1/2 original bytes, 3/4 replacement bytes, 5 unrelated bytes.
 // Even nonzero versions are executable.
@@ -26,6 +26,16 @@ function version(file: string) {
   const observed = contents.findIndex((bytes, index) => index > 0 && text === bytes && executable === (index % 2 === 0));
   assert.ok(observed > 0);
   return observed;
+}
+
+// Assign IDs from filesystem observations, independently of the exporter.
+// The matrix contains only small regular files. Keep the old inode alive
+// during substitution so even a copy with identical bytes has a distinct ID.
+function snapshot(file: string) {
+  if (!existsSync(file)) return '';
+  const s = lstatSync(file);
+  assert.ok(s.isFile());
+  return JSON.stringify([s.dev, s.ino, s.mode, s.nlink, readFileSync(file, 'hex')]);
 }
 
 export async function observeExports(work: string) {
@@ -60,6 +70,55 @@ export async function observeExports(work: string) {
       assert.ok(readdirSync(root).every(file => file === 'a' || file === 'b'));
       observed.push({ rows: `1:${x}:4,2:${y}:3`, accepted: result.ok });
     }
+    const publication = [];
+    const each = project.exportFiles.bind(project);
+    for (const initial of [0, 1]) for (const destination of ['keep', 'edit', 'copy']) {
+      for (const scratch of ['keep', 'edit', 'copy', 'link']) {
+        const root = join(work, `patch-${initial}-${destination}-${scratch}`);
+        mkdirSync(root);
+        const output = join(root, 'out');
+        place(output, initial);
+        const before = snapshot(output);
+        let stage = '';
+        let expected = '';
+        let current = '';
+        let actual = '';
+        let pass = 0;
+        project.exportFiles = async (...args) => {
+          const result = await each(...args);
+          if (++pass !== 2) return result;
+          const name = readdirSync(root).find(f => f.startsWith('.fwa-export-'));
+          assert.ok(name);
+          stage = join(root, name);
+          expected = snapshot(stage);
+          assert.ok(readFileSync(stage).length > 0);
+          if (destination === 'edit') writeFileSync(output, 'local');
+          if (destination === 'copy') {
+            if (initial) renameSync(output, join(root, 'old'));
+            place(output, 1);
+          }
+          if (scratch === 'edit') writeFileSync(stage, 'local');
+          if (scratch === 'copy') {
+            const bytes = readFileSync(stage);
+            renameSync(stage, join(root, 'held'));
+            writeFileSync(stage, bytes, { mode: 0o600 });
+          }
+          if (scratch === 'link') linkSync(stage, join(root, 'alias'));
+          current = snapshot(output);
+          actual = snapshot(stage);
+          return result;
+        };
+        const result = await exportPatch(project, output, guard);
+        assert.equal(pass, 2);
+        assert.equal(snapshot(output), result.ok ? expected : current);
+        assert.equal(snapshot(stage), actual === expected ? '' : actual);
+        const versions = ['', before, expected, current, actual];
+        const id = (v: string) => versions.indexOf(v);
+        const rows = `${id(before)}:${id(current)}:${id(before)},${id(expected)}:${id(actual)}:${id(expected)}`;
+        publication.push({ rows, accepted: result.ok });
+      }
+    }
+    project.exportFiles = each;
     // Exercise absence on both sides. One deletion and one creation
     // can each be pending or already complete after an interrupted export.
     const layer = mainState(opened).layer;
@@ -83,6 +142,6 @@ export async function observeExports(work: string) {
       assert.ok(readdirSync(root).every(file => file === 'a' || file === 'b' || file === 'c'));
       observed.push({ rows: `2:${x}:0,0:${y}:4`, accepted: result.ok });
     }
-    return observed;
+    return { observed, publication };
   } finally { await opened.workspace.terminate(); }
 }

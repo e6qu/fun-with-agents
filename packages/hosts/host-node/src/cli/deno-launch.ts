@@ -17,6 +17,7 @@
 // `fwa logs`, `traces` and `metrics` (31) read the directory they are given and
 // nothing else.
 
+import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import process from 'node:process';
@@ -84,7 +85,7 @@ function policyPermissions(): readonly string[] {
   return withHostPaths(denoPolicyPermissions(file), hookFiles(readPolicyConfig(file)), []);
 }
 
-function sessionPermissions(): readonly string[] {
+function sessionPermissions(staging: string): readonly string[] {
   const parsed = parseCommandLine(process.argv.slice(2));
   // Asked for the usage, or given a command line it does not take: the command line prints the usage, with the
   // reason, as it does on Node, and needs nothing to do so.
@@ -103,8 +104,13 @@ function sessionPermissions(): readonly string[] {
     case 'Import':
       return withHostPaths(permissions, [resolve(asked.from)], []);
     case 'ExportPatch':
-    case 'ExportPiSession':
-      return withHostPaths(permissions, [], [dirname(resolve(asked.file))]);
+    case 'ExportPiSession': {
+      // Read back just these two names. Publication needs no access to
+      // any other entry in the output directory.
+      const file = resolve(asked.file);
+      const paths = [file, resolve(dirname(file), `.fwa-export-${staging}`)];
+      return withHostPaths(permissions, paths, paths);
+    }
     case 'ExportTo':
       return withHostPaths(permissions, [resolve(asked.directory)], [resolve(asked.directory)]);
     case 'Diff':
@@ -116,6 +122,7 @@ function sessionPermissions(): readonly string[] {
 
 async function launch(): Promise<number> {
   const command = process.argv[2];
+  const staging = randomUUID();
   const permissions =
     command === 'sandbox' || command === 'workspace'
       ? sandboxPermissions()
@@ -123,8 +130,9 @@ async function launch(): Promise<number> {
         ? policyPermissions()
         : command === 'logs' || command === 'traces' || command === 'metrics'
           ? signalsPermissions(command)
-          : sessionPermissions();
-  const args = ['run', ...permissions, resolve(here, 'cli-deno.ts'), ...process.argv.slice(2)];
+          : sessionPermissions(staging);
+  const internal = command === 'export' ? [`--staging-id=${staging}`] : [];
+  const args = ['run', ...permissions, resolve(here, 'cli-deno.ts'), ...internal, ...process.argv.slice(2)];
   const child = new (deno().Command)(deno().execPath(), { args, stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' }).spawn();
   // A signal sent to this process alone, as a service manager sends one to stop `serve`, is the command line's to handle.
   for (const signal of ['SIGINT', 'SIGTERM'] as const) deno().addSignalListener(signal, () => child.kill(signal));
