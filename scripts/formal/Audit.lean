@@ -42,12 +42,18 @@ theorem requiredExport (rows : List ExportRow) :
     canPublish rows = true ↔ safeDestination rows :=
   exportExact rows
 
+theorem requiredReplacement (dest current staged observed : Nat) :
+    canPublish [(dest, current, dest), (staged, observed, staged)] = true ↔
+      current = dest ∧ observed = staged :=
+  replacementExact dest current staged observed
+
 theorem requiredMount (rows : List Slot) :
     canMount rows = true ↔ safeMount rows :=
   mountExact rows
 
 #print axioms requiredMount
 #print axioms requiredExport
+#print axioms requiredReplacement
 #print axioms requiredPin
 #print axioms requiredPrefix
 #print axioms requiredCheckpoint

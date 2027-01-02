@@ -651,11 +651,30 @@ the matrix with one removal and one creation. The fixture reads the files
 back to check both successful writes and unchanged refusals.
 [The runner](scripts/formal/check-lean.ts) compares each decision with Lean.
 Extend both the version table and the readback check when adding metadata.
-This finite comparison does not prove the TypeScript implementation or model
-filesystem races, links, power loss or multi-file atomicity. The
-[checkout tests](packages/evals/evals/test/checkout.test.ts) separately kill a
-writer during its second replacement, substitute a different temporary file
-and retry after restoring the recorded one.
+
+For a patch, [publication.ts](packages/hosts/host-node/src/project/publication.ts)
+checks two names just before rename. The output must match its initial version
+and the temporary file must still be the one we wrote. `replacementExact`
+specializes the same decision to two rows with identical first and last IDs
+in each row. This removes the retry alternative. The theorem quantifies over
+all four IDs without assuming either equality. Keep `requiredReplacement` in
+the axiom audit when changing this rule.
+
+The patch fixture pauses the actual export at the second `exportFiles` call.
+It crosses two initial states with three destination actions and four staging
+actions. It assigns version IDs from independently observed bytes, mode, device,
+inode and link count, then reads both names after the operation. Extend this
+matrix and the independent observations together. The 24 cases assume stable
+filesystem observations between injections. The host also checks timestamps
+and uses bounded reads and SHA-256 for content equality.
+
+Lean proves the decision over IDs. The finite comparison cannot establish
+correctness of every TypeScript path, filesystem identity or hash comparison.
+It assumes a single writer during the last synchronous checks and rename,
+and makes no guarantee of power-loss durability or multi-file atomicity.
+The [checkout tests](packages/evals/evals/test/checkout.test.ts) separately
+kill a writer during its second replacement and distinguish a genuine prefix
+of the proposed file from an unrelated edit before retrying.
 
 ### Reading a consistent export
 

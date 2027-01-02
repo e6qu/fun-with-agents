@@ -317,10 +317,16 @@ them on disk. Leave room on the destination volume for the changed file
 contents and one temporary copy of the largest file. `export --patch` uses
 the same bounded reads to stream text and compressed binary changes into
 a temporary file beside the requested patch. It replaces the patch only
-after the workspace check succeeds. Upgrade long-running sandbox workers with the host for the
+after the workspace check succeeds. Patch and `--pi-session` outputs are
+owner-only (`0600`). Use a new path or a readable regular file. Both commands
+check for changes to the output and read back the staged bytes before rename.
+The Deno launcher grants access to the named output and one randomly named
+sibling. Upgrade long-running sandbox workers with the host for the
 `DiffFiles` request used by both commands.
 
-Keep the checkout idle during export. Both commands recheck the workspace
+Keep the checkout and output paths idle during export. An external process
+can still change a path between the final check and rename. Both `--patch`
+and `--to` recheck the workspace
 change list after reading the files. If a conversation changes a file, its
 mode or the set of changed paths during staging, review `fwa diff` and retry.
 The final check takes a snapshot of metadata and releases the workspace.
@@ -328,8 +334,14 @@ Later changes belong to a future export. Each checkout file is replaced
 separately. After an interruption,
 repeat the same command with the same session and destination. It skips completed
 files and checks any recorded temporary file before removing it. If the file has
-been replaced, the command leaves it alone. Inspect the reported path and move
-the unexpected file somewhere safe before retrying.
+been replaced or linked elsewhere, the command leaves it alone. A nonempty
+temporary file must match the recorded contents or a prefix verified against
+the same workspace version. A retry leaves unverifiable data in place,
+including nonempty files with older records that lack a content hash.
+Inspect the reported path and move the unexpected file somewhere safe
+before retrying. A killed patch or transcript writer can leave a private
+`.fwa-export-…` file beside its output. Those files have no checkout record
+and are never cleaned by guessing from the filename.
 
 ### npm packages
 

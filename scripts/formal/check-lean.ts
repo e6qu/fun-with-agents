@@ -9,13 +9,15 @@ import type { PrefixCheck } from './halt/observe.ts';
 import type { Window, WriteCheck } from './observe.ts';
 
 const read = (file: string) => readFileSync(join(import.meta.dirname, file), 'utf8');
-const reports = ['requiredMount', 'requiredExport', 'requiredPin', 'requiredPrefix', 'requiredCheckpoint', 'requiredNoCheckpoint', 'requiredSuffix', 'requiredWrite', 'requiredCharge'].map(name => `'${name}' does not depend on any axioms`);
+const reports = ['requiredMount', 'requiredExport', 'requiredReplacement', 'requiredPin', 'requiredPrefix', 'requiredCheckpoint', 'requiredNoCheckpoint', 'requiredSuffix', 'requiredWrite', 'requiredCharge'].map(name => `'${name}' does not depend on any axioms`);
 
 function audit(lines: string[]) {
   assert.deepEqual(lines.splice(0, reports.length), reports, 'unapproved Lean dependencies');
 }
 
-export function checkLean(work: string, windows: Window[], writes: WriteCheck[], prefixes: PrefixCheck[], charges: ChargeCheck[], pins: PinCheck[], exports: { rows: string; accepted: boolean }[]) {
+type Decision = { rows: string; accepted: boolean };
+
+export function checkLean(work: string, windows: Window[], writes: WriteCheck[], prefixes: PrefixCheck[], charges: ChargeCheck[], pins: PinCheck[], { observed: exports, publication }: { observed: Decision[]; publication: Decision[] }) {
   // Start with an empty module directory. Ignore local compiled files and external LEAN_PATH.
   const toolchain = read('lean-toolchain');
   writeFileSync(join(work, 'lean-toolchain'), toolchain);
@@ -39,7 +41,7 @@ export function checkLean(work: string, windows: Window[], writes: WriteCheck[],
 
   const logs = prefixes.map(p => 'P' + [p.start, ...p.indices.map(index => index ?? 'X')].join(','));
   const mounts = observeMounts();
-  const input = [...mounts.map(m => 'C' + m.rows), ...exports.map(e => 'E' + e.rows), ...pins.map(p => 'I' + p.history), ...logs, ...charges.map(c => 'B' + c.messages), ...windows.map(w => 'L' + w.tags), ...writes.map(w => 'M' + w.messages)].join('\n') + '\n';
+  const input = [...mounts.map(m => 'C' + m.rows), ...[...exports, ...publication].map(e => 'E' + e.rows), ...pins.map(p => 'I' + p.history), ...logs, ...charges.map(c => 'B' + c.messages), ...windows.map(w => 'L' + w.tags), ...writes.map(w => 'M' + w.messages)].join('\n') + '\n';
   const run = spawnSync('lean', ['--run', 'Audit.lean'], { ...options, input });
   if (run.error) throw run.error;
   assert.equal(run.status, 0, run.stdout + run.stderr);
@@ -51,6 +53,9 @@ export function checkLean(work: string, windows: Window[], writes: WriteCheck[],
   assert.equal(exports.length, 72);
   for (const e of exports) assert.equal(lines.shift(), String(e.accepted), `export decision for ${e.rows}`);
   assert.equal(exports.filter(e => e.accepted).length, 8);
+  assert.equal(publication.length, 24);
+  for (const e of publication) assert.equal(lines.shift(), String(e.accepted), `patch publication for ${e.rows}`);
+  assert.equal(publication.filter(e => e.accepted).length, 2);
   assert.ok(pins.some(p => p.history === '1,1:1,2:1,1:3,1:1'));
   for (const p of pins) assert.equal(lines.shift(), p.base, `comparison base for ${p.history}`);
   assert.ok(prefixes.some(p => p.applied === 0) && prefixes.some(p => p.applied > 0));
@@ -63,7 +68,7 @@ export function checkLean(work: string, windows: Window[], writes: WriteCheck[],
   for (const pattern of [/W/, /R/, /T\.*W/]) assert.ok(writes.some(w => pattern.test(w.messages)), String(pattern));
   assert.equal(lines.length, writes.length);
   for (const [i, w] of writes.entries()) assert.equal(lines[i], w.counts, `success, unknown and late counts for ${w.messages}`);
-  console.log(`Lean: zero axioms. Checked ${mounts.length} mount decisions, ${exports.length} export decisions, ${pins.length} import bases, ${windows.length} restores, ${prefixes.length} damaged log reads, ${charges.length} model prefixes and ${writes.length} write prefixes.`);
+  console.log(`Lean: zero axioms. Checked ${mounts.length} mount decisions, ${exports.length} export decisions, ${publication.length} patch replacements, ${pins.length} import bases, ${windows.length} restores, ${prefixes.length} damaged log reads, ${charges.length} model prefixes and ${writes.length} write prefixes.`);
 
   // Negative controls run only on temporary copies, after all real evidence is checked.
   // Bypass the source lint here so the imported dependency audit has to catch the hole.

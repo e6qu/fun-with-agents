@@ -154,3 +154,23 @@ test('the Deno launcher passes the configured hooks file to policy and session c
   const recorded = run(granted, 'record', '--dir', join(parent, 'session'), record);
   assert.equal(recorded.status, 0, recorded.stderr);
 });
+
+test('the Deno launcher grants a named patch and transcript their own staging paths outside the session', () => {
+  const source = tempDirectory('deno-export-source');
+  const parent = tempDirectory('deno-export');
+  const directory = join(parent, 'session');
+  writeFileSync(join(source, 'a'), 'original');
+  const own = ['run', '--no-prompt', `--allow-read=${configFile}`, `--allow-run=${host.binary}`, launcher];
+  const run = (...args: string[]) => {
+    const result = spawnSync(host.binary, [...own, ...args, '--config', configFile, '--dir', directory],
+      { env: environment, encoding: 'utf8', timeout: 60_000 });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  run('import', source);
+  const output = join(parent, 'output');
+  writeFileSync(output, 'previous');
+  run('export', '--patch', output);
+  assert.equal(readFileSync(output, 'utf8'), '');
+  run('export', '--pi-session', output);
+  assert.match(readFileSync(output, 'utf8'), /"type":"session"/);
+});

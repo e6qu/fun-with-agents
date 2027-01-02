@@ -4,12 +4,12 @@
 // git blob, and zlib's deflate for a binary file's literal.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { MISSING_BLOB, err, filePatch, isNonEmpty, manifestChanges, ok, textOf } from '@fwa/core';
 import type { FilePair, ProjectProtectedPath, Result } from '@fwa/core';
-import { fields, parseJson, string } from '@fwa/codec';
+import { captureOutput, directoryGuard, identity, recoverScratch, replaceFile } from './publication.ts';
 import type { Project } from '@fwa/runtime';
 import { hashFile, hiddenPatterns, importLeavesOut, isGitName, scanDirectory } from './scan.ts';
 import type { ImportLimits } from './scan.ts';
@@ -43,86 +43,14 @@ export function pairPatch(pair: FilePair): string {
   }, pair);
 }
 
-// A crash can leave a partly written sibling in the checkout. Without a
-// record of its identity it would look like an unrelated user addition on
-// every retry. Never discover candidates by globbing for a prefix.
-const scratch = fields<{ path: string; identity: string }>({ path: string, identity: string });
-
-function identity(stat: { dev: number; ino: number; birthtimeMs: number }): string {
-  // Deno reports integer milliseconds and Node can report fractions.
-  return `${stat.dev}:${stat.ino}:${Math.trunc(stat.birthtimeMs)}`;
-}
-
-function recoverScratch(project: Project, root: string): Result<null, string> {
-  const saved = project.exportScratch(root);
-  if (saved.kind === 'None' || !saved.value) return ok(null);
-  const loaded = parseJson(scratch, saved.value);
-  if (!loaded.ok) return err('invalid pending export record');
-  const { path, identity: recorded } = loaded.value;
-  const parts = path.split('/');
-  const name = parts.pop();
-  if (!name || !/^\.fwa-export-[0-9a-f-]{36}$/.test(name) ||
-      parts.some(part => !part || part === '.' || part === '..' || isGitName(part))) return err('invalid pending export path');
-  let parent = root;
-  for (const part of parts) {
-    parent = join(parent, part);
-    const stat = lstatSync(parent, { throwIfNoEntry: false });
-    if (!stat) return ok(null);
-    if (!stat.isDirectory()) return err(`changed export directory at ${parent}`);
-  }
-  const file = join(parent, name);
-  const stat = lstatSync(file, { throwIfNoEntry: false });
-  if (stat) {
-    if (!stat.isFile() || stat.nlink !== 1 || identity(stat) !== recorded) return err(`unrecognized file at ${file}, left untouched`);
-    unlinkSync(file);
-  }
-  project.recordExportScratch(root, '');
-  return ok(null);
-}
-
-/** A file beside `path` that is written, made durable and renamed over it: `path` is whole or as it was, never half written. */
-async function replaceFile<T>(path: string, write: (descriptor: number) => Promise<Result<T, string>>, mode?: number, executable = false,
-  checkout?: { project: Project; root: string; expected: (Version & { mode: number }) | undefined }): Promise<Result<T, string>> {
-  // A project may already contain a file with any fixed temporary name. Never
-  // truncate one, and keep the name short even for a 255-byte destination.
-  const temporary = join(dirname(path), `.fwa-export-${randomUUID()}`);
-  const descriptor = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode === undefined ? (executable ? 0o755 : 0o644) : 0o600);
-  let renamed = false;
-  try {
-    let written: Result<T, string>;
-    try {
-      if (checkout) checkout.project.recordExportScratch(checkout.root, scratch.encode({
-        path: relative(checkout.root, temporary), identity: identity(fstatSync(descriptor)),
-      }));
-      written = await write(descriptor);
-      if (!written.ok) return written;
-      if (mode !== undefined) fchmodSync(descriptor, mode & 0o777);
-      fsyncSync(descriptor);
-    } finally {
-      closeSync(descriptor);
-    }
-    if (checkout) {
-      const file = relative(checkout.root, path);
-      const found = lookAt(checkout.root, file);
-      const current = found.kind === 'File' ? found : undefined;
-      if (found.kind === 'Other' || !same(current, checkout.expected) || current?.mode !== checkout.expected?.mode) {
-        return err(`${file} changed during export, left untouched`);
-      }
-    }
-    renameSync(temporary, path);
-    renamed = true;
-    return written;
-  } finally {
-    if (!renamed) unlinkSync(temporary);
-  }
-}
-
-/** A conversation can contain private tool results. Only its owner gets access. */
-export function exportConversation(path: string, text: string): Promise<Result<null, string>> {
-  return replaceFile(path, async (descriptor) => {
-    writeAll(descriptor, new TextEncoder().encode(text));
+// A conversation can contain private tool results. Only its owner gets access.
+export async function exportConversation(path: string, text: string, token?: string): Promise<Result<null, string>> {
+  const output = captureOutput(path);
+  if (!output.ok) return output;
+  return replaceFile(path, output.value, async emit => {
+    emit(new TextEncoder().encode(text));
     return ok(null);
-  }, 0o600);
+  }, undefined, token);
 }
 
 /** What `project.protectedPaths` asks of an export (30.1). */
@@ -159,19 +87,22 @@ function same(a: Version | undefined, b: Version | undefined, legacy = false): b
 }
 
 /** Writes a checked patch with a single rename. */
-export async function exportPatch(project: Project, file: string, guard: ExportGuard): Promise<Result<Exported, string>> {
-  const checked = await prepare(project, guard);
-  if (!checked.ok) return checked;
-  let files = 0;
-  const leftOut: string[] = [];
-  const { files: changes, verify } = checked.value;
-  const written = await replaceFile(file, async descriptor => {
+export async function exportPatch(project: Project, file: string, guard: ExportGuard, token?: string): Promise<Result<Exported, string>> {
+  const output = captureOutput(file);
+  if (!output.ok) return output;
+  // Hold the original sibling open through every asynchronous workspace
+  // request, including planning. A directory swap also invalidates its name.
+  return replaceFile<Exported>(file, output.value, async write => {
+    const checked = await prepare(project, guard);
+    if (!checked.ok) return checked;
+    let files = 0;
+    const leftOut: string[] = [];
+    const { files: changes, verify } = checked.value;
     for (const change of changes) {
       if (change.path.split('/').some(isGitName)) {
         leftOut.push(`${change.path}: ${IN_GIT}`);
         continue;
       }
-      const write = (bytes: Uint8Array) => writeAll(descriptor, bytes);
       const staged = await project.stagePatch(change, write);
       if (!staged.ok) return staged;
       if (staged.value) {
@@ -180,13 +111,14 @@ export async function exportPatch(project: Project, file: string, guard: ExportG
       }
       files++;
     }
-    return verify();
-  });
-  return written.ok ? ok({ files, hidden: checked.value.hidden, leftOut }) : written;
+    const verified = await verify();
+    if (!verified.ok) return verified;
+    return ok({ files, hidden: checked.value.hidden, leftOut });
+  }, undefined, token);
 }
 
 /** What a path in the directory holds now: the hash of a regular file, `Absent`, or something an export does not write over. */
-type Found = (Version & { readonly kind: 'File'; readonly mode: number }) | { readonly kind: 'Absent' } | { readonly kind: 'Other'; readonly what: string };
+type Found = (Version & { readonly kind: 'File'; readonly mode: number; readonly identity: string }) | { readonly kind: 'Absent' } | { readonly kind: 'Other'; readonly what: string };
 
 /**
  * Looks at `path` under `root` without following a link anywhere on the way:
@@ -210,7 +142,7 @@ function lookAt(root: string, path: string): Found {
     if (index === parts.length - 1 && !stats.isFile()) return { kind: 'Other', what: `${path} is not a regular file` };
     if (index === parts.length - 1) {
       const { hash, executable, mode } = hashFile(at);
-      return { kind: 'File', hash, executable, mode };
+      return { kind: 'File', hash, executable, mode, identity: identity(stats) };
     }
   }
   return { kind: 'Other', what: 'empty export path' };
@@ -253,6 +185,9 @@ function nameCollision(root: string, plans: readonly Planned[]): string | undefi
   return undefined;
 }
 
+// A second export in this process must not recover a live sibling.
+const publishing = new Set<string>();
+
 /**
  * Applies the session's changes since the import to `directory` (30.1). It is
  * refused, with the files named, when the directory changed since the import:
@@ -262,14 +197,26 @@ function nameCollision(root: string, plans: readonly Planned[]): string | undefi
  * hidden file is never looked at, written or removed.
  */
 export async function exportTo(project: Project, directory: string, limits: ImportLimits, guard: ExportGuard): Promise<Result<Exported, string>> {
-  const checked = await prepare(project, guard);
-  if (!checked.ok) return checked;
-  const { files, verify, hidden, manifest, move } = checked.value;
   let resolved: string;
   try { resolved = realpathSync(directory); }
   catch { return err(`${directory} cannot be compared with the import: the directory is missing or unreadable`); }
-  const recovered = recoverScratch(project, resolved);
+  if (publishing.has(resolved)) return err(`an export to ${directory} is already in progress`);
+  publishing.add(resolved);
+  try {
+    return await publishCheckout(project, directory, resolved, limits, guard);
+  } finally { publishing.delete(resolved); }
+}
+
+async function publishCheckout(project: Project, directory: string, resolved: string, limits: ImportLimits, guard: ExportGuard): Promise<Result<Exported, string>> {
+  const unchangedRoot = directoryGuard(directory);
+  const moved = () => err(`${directory} changed during export, left untouched`);
+  const checked = await prepare(project, guard);
+  if (!checked.ok) return checked;
+  const { files, verify, hidden, manifest, move } = checked.value;
+  if (!unchangedRoot()) return moved();
+  const recovered = await recoverScratch(project, resolved, files);
   if (!recovered.ok) return recovered;
+  if (!unchangedRoot()) return moved();
   const scanned = scanDirectory(resolved, limits, guard.hidden);
   if (!scanned.ok) return err(`${directory} cannot be compared with the import: ${scanned.error}`);
   const root = scanned.value.root;
@@ -288,6 +235,7 @@ export async function exportTo(project: Project, directory: string, limits: Impo
     if (spool >= 0) unlinkSync(path);
     const staged = await stageFiles(project, included, manifest, move.digest, piece => writeAll(spool, piece));
     if (!staged.ok) return staged;
+    if (!unchangedRoot()) return moved();
     const planned = staged.value;
     const conflicts: string[] = [];
     const exported = new Map(planned.map((plan) => [plan.path, plan]));
@@ -322,6 +270,7 @@ export async function exportTo(project: Project, directory: string, limits: Impo
     if (collision !== undefined) return err(collision);
     const verified = await verify();
     if (!verified.ok) return verified;
+    if (!unchangedRoot()) return moved();
 
     // Check every destination again after the asynchronous reads. A
     // concurrent edit must not be mistaken for an interrupted export.
@@ -334,6 +283,7 @@ export async function exportTo(project: Project, directory: string, limits: Impo
 
     const piece = Buffer.alloc(65536);
     for (const item of planned) {
+      if (!unchangedRoot()) return moved();
       const target = join(root, ...item.path.split('/'));
       const found = lookAt(root, item.path);
       if (found.kind === 'Other') return err(found.what);
@@ -349,23 +299,27 @@ export async function exportTo(project: Project, directory: string, limits: Impo
         mode = item.after.executable ? mode | 0o100 | ((mode & 0o044) >> 2) : mode & ~0o111;
       }
       mkdirSync(dirname(target), { recursive: true });
-      const expected = item.after.hash;
-      const published = await replaceFile(target, async descriptor => {
-        const hash = createHash('sha256');
+      const final = () => {
+        if (!unchangedRoot()) return moved();
+        const latest = lookAt(root, item.path);
+        const current = latest.kind === 'File' ? latest : undefined;
+        if (latest.kind === 'Other' || !same(current, now) || current?.mode !== now?.mode || current?.identity !== now?.identity) {
+          return err(`${item.path} changed during export, left untouched`);
+        }
+        return ok(null);
+      };
+      const published = await replaceFile(target, final, async emit => {
         let remaining = item.size;
         let offset = item.offset;
         while (remaining > 0) {
           const n = readSync(spool, piece, 0, Math.min(piece.length, remaining), offset);
           if (!n) throw new Error('short read from staged export');
-          const bytes = piece.subarray(0, n);
-          hash.update(bytes);
-          writeAll(descriptor, bytes);
+          emit(piece.subarray(0, n));
           remaining -= n;
           offset += n;
         }
-        if (hash.digest('hex') !== expected) return err(`staged contents changed for ${item.path}, left untouched`);
         return ok(null);
-      }, mode, item.after.executable, { project, root, expected: now });
+      }, { mode, executable: item.after.executable, project, root, size: item.size, hash: item.after.hash });
       if (!published.ok) return published;
     }
     project.recordExportScratch(root, '');

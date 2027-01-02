@@ -578,7 +578,7 @@ function chatCommand(said: string): Option<ChatCommand> {
   }
 }
 
-async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLauncher): Promise<number> {
+async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLauncher, staging?: string): Promise<number> {
   const args = process.argv.slice(2);
   if (args[0] === 'environment' && host.name === 'node') return (await import('./cli-environment.ts')).environmentCommand(args.slice(1));
   if (args[0] === 'workspace') return (await import('./cli-sandbox.ts')).sandboxCommand(host, args.slice(1), true);
@@ -754,7 +754,7 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
   if ('project' in line) {
     const { projectCommand } = await import('./cli-project.ts');
     try {
-      return await projectCommand(opened, line.project, line.directory);
+      return await projectCommand(opened, line.project, line.directory, staging);
     } finally {
       await opened.workspace.terminate();
     }
@@ -954,6 +954,6 @@ async function main(host: RuntimeHost, server: ServeCommand, harness: HarnessLau
 }
 
 /** Runs the command line on the given runtime and ends the process with its exit code. */
-export function runCli(host: RuntimeHost, server: ServeCommand, harness: HarnessLauncher): void {
-  exitWith(main(host, server, harness));
+export function runCli(host: RuntimeHost, server: ServeCommand, harness: HarnessLauncher, staging?: string): void {
+  exitWith(main(host, server, harness, staging));
 }
