@@ -5,6 +5,9 @@ EXTENDS Recovery
 Obligation ==
   /\ (s.changed = 1 => s.journal # 0)
   /\ (s.journal = 2 => s.changed = 1)
+Protection ==
+  /\ s.present = s.wrote
+  /\ (s.interrupted = 1 => s.changed = 0)
 Publication ==
   /\ s.issued = IF s.journal = 2 THEN 2 ELSE 0
   /\ s.author + s.ackA = s.reader + s.ackB

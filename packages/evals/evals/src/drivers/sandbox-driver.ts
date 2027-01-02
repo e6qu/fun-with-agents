@@ -410,6 +410,97 @@ const scenarios: { readonly [name: string]: () => Promise<void> } = {
     }
   },
 
+  guarded: async () => {
+    const turns = exampleConfig({ ...DEFAULT_EXAMPLE, memory: 'NoMemory', turnSnapshots: { kind: 'EachTurn' } });
+    const shared = await namedSandbox('guarded', turns);
+    const directory = join(place('author'), 'session');
+    const author = () => openIn(shared.sandbox, directory, scriptedProvider('anthropic', [
+      reply(call('w', 'write_file', { path: 'mine.txt', content: 'first' })), reply(say('Done.')),
+    ]).provider, turns);
+    let a = await author();
+    const b = await openIn(shared.sandbox, join(place('peer'), 'session'), scriptedProvider('anthropic', []).provider, turns);
+    const layer = b.session.stateOf(MAIN_AGENT).layer;
+    const peer = WorkspacePath.parse('/workspace/peer.txt');
+    assert.ok(peer.ok);
+    const path = peer.value;
+    const edit = async (value: string) => {
+      const result = await b.workspace.fs({ kind: 'Write', layer, path, mode: 'CreateOrOverwrite',
+        content: textPayload(value), protected: [], guard: { kind: 'Unguarded' } });
+      assert.equal(result.kind, 'Written');
+    };
+    const announcements = () => notices(b).filter(n => n.includes('rewound the working tree'));
+    const moves = () => log(a).flatMap(e => e.kind === 'workspace_moved' ? [e.move.kind] : []);
+    try {
+      await turn(a, 'Create mine.txt.');
+      assert.equal(await readFile(b, '/workspace/mine.txt'), 'first');
+      const attempts: string[] = [];
+      for (const cut of ['edit', 'snapshot', 'before seal', 'before commit', 'after commit']) {
+        const fs = a.workspace.fs.bind(a.workspace);
+        let hit = false;
+        a.workspace.fs = async request => {
+          if (request.kind === 'Snapshot' && cut === 'before seal') {
+            hit = true;
+            throw new Error('injected interruption');
+          }
+          if (request.kind !== 'RewindShared') return fs(request);
+          hit = true;
+          assert.equal(request.mode, 'Apply');
+          if (cut === 'before commit') throw new Error('injected interruption');
+          if (cut === 'edit') await edit(cut);
+          if (cut === 'snapshot') {
+            const snap = await b.workspace.fs({ kind: 'Snapshot', layer, key: 'other', label: 'peer snapshot' });
+            assert.equal(snap.kind, 'Snapshotted');
+          }
+          const result = await fs(request);
+          if (cut === 'after commit') {
+            assert.equal(result.kind, 'Rewound');
+            throw new Error('injected interruption');
+          }
+          return result;
+        };
+        if (cut === 'edit' || cut === 'snapshot') {
+          const result = await a.session.project.rewind(1);
+          assert.ok(!result.ok && /shared tree changed/.test(result.error), JSON.stringify(result));
+          a.workspace.fs = fs;
+        } else {
+          await assert.rejects(a.session.project.rewind(1), /injected interruption/);
+          assert.ok(a.session.project.unfinished());
+          await a.workspace.terminate();
+          letGoOfSessionDirectory(directory);
+          await edit(cut);
+          a = await author();
+        }
+        assert.ok(hit, cut);
+        await a.session.settled();
+        assert.ok(!a.session.project.unfinished());
+        const committed = cut === 'after commit';
+        attempts.push(committed ? 'Rewound' : 'RewindAbandoned');
+        assert.deepEqual(moves(), attempts, cut);
+        const history = await a.session.project.turns();
+        assert.equal(history[0]?.state === 'Undone', committed, cut);
+        assert.equal(await readFile(a, '/workspace/peer.txt'), cut === 'snapshot' ? 'edit' : cut);
+        if (committed) {
+          await assert.rejects(readFile(b, '/workspace/mine.txt'), /NotFound/);
+          await eventually('the one committed rewind', () => announcements().length === 1);
+        } else {
+          assert.equal(await readFile(b, '/workspace/mine.txt'), 'first');
+          assert.deepEqual(announcements(), []);
+        }
+      }
+      // A second restart must neither repeat the operation nor publish a second notice.
+      await a.workspace.terminate();
+      letGoOfSessionDirectory(directory);
+      a = await author();
+      await a.session.settled();
+      assert.deepEqual(moves(), attempts);
+      assert.equal(await readFile(a, '/workspace/peer.txt'), 'after commit');
+      assert.equal(announcements().length, 1);
+    } finally {
+      await a.workspace.terminate();
+      await b.workspace.terminate();
+    }
+  },
+
   isolated: async () => {
     const shared = await namedSandbox('isolated');
     const source = place('copy');

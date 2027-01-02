@@ -180,6 +180,10 @@ export type FsRequest =
   | { readonly kind: 'DescribeSnapshots'; readonly layers: readonly LayerId[] }
   /** Drops `layer` and every layer above `to`, then opens a new writable layer on `to`. */
   | { readonly kind: 'Rewind'; readonly layer: LayerId; readonly to: LayerId; readonly key: string }
+  /** A shared turn rewind. Apply requires an empty successor of `before`.
+   * Recover may only return a committed answer for the same key. */
+  | { readonly kind: 'RewindShared'; readonly layer: LayerId; readonly to: LayerId; readonly key: string;
+      readonly before: LayerId; readonly mode: 'Apply' | 'Recover' }
   /** Opens a new writable layer on the sealed layer `base`. */
   | { readonly kind: 'Fork'; readonly base: LayerId; readonly label: string; readonly key: string }
   /** Both file versions for a guarded export, including sizes and modes. */
@@ -225,6 +229,7 @@ export type FsError =
   | { readonly kind: 'EditNoMatch'; readonly path: WorkspacePath }
   | { readonly kind: 'EditAmbiguous'; readonly path: WorkspacePath; readonly matches: number }
   | { readonly kind: 'InvalidPattern'; readonly pattern: string; readonly detail: string }
+  | { readonly kind: 'RewindRefused'; readonly detail: string }
   | { readonly kind: 'InvalidRange'; readonly detail: string }
   | { readonly kind: 'MergeConflict'; readonly paths: NonEmptyArray<WorkspacePath> }
   | { readonly kind: 'ReadOnlyMount'; readonly path: WorkspacePath }

@@ -4934,8 +4934,15 @@ its own. `run --events jsonl` has `run`'s signals.
   - Undone turns stay in the log and in `fwa turns`, marked undone; a turn cannot be
     rewound to twice.
 - **Recovery.** A rewind is recorded before any layer moves and its operations are
-  keyed, like an import. A kill at any step is finished on the next start, before the
-  agent takes a message, leaving the agent where an unbroken rewind would.
+  keyed, like an import. Recovery runs before the agent takes a message.
+  A private workspace finishes the fork on restart. On a shared tree the live
+  session sends `RewindShared` in `Apply` mode. The same transaction checks
+  that the writable layer is still an empty child of the snapshot just taken,
+  changes the tree and saves the result. A changed parent or a local entry
+  refuses the operation. On restart `Recover` mode can only return a committed
+  result under the original member-scoped key. A missing result or a refused
+  guard records `RewindAbandoned` and leaves the conversation intact.
+  Ordinary tool rewinds to an explicit snapshot still use `Rewind` (28.7).
   If the first snapshot is refused, its transaction rolls back and the agent keeps
   working on the original layer. If taking that snapshot compacts away the target,
   the session records `RewindAbandoned` and continues on the snapshot's writable

@@ -410,7 +410,21 @@ export class WorkspaceFs {
         case 'Snapshot':
         case 'SnapshotRetained':
           return this.snapshotShared(request.layer, request.label);
+        case 'RewindShared':
         case 'Rewind': {
+          // once() already checked the durable reply in this transaction.
+          // An interrupted session must never dispatch a missing rewind.
+          if (request.kind === 'RewindShared') {
+            if (request.mode === 'Recover') {
+              return err({ kind: 'RewindRefused', detail: 'the interrupted shared rewind did not commit, files and conversation kept' });
+            }
+            const live = this.layerById(request.layer);
+            const base = this.layerById(request.before);
+            if (live.kind === 'None' || base.kind === 'None' || !base.value.sealed ||
+                !this.emptySuccessor(live.value, base.value.key)) {
+              return err({ kind: 'RewindRefused', detail: 'the shared tree changed during rewind, review the changes before retrying' });
+            }
+          }
           const done = this.rewindShared(request.layer, request.to);
           if (!done.ok) return done;
           // Kept in the transaction that does the rewind, as its reply is.
@@ -425,8 +439,15 @@ export class WorkspaceFs {
       this.compact(`${request.key}:compact`, reply.opened, request.retention);
     }
     // Read back whether the rewind was done now or asked again: either way it is what the rewind changed.
-    const undone = request.kind === 'Rewind' && reply.kind === 'Rewound' ? this.undoneBy(request.key) : { paths: [], total: 0 };
+    const undone = (request.kind === 'Rewind' || request.kind === 'RewindShared') && reply.kind === 'Rewound' ? this.undoneBy(request.key) : { paths: [], total: 0 };
     return { reply, undone };
+  }
+
+  // Snapshotting a shared tree leaves exactly one empty writable child.
+  // A different parent catches even a peer snapshot with no local entries.
+  private emptySuccessor(live: LayerRow, parent: LayerKey): boolean {
+    return !live.sealed && live.parent.kind === 'Some' && live.parent.value === parent &&
+      this.sql('SELECT 1 FROM entries WHERE layer_id = ? LIMIT 1').get([live.key]).kind === 'None';
   }
 
   /**
@@ -455,8 +476,7 @@ export class WorkspaceFs {
     const current = this.layerById(tree);
     if (current.kind === 'None' || current.value.sealed) throw corrupt('missing shared working tree');
     const live = current.value;
-    if (action === 'Publish' && !this.incompleteImport(row.key) && live.parent.kind === 'Some' && live.parent.value === row.parent.value &&
-        this.sql('SELECT 1 FROM entries WHERE layer_id = ? LIMIT 1').get([live.key]).kind === 'None') {
+    if (action === 'Publish' && !this.incompleteImport(row.key) && this.emptySuccessor(live, row.parent.value)) {
       // The staged layer becomes the sealed import. Recreate the empty
       // writable tree above it, keeping the tree id and pinning the import
       // for diff/export. The receipt belongs to this same transaction.
@@ -673,7 +693,7 @@ export class WorkspaceFs {
       reply = this.store.transaction<FsReply>(() => {
         // A keyed operation asked again is answered as it was the first time, and not done again (O4).
         const key =
-          request?.kind === 'Snapshot' || request?.kind === 'SnapshotRetained' || request?.kind === 'Rewind' || request?.kind === 'Fork'
+          request?.kind === 'Snapshot' || request?.kind === 'SnapshotRetained' || request?.kind === 'Rewind' || request?.kind === 'RewindShared' || request?.kind === 'Fork'
             ? some(request.key)
             : none;
         if (key.kind === 'Some') {
@@ -1273,6 +1293,8 @@ export class WorkspaceFs {
         const opened = this.openLayer(chain.value.top, request.label);
         return opened.ok ? ok({ kind: 'Snapshotted', sealed: request.layer, opened: opened.value }) : opened;
       }
+      case 'RewindShared':
+        return err({ kind: 'RewindRefused', detail: 'a shared rewind requires the shared working tree' });
       case 'Rewind': {
         const chain = this.chainOf(request.layer);
         if (!chain.ok) return chain;

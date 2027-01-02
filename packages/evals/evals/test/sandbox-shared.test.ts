@@ -43,3 +43,5 @@ test('a session is allocated once: one made with a sandbox of its own, or in ano
 test('PJ1: a failed shared import never exposes partial files or rolls back another member', () => scenario('isolated', ['isolated']));
 
 test('PJ1: replacing an import base keeps the other session diff available', () => scenario('bases', ['bases']));
+
+test('PJ6: a shared turn rewind protects peer edits and only replays committed results', () => scenario('guarded', ['guarded']));
