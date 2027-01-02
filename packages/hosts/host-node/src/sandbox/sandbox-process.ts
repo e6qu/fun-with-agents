@@ -439,7 +439,7 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
   };
 
   const ownedFs = (member: Member, request: FsRequest): Option<FsRequest> => {
-    if (request.kind !== 'Snapshot' && request.kind !== 'SnapshotRetained' && request.kind !== 'Rewind' && request.kind !== 'Fork' && request.kind !== 'ImportPiece') return some(request);
+    if (request.kind !== 'Snapshot' && request.kind !== 'SnapshotRetained' && request.kind !== 'Rewind' && request.kind !== 'RewindShared' && request.kind !== 'Fork' && request.kind !== 'ImportPiece') return some(request);
     const key = own(member, request.key);
     return key.kind === 'Some' ? some({ ...request, key: key.value }) : none;
   };
@@ -482,9 +482,9 @@ export async function runSandboxProcess(host: RuntimeHost, paths: SandboxPaths, 
         const shared = tree();
         if (value.kind === 'ImportPiece' && value.layer === shared) return refuse('an import needs a private staging fork');
         if (value.kind === 'Seal' && value.layer === shared) return refuse('the working tree a sandbox\'s sessions share is never sealed');
-        if ((value.kind === 'Snapshot' || value.kind === 'SnapshotRetained' || value.kind === 'Rewind') && value.layer === shared) {
+        if ((value.kind === 'Snapshot' || value.kind === 'SnapshotRetained' || value.kind === 'Rewind' || value.kind === 'RewindShared') && value.layer === shared) {
           let rewind: Option<EffectId> = none;
-          if (value.kind === 'Rewind') {
+          if (value.kind === 'Rewind' || value.kind === 'RewindShared') {
             if (!EffectId.is(value.key)) return refuse('invalid rewind key');
             rewind = some(value.key);
             if ([...realm.pending.values()].some(p => p.rewind.kind === 'Some' && p.rewind.value === value.key)) {

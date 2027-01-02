@@ -424,6 +424,19 @@ fwa turns 3 --config examples/config.claude.json --dir ./session
 fwa rewind 3 --config examples/config.claude.json --dir ./session
 ```
 
+In a named workspace, `fwa rewind` changes the files for every conversation.
+Only the conversation that requested the rewind undoes its turns. An explicit
+rewind can undo edits already present when it takes its snapshot. A peer
+write or snapshot between that snapshot and the rewind stops the operation.
+Review the shared files and retry if the rewind is still wanted.
+
+After an interruption, reopening a shared conversation checks whether the
+rewind committed. A committed rewind completes the history update without
+touching later files. If it never committed, the session keeps the history
+and files and records `RewindAbandoned`. A private workspace still finishes
+the rewind on restart. Upgrade and restart long-running sandbox workers
+with the host so they understand the `RewindShared` request.
+
 ### Python packages
 
 The agent installs Python packages with the `install` tool; code in the sandbox cannot install

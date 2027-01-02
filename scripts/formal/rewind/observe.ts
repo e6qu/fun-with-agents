@@ -19,6 +19,9 @@ const settings = {
 const key = effect('s1-rewind');
 const tree = layer('L1');
 const file = path('/later.txt');
+const peer = path('/peer.txt');
+const to = layer('L2');
+const before = layer('L3');
 
 function step(base: string, action: string) {
   const broker = base + '.records';
@@ -37,19 +40,33 @@ function step(base: string, action: string) {
     assert.equal(root, tree);
     records.setTree(root);
     const snapshot = fs.handleShared({ kind: 'Snapshot', layer: root, key: 's1-before', label: 'before' }).reply;
-    assert.equal(snapshot.kind, 'Snapshotted');
+    assert.deepEqual(snapshot, { kind: 'Snapshotted', sealed: to, opened: root });
     assert.equal(fs.handle({ kind: 'Write', layer: root, path: file, mode: 'Create', content: textPayload('after'),
       protected: [], guard: { kind: 'Unguarded' } }).kind, 'Written');
+    const sealed = fs.handleShared({ kind: 'Snapshot', layer: root, key: 's1-seal', label: 'before rewind' }).reply;
+    assert.deepEqual(sealed, { kind: 'Snapshotted', sealed: before, opened: root });
   } else {
     const fs = WorkspaceFs.open(options);
     const records = openSandboxRecords(broker);
-    const to = fs.layers().find(l => l.sealed)!.id;
+    if (action === 'P') {
+      assert.equal(fs.handle({ kind: 'Write', layer: tree, path: peer, mode: 'Create', content: textPayload('peer'),
+        protected: [], guard: { kind: 'Unguarded' } }).kind, 'Written');
+    }
     if (action === 'I' || action === 'D') assert.ok(records.beginRewind(key, 's1', to));
-    if (action === 'W' || action === 'D') {
-      const result = fs.handleShared({ kind: 'Rewind', layer: tree, key, to });
-      assert.equal(result.reply.kind, 'Rewound');
-      assert.deepEqual(result.undone.paths, [file]);
-      if (action === 'D') records.finishRewind(key, { kind: 'Some', value: result.undone });
+    if (action === 'W' || action === 'D' || action === 'L') {
+      // L commits using the older wire operation. Recovery must also
+      // recognize receipts left by sessions predating the guard.
+      const result = action === 'L'
+        ? fs.handleShared({ kind: 'Rewind', layer: tree, key, to })
+        : fs.handleShared({ kind: 'RewindShared', layer: tree, key, to, before, mode: action === 'D' ? 'Recover' : 'Apply' });
+      if (result.reply.kind === 'Rewound') {
+        assert.deepEqual(result.undone.paths, [file]);
+        if (action === 'D') records.finishRewind(key, { kind: 'Some', value: result.undone });
+      } else {
+        assert.equal(result.reply.kind, 'FsFailed');
+        assert.equal(result.reply.error.kind, 'RewindRefused');
+        records.finishRewind(key, { kind: 'None' });
+      }
     }
     const recover = () => {
       for (const pending of records.unfinishedRewinds()) records.finishRewind(pending, fs.lookupSharedRewind(pending));
@@ -72,7 +89,7 @@ function step(base: string, action: string) {
   process.kill(process.pid, 'SIGKILL');
 }
 
-function inspect(base: string, ackA: number, ackB: number) {
+function inspect(base: string, ackA: number, ackB: number, wrote: number, interrupted: number) {
   const db = new DatabaseSync(base + '.records', { readOnly: true });
   const workspace = new DatabaseSync(base, { readOnly: true });
   try {
@@ -84,14 +101,19 @@ function inspect(base: string, ackA: number, ackB: number) {
     assert.equal(Number(!!workspace.prepare('SELECT 1 FROM shared_rewinds WHERE key = ?').get(key)), changed);
     return {
       journal: Number(db.prepare('SELECT notified + 1 AS state FROM rewinds WHERE key = ?').get(key)?.['state'] ?? 0),
+      wrote, interrupted, present: Number(!!workspace.prepare('SELECT 1 FROM entries WHERE path = ?').get(peer)),
       changed, issued, author: count('s1'), reader: count('s2'), ackA, ackB,
     };
   } finally { workspace.close(); db.close(); }
 }
 
 export function observeRewinds(work: string, verbose: boolean) {
-  return ['0IR', '0IWFRDADBD', '0IWRBDAD'].map(schedule => {
+  return ['0IR', '0IWFRDADBD', '0ILRBDAD', '0IWDAB', '0IPW', '0IHD', '0IPHD', '0IHPD'].map(schedule => {
     const base = join(work, 'rewind-' + schedule);
+    // H marks loss of the live session before Commit. The session can
+    // now send only D (Recover). A child is killed at every boundary.
+    let interrupted = 0;
+    let wrote = 0;
     let ackA = 0;
     let ackB = 0;
     const trace = [...schedule].map(action => {
@@ -100,7 +122,9 @@ export function observeRewinds(work: string, verbose: boolean) {
       assert.equal(child.signal, 'SIGKILL', child.stderr);
       if (action === 'A') ackA++;
       if (action === 'B') ackB++;
-      return inspect(base, ackA, ackB);
+      if (action === 'P') wrote++;
+      if (action === 'H') interrupted++;
+      return inspect(base, ackA, ackB, wrote, interrupted);
     });
     if (verbose) console.table(trace);
     return trace;

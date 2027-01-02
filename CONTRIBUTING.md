@@ -226,7 +226,7 @@ are involved. Temporary databases and generated TLA+ files live under `scripts/w
 | When may a worker restore replace a saved workspace (S4)? | TLC checks publication and acknowledgement against rows recovered after killing the agent-side test process | One connection, two changed blocks and a previously saved root |
 | Which comparison base should survive repeated imports (30.1)? | Lean checks the latest distinct publication for each member against SQL fork ancestry | Arbitrary finite successful publication histories including replays. The SQL fixtures use one private session or two shared members |
 | Can a failed import replace a shared tree or undo another member's edits (30.1)? | TLC checks visible files, staging, the retained snapshot and publication receipt after process death | Two files, one partial transfer, one peer edit, discard or publication, duplicate finish |
-| Can a shared rewind lose or duplicate its notices (28.7)? | TLC checks recovery across the sandbox records and workspace SQLite databases | One key, two members, two acknowledgement orders, no notice eviction |
+| Can a shared turn rewind erase a peer edit on restart or lose its notices (28.7)? | TLC checks recovery across the sandbox records and workspace SQLite databases | One key, two members, two acknowledgement orders, no notice eviction |
 | Can a stopped program run after a worker wakes (7.1, K4)? | TLC compares stop timing with actual dispatch, notices, completion and a second caller sharing the wake | One program, one mount request, at most one stop and one interruption |
 | Can a permission change affect the original snapshot? | TLC compares both layers, the executable bit and physical chunk references against SQLite | One inherited file, a peer edit, a rejected batch, undo and replacement |
 | Do these abstractions describe the code we ship? | Observations from the production runner, agent, codecs and SQLite, compared on every run | Finite conformance tests. There is no machine-checked refinement proof of TypeScript, SQLite or the OS |
@@ -956,8 +956,11 @@ committing a workspace change, publishing notices and acknowledging them.
 [Safety.tla](scripts/formal/rewind/Safety.tla) requires every changed workspace
 to retain a journal entry. Publication requires a committed change. Each
 member must have one notice pending or acknowledged after publication.
-The two tests are independent of the transition definitions. No axiom or
-fairness assumption supplies a successful recovery.
+`Protection` compares the peer write requested by the harness with the
+peer file still present in SQLite. It also checks that a session lost before
+commit cannot initiate a new rewind on recovery. These properties are checked
+independently of the transition definitions. No axiom or fairness assumption
+supplies a successful recovery.
 
 [observe.ts](scripts/formal/rewind/observe.ts) kills a child with `SIGKILL`
 after **each** operation. The next step opens both stores anew. The parent
@@ -965,14 +968,31 @@ reads the changed file, rewind record, publication marker, pending rows and
 SQLite notice sequence independently. The harness counts requested
 acknowledgements. Replaying a published key and failing the second notice
 insert must leave the observed state unchanged. The traces exercise recovery
-before dispatch and after commit, with both acknowledgement orders. Mutations
-in [check.ts](scripts/formal/check.ts) must expose a dropped intent, a false
-publication, a missing recipient, excess issuance and a lost acknowledgement.
+before dispatch and after commit, with both acknowledgement orders.
+
+For turn rewinds, [Project](packages/agent/runtime/src/project/project.ts)
+uses `RewindShared`. The [broker](packages/hosts/host-node/src/sandbox/sandbox-process.ts)
+scopes the key to the member. [WorkspaceFs](packages/sandbox/workspace-host/src/fs/workspace-fs.ts)
+looks for the saved reply before testing the live tree. Only `Apply` may
+change the tree, and only while the snapshot is still its immediate parent
+and no paths have been written over it. In the schedules, `I` records the
+key, `P` writes a peer file, `H` marks the loss of the live session before
+commit, `W` attempts a guarded rewind, and `D` requests the saved result.
+`L` creates an older committed receipt to check upgrades. The harness tracks
+`P` and `H` independently of the observed file and commit marker. The eight
+traces cover all transitions among 13 reachable states. Mutations in
+[check.ts](scripts/formal/check.ts) must expose a dropped intent, a false
+publication, a missing recipient, excess issuance, a lost acknowledgement,
+an ignored peer write and a destructive retry after interruption.
 
 The model assumes atomic SQLite transactions, surviving files, a single writer
 per store, stable membership and unique operation keys. It bounds the scenario
-to one rewind and two members below the retention limit. It does not prove
-eventual delivery. [Socket tests](packages/hosts/host-node/test-node/sandbox-process.test.ts)
+to one rewind, one peer creation after the pre-rewind snapshot and two
+members below the retention limit. File presence suffices for this creation
+case. The [shared scenario](packages/evals/evals/src/drivers/sandbox-driver.ts)
+also checks actual contents, an intervening snapshot, history, restarts on
+both sides of commit and the notice count through the real broker. The model
+does not prove eventual delivery. [Socket tests](packages/hosts/host-node/test-node/sandbox-process.test.ts)
 exercise the broker and realm together, including refusal of a sealed tree,
 first-join rollback, reconnection, a late member and an interrupted batch.
 When changing the journal, update the SQL observations, schedules, model,

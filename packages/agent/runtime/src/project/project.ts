@@ -167,7 +167,7 @@ export class Project {
         break;
       }
       case 'Rewind':
-        await this.finishRewind(intent);
+        await this.finishRewind(intent, 'Recover');
         break;
     }
     this.done();
@@ -266,7 +266,7 @@ export class Project {
       layer: this.host.state().layer,
     };
     this.record(intent);
-    const result = await this.finishRewind(intent);
+    const result = await this.finishRewind(intent, 'Apply');
     this.done();
     return result;
   }
@@ -577,9 +577,12 @@ export class Project {
    * place and the other sessions in it are told; an own workspace forks a
    * layer from `to`, so nothing built on the layers it leaves is dropped.
    */
-  private async moveTo(id: string, opened: LayerId, layer: LayerId, to: LayerId): Promise<Result<LayerId, ProjectError>> {
+  private async moveTo(id: string, opened: LayerId, layer: LayerId, to: LayerId, before: LayerId,
+    mode: 'Apply' | 'Recover'): Promise<Result<LayerId, ProjectError>> {
     if (opened === layer) {
-      const reply = await this.host.workspace.fs({ kind: 'Rewind', layer: opened, to, key: `${id}:back` });
+      // A distinct wire tag prevents an older sandbox from silently
+      // ignoring the guard and treating a lookup as a fresh rewind.
+      const reply = await this.host.workspace.fs({ kind: 'RewindShared', layer: opened, to, before, mode, key: `${id}:back` });
       if (reply.kind === 'FsFailed') return err(describeFsError(reply.error));
       if (reply.kind !== 'Rewound') throw new Error(`the workspace answered a rewind with ${reply.kind}`);
       return ok(reply.opened);
@@ -590,15 +593,15 @@ export class Project {
     return ok(reply.opened);
   }
 
-  private async finishRewind(intent: Extract<MoveIntent, { readonly kind: 'Rewind' }>): Promise<Result<Extract<WorkspaceMove, { readonly kind: 'Rewound' }>, ProjectError>> {
+  private async finishRewind(intent: Extract<MoveIntent, { readonly kind: 'Rewind' }>, mode: 'Apply' | 'Recover'): Promise<Result<Extract<WorkspaceMove, { readonly kind: 'Rewound' }>, ProjectError>> {
     // The work being undone is sealed first, so the turns it ends can still be compared.
     const attempt = await this.seal(intent.id, intent.layer, 'before rewind');
     if (!attempt.ok) return attempt;
     const { before, opened } = attempt.value;
-    const moved = await this.moveTo(intent.id, opened, intent.layer, intent.to);
+    const moved = await this.moveTo(intent.id, opened, intent.layer, intent.to, before, mode);
     if (!moved.ok) {
-      // The snapshot itself can merge away the target. Continue on its
-      // writable successor without cutting the conversation or retrying.
+      // A missing target, a peer edit or an uncommitted shared rewind
+      // leaves the conversation intact on the writable successor.
       this.tell({ kind: 'RewindAbandoned', id: intent.id, turn: intent.turn, detail: moved.error, before, sealed: before, layer: opened });
       return moved;
     }

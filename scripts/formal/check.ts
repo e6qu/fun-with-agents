@@ -163,7 +163,9 @@ function checkImports(jar: string) {
 }
 
 function checkRewinds(jar: string) {
-  const { reject } = tlc(jar, 'rewind', rewinds, 'Obligation Publication', 7);
+  const { reject } = tlc(jar, 'rewind', rewinds, 'Obligation Publication Protection', 13);
+  reject('x.interrupted = 1 \\/ x.present = 1', 'x.present = 1', 'Protection');
+  reject('x.interrupted = 1 \\/ x.present = 1', 'x.interrupted = 1', 'Protection');
   reject('!.changed = 1', '!.changed = 1, !.journal = 0', 'Obligation');
   reject('x.changed = 0 THEN', 'x.changed = 2 THEN', 'Obligation');
   reject('!.reader = 1', '!.reader = 0', 'Publication');

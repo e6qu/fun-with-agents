@@ -48,6 +48,8 @@ export function describeFsError(error: FsError): string {
       return `the text to replace occurs ${error.matches} times in ${error.path}; it must occur exactly once`;
     case 'InvalidPattern':
       return `invalid pattern "${error.pattern}": ${error.detail}`;
+    case 'RewindRefused':
+      return error.detail;
     case 'InvalidRange':
       return `invalid range: ${error.detail}`;
     case 'MergeConflict':

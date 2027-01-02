@@ -186,6 +186,7 @@ export function errnoOf(error: FsError): number {
       return ERRNO.EROFS;
     case 'InvalidRange':
       return ERRNO.EINVAL;
+    case 'RewindRefused':
     case 'LayerNotFound':
     case 'LayerNotSealed':
     case 'LayerHasChildren':
